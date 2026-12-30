@@ -36,6 +36,7 @@ import {Btn, Empty, IconBtn, Modal} from '../shared/ui';
 import {readableError} from '../shared/ui-errors';
 import {ChatLeftRail} from './ChatLeftRail';
 import {ChatMetaLayoutControls} from './ChatMetaLayoutControls';
+import {ChatZaloRecoveryControls} from './ChatZaloRecoveryControls';
 import {slotCompositeKey} from './chat-orbit-rail';
 import {useOrbitRailState} from './useOrbitRailState';
 import {ChatMessageItem} from './ChatMessageItem';
@@ -105,6 +106,7 @@ import {resolveCustomerLocalTimeForChat} from './chat-phone-tz';
 import {
   runAddDesktopSlot,
   runRefreshDesktopSync,
+  runReloadDesktopSlot,
   runRemoveDesktopSlot,
   runResetDesktopSlot,
   runSwitchDesktopSlot,
@@ -3434,7 +3436,7 @@ export function ChatPage() {
 
               <span className={`chat-desktop-wa-state is-${desktopStatusView.waTone}`}>
                 <span className="chat-desktop-dot" aria-hidden/>
-                <span role="status">{desktopBusyAction === 'slot' ? '正在加载账号…' : desktopStatusView.waLabel}</span>
+                <span role="status">{desktopBusyAction === 'slot' ? '正在加载账号…' : desktopBusyAction === 'reload' ? '正在刷新页面…' : desktopBusyAction === 'reset' ? '正在重置登录态…' : desktopStatusView.waLabel}</span>
               </span>
 
               {desktopStatusView.accountLabel && desktopStatusView.accountTone && (
@@ -3459,11 +3461,10 @@ export function ChatPage() {
               )}
             </div>
 
-            {(isNarrowViewport || (platform === 'meta' && !platformUnsupportedInLive && typeof desktopBridge?.setMetaLayoutPrefs === 'function')) && (
+            {(isNarrowViewport || (platform === 'meta' && !platformUnsupportedInLive && typeof desktopBridge?.setMetaLayoutPrefs === 'function') || (platform === 'zalo' && !platformUnsupportedInLive)) && (
               <div className="chat-live-topbar-right">
-                {platform === 'meta' && !platformUnsupportedInLive && (
-                  <ChatMetaLayoutControls bridge={desktopBridge}/>
-                )}
+                {platform === 'zalo' && !platformUnsupportedInLive && <ChatZaloRecoveryControls bridge={desktopBridge} busyAction={desktopBusyAction} onReload={() => void runReloadDesktopSlot(slotActionEnv(), desktopStatusView.slot, 'zalo')} onReset={() => void runResetDesktopSlot(slotActionEnv(), desktopStatusView.slot, 'zalo')}/>}
+                {platform === 'meta' && !platformUnsupportedInLive && <ChatMetaLayoutControls bridge={desktopBridge}/>}
                 {isNarrowViewport && (
                   <div className="chat-narrow-segmented" role="tablist" aria-label="视图切换">
                     <button

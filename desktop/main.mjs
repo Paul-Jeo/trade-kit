@@ -23,7 +23,13 @@ import {BotBusyError, cleanBotRuns, CodexRunner} from './bot-runner.mjs';
 import {TranslationScheduler} from './translation-queue.mjs';
 import {VelaBrowserManager} from './vela-browser.mjs';
 import {SlotRecoveryError, cleanupSlotStorage, removeSlotFromStore, trackSlotQueueDir} from './slot-manager.mjs';
-import {createTrayHotkeyController, parseUnreadCountFromTitle} from './tray-hotkey.mjs';
+import {createTrayHotkeyController, parseUnreadCountFromTitle, sanitizeSlotMetadata} from './tray-hotkey.mjs';
+import {
+  createZaloRecoveryTracker,
+  resolveSlotAccountLabel,
+  shouldIgnoreZaloLoadFailure,
+  shouldSyncAccountLabel,
+} from './zalo-recovery.mjs';
 
 function runPlatform(ctx, action, data) {
   if (ctx.platform === 'meta') return runMeta(ctx.page, action, data);
@@ -324,13 +330,14 @@ export class DraftTranslateController {
   }
 }
 
-async function registerAccount(snapshot, request, cachedAccount) {
+async function registerAccount(snapshot, request, cachedAccount, slotAlias = '') {
   const {waJid} = snapshot;
   const meta = isMetaKey(waJid);
-  const label = snapshot.accountName?.trim() || '';
+  const label = resolveSlotAccountLabel({alias: slotAlias, accountName: snapshot.accountName});
   const displayPhone = meta || isZaloKey(waJid) || waJid.endsWith('@lid') ? '' : waJid.split('@')[0];
+  const needsLabelSync = shouldSyncAccountLabel({cachedAccount, label, isMeta: meta});
   let account = cachedAccount && cachedAccount.waJid === waJid && cachedAccount.status === 'active' && cachedAccount.id
-    && (!meta || !label || cachedAccount.label === label)
+    && !needsLabelSync
     ? cachedAccount : null;
   if (!account) {
     ({account} = await request('accounts/register', {waJid, displayPhone, ...(meta || label ? {label} : {})}));
@@ -363,9 +370,9 @@ async function storeSnapshot(snapshot, queue, request, readMedia, account) {
   await queue.replay(account, request);
 }
 
-function emptyStatus(slot, slots, platform) {
+function emptyStatus(slot, slots, platform, alias = '') {
   return {
-    slot, slots, platform, accountName: '', pageId: '', canGoBack: false, canGoForward: false,
+    slot, slots, platform, accountName: '', ...(alias ? {alias} : {}), pageId: '', canGoBack: false, canGoForward: false,
     waState: 'loading', waJid: '', accountStatus: 'unregistered',
     pendingQueue: 0, pendingMedia: 0, unreadCount: 0, lastSyncAt: null, lastError: '', slotRecovery: null,
     autoTranslateSkipReason: null,
@@ -484,8 +491,10 @@ async function openWindow({app, session, BrowserWindow, Menu, Tray, nativeImage,
   let slotFiles, metaUrlFile;
   const slotsByPlatform = {};
   const activeSlotByPlatform = {};
+  let slotAliases = {};
   const viewsByKey = new Map();
   const viewKey = (platform, slot) => platform + ':' + slot;
+  const slotAliasFor = (platform, slot) => slotAliases[viewKey(platform, slot)] || '';
   const maxLiveViews = Math.max(1, config.maxLiveViews ?? 10);
   const maxPrewarmViews = config.maxPrewarmViews ?? 4;
   const autoPrewarm = config.autoPrewarmBoundSlots ?? (config.prewarmPlatforms === undefined);
@@ -511,8 +520,9 @@ async function openWindow({app, session, BrowserWindow, Menu, Tray, nativeImage,
   function liveViews() {
     return [...viewsByKey.values()].filter(ctx => !ctx.page.isDestroyed()).map(ctx => {
       const {platform, slot, waState, waJid, accountName, unreadCount} = ctx.status;
+      const alias = slotAliasFor(platform, slot);
       return {platform, slot, waState, warm: Boolean(ctx.loaded || ['ready', 'qr', 'login'].includes(waState)),
-        active: ctx === current, waJid, accountName, ...(unreadCount ? {unreadCount} : {})};
+        active: ctx === current, waJid, accountName, ...(alias ? {alias} : {}), ...(unreadCount ? {unreadCount} : {})};
     });
   }
   let activePlatform = DEFAULT_CHAT_PLATFORM;
@@ -945,7 +955,7 @@ async function openWindow({app, session, BrowserWindow, Menu, Tray, nativeImage,
 
   async function verifyAccount(ctx, snapshot, reuse = false) {
     const cached = reuse && Date.now() - ctx.accountVerifiedAt < 10000 ? ctx.account : null;
-    const account = await registerAccount(snapshot, ctx.request, cached);
+    const account = await registerAccount(snapshot, ctx.request, cached, slotAliasFor(ctx.platform, ctx.status.slot));
     checkView(ctx);
     if (ctx.owner !== account.waJid) throw new Error('聊天账号已切换');
     if (account.memberId !== ctx.identity.memberId || !['active', 'pending'].includes(account.status)) {
@@ -1098,8 +1108,19 @@ async function openWindow({app, session, BrowserWindow, Menu, Tray, nativeImage,
     ctx.forceTranslateIds = new Set();
     const observedAt = Date.now();
     const startedVisible = foreground(ctx);
+    if (platform === 'zalo' && !ctx.page.isDestroyed() && !ctx.page.isLoadingMainFrame() && ctx.page.mainFrame?.url === 'about:blank') {
+      if (evaluateZaloRecovery(ctx, {
+        waState: 'loading',
+        pageHealth: {
+          origin: 'about:blank', readyState: 'complete', visibleTextLength: 0, rootChildCount: 0,
+          hasQr: false, hasLoginForm: false, hasChatUi: false, hasLoadingIndicator: false, hasKickedNotice: false,
+        },
+      })) return;
+      return;
+    }
     const snapshot = await runPlatform(ctx, 'read');
     if (!selected() || ctx.nativeReply || !snapshot) return;
+    if (platform === 'zalo' && evaluateZaloRecovery(ctx, snapshot)) return;
     const {waState, waJid, activeChat} = snapshot;
     if (waState !== 'ready' || status.waState !== 'ready' || waJid !== status.waJid) {
       ctx.observation = null;
@@ -1110,7 +1131,7 @@ async function openWindow({app, session, BrowserWindow, Menu, Tray, nativeImage,
       ctx.threadsByPeer.clear();
       if (ctx.chat && ctx.chat.waJid !== waJid) setChat(ctx, null);
       update(ctx, {
-        ...emptyStatus(status.slot, status.slots, platform),
+        ...emptyStatus(status.slot, status.slots, platform, slotAliasFor(platform, status.slot)),
         ...(platform === 'meta' ? {canGoBack: status.canGoBack, canGoForward: status.canGoForward} : {}),
         waState, waJid: waJid || '',
       });
@@ -1321,6 +1342,16 @@ async function openWindow({app, session, BrowserWindow, Menu, Tray, nativeImage,
       targetLangLabel: CHAT_TARGET_LANGUAGES[lang], resolvedLang: lang,
       waJid: ctx.owner, peerJid: ctx.chat?.peerJid, threadId: ctx.chat?.threadId};
     const nativeCommit = typeof ctx.page.selectAll === 'function';
+    if (ctx.platform === 'zalo' && !ctx.page.isDestroyed() && !ctx.page.isLoadingMainFrame() && ctx.page.mainFrame?.url === 'about:blank') {
+      evaluateZaloRecovery(ctx, {
+        waState: 'loading',
+        pageHealth: {
+          origin: 'about:blank', readyState: 'complete', visibleTextLength: 0, rootChildCount: 0,
+          hasQr: false, hasLoginForm: false, hasChatUi: false, hasLoadingIndicator: false, hasKickedNotice: false,
+        },
+      });
+      return;
+    }
     const peek = await runPlatform(ctx, 'peek', {
       sendConfig,
       nativeCommit,
@@ -1328,6 +1359,7 @@ async function openWindow({app, session, BrowserWindow, Menu, Tray, nativeImage,
       ...(ctx.platform === 'meta' ? {metaLayout: metaLayoutPrefs} : {}),
     });
     if (!peek || !foreground(ctx) || ctx.nativeReply || seq !== ctx.status.switchSeq) return;
+    if (ctx.platform === 'zalo' && evaluateZaloRecovery(ctx, peek)) return;
     if (ctx.platform === 'meta' && peek.metaLayoutUpdate && typeof peek.metaLayoutUpdate === 'object') {
       try {
         updateMetaLayoutPrefs(peek.metaLayoutUpdate, {sourceCtx: ctx});
@@ -1667,6 +1699,57 @@ async function openWindow({app, session, BrowserWindow, Menu, Tray, nativeImage,
     throw new SlotRecoveryError('binding_mismatch', platform, slot, '该分区绑定的账号已停用或已转派，请解除绑定并重新登录');
   }
 
+  function applyZaloRecoveryDecision(ctx, decision) {
+    if (viewsByKey.get(ctx.key) !== ctx) return false;
+    if (decision.action === 'reload' && !ctx.page.isDestroyed()) {
+      ctx.loaded = false;
+      ctx.observation = null;
+      clearTimeout(ctx.timer);
+      ctx.drafts.cancel();
+      setChat(ctx, null);
+      update(ctx, {waState: 'loading', lastError: ''});
+      if (ctx === current && decision.notice) broadcast('syncNotice', decision.notice);
+      void ctx.page.loadURL(decision.targetUrl || zaloOrigin).catch(error => {
+        if (error?.code !== 'ERR_ABORTED') handleZaloProcessFailure(ctx, 'did-fail-load');
+      });
+      return true;
+    }
+    if (decision.action === 'exhausted') {
+      ctx.loaded = false;
+      ctx.bindingVerifiedAt = undefined;
+      clearTimeout(ctx.timer);
+      ctx.drafts.cancel();
+      setChat(ctx, null);
+      const message = decision.message || 'Zalo 页面多次异常，请点击「刷新页面」或「重新扫码」';
+      update(ctx, {waState: 'error', lastError: message});
+      if (ctx === current) broadcast('syncNotice', message);
+      return true;
+    }
+    return false;
+  }
+
+  function evaluateZaloRecovery(ctx, snapshot) {
+    if (ctx.platform !== 'zalo' || !ctx.zaloRecovery || viewsByKey.get(ctx.key) !== ctx) return false;
+    const decision = ctx.zaloRecovery.evaluateObservation(snapshot);
+    return applyZaloRecoveryDecision(ctx, decision);
+  }
+
+  function handleZaloProcessFailure(ctx, kind) {
+    if (ctx.platform !== 'zalo' || !ctx.zaloRecovery || viewsByKey.get(ctx.key) !== ctx) return;
+    const decision = ctx.zaloRecovery.evaluateProcessFailure(kind);
+    if (applyZaloRecoveryDecision(ctx, decision)) return;
+    ctx.loaded = false;
+    ctx.bindingVerifiedAt = undefined;
+    clearTimeout(ctx.timer);
+    ctx.drafts.cancel();
+    setChat(ctx, null);
+    const message = decision.action === 'cooldown'
+      ? 'Zalo 页面连接中断，请点击「刷新页面」或「重新扫码」'
+      : (decision.message || 'Zalo 加载失败，请点击「刷新页面」或「重新扫码」');
+    update(ctx, {waState: 'error', lastError: message});
+    if (ctx === current) broadcast('syncNotice', message);
+  }
+
   async function buildView(platform, slot, add, prewarm) {
     const owner = identity;
     const slots = slotsByPlatform[platform];
@@ -1700,9 +1783,10 @@ async function openWindow({app, session, BrowserWindow, Menu, Tray, nativeImage,
     const controller = new AbortController();
     const ctx = {
       key, platform, view, page, lastActivatedAt: 0, bindingVerifiedAt: Date.now(), childWindows: new Set(), controller, chat: null,
-      status: emptyStatus(slot, slots, platform),
+      status: emptyStatus(slot, slots, platform, slotAliasFor(platform, slot)),
       identity: owner, bindingFile, boundAccount, visible: false,
       transport: meta ? {observeMs: config.metaObserveMs, cooldownMs: config.metaCooldownMs} : undefined,
+      zaloRecovery: zalo ? createZaloRecoveryTracker(config.zaloRecovery) : null,
     };
     ctx.request = viewRequest(ctx);
     ctx.forceTranslateIds = new Set();
@@ -1733,8 +1817,28 @@ async function openWindow({app, session, BrowserWindow, Menu, Tray, nativeImage,
       const label = meta ? 'Meta Business' : zalo ? 'Zalo' : 'WhatsApp';
       update(ctx, {waState: 'error', lastError: label + ' 加载失败，请重试'});
     };
-    page.on('render-process-gone', failed);
+    page.on('render-process-gone', () => {
+      if (zalo && viewsByKey.get(key) === ctx && !page.isDestroyed()) {
+        handleZaloProcessFailure(ctx, 'render-process-gone');
+        return;
+      }
+      failed();
+    });
     page.on('destroyed', failed);
+    if (zalo) {
+      page.on('did-fail-load', (_event, errorCode, errorDescription, _validatedURL, isMainFrame) => {
+        if (viewsByKey.get(key) !== ctx || shouldIgnoreZaloLoadFailure({errorCode, errorDescription, isMainFrame})) return;
+        handleZaloProcessFailure(ctx, 'did-fail-load');
+      });
+      page.on('unresponsive', () => {
+        if (viewsByKey.get(key) !== ctx) return;
+        handleZaloProcessFailure(ctx, 'unresponsive');
+      });
+      page.on('did-start-navigation', (_event, _url, isInPlace, isMainFrame) => {
+        if (viewsByKey.get(key) !== ctx || isInPlace || !isMainFrame) return;
+        ctx.zaloRecovery?.noteNavigationStart();
+      });
+    }
     page.on('dom-ready', () => {
       if (viewsByKey.get(key) !== ctx) return;
       applyZoom(page);
@@ -1793,7 +1897,10 @@ async function openWindow({app, session, BrowserWindow, Menu, Tray, nativeImage,
       void tick(ctx);
     });
     void page.loadURL(meta ? metaUrls[slot] ?? metaEntryUrl : zalo ? zaloOrigin : waOrigin).catch(error => {
-      if (error?.code !== 'ERR_ABORTED') failed();
+      if (error?.code !== 'ERR_ABORTED') {
+        if (zalo && viewsByKey.get(key) === ctx) handleZaloProcessFailure(ctx, 'did-fail-load');
+        else failed();
+      }
     });
     return ctx;
   }
@@ -2146,6 +2253,40 @@ async function openWindow({app, session, BrowserWindow, Menu, Tray, nativeImage,
     }));
   }
 
+  function reloadSlotAction(raw) {
+    const request = ++switchRequest;
+    return serializeSwitch(() => authenticated(async () => {
+      const {platform, slot} = parseSlotInput(raw, true);
+      const slots = slotsByPlatform[platform];
+      if (!Array.isArray(slots) || !slots.includes(slot)) throw new Error('未找到该账号分区');
+      const key = viewKey(platform, slot);
+      const existing = viewsByKey.get(key);
+      if (!existing || existing.page.isDestroyed()) {
+        if (platform === activePlatform) return switchSlot(slot, false, platform, request);
+        return current?.status ?? blockedStatus ?? idleStatus();
+      }
+      existing.zaloRecovery?.resetForManualAction();
+      existing.loaded = false;
+      existing.observation = null;
+      clearTimeout(existing.timer);
+      existing.drafts.cancel();
+      setChat(existing, null);
+      update(existing, {waState: 'loading', lastError: '', slotRecovery: null});
+      if (platform === 'zalo') {
+        void existing.page.loadURL(zaloOrigin).catch(error => {
+          if (error?.code !== 'ERR_ABORTED' && viewsByKey.get(key) === existing) {
+            handleZaloProcessFailure(existing, 'did-fail-load');
+          }
+        });
+      } else if (typeof existing.page.reload === 'function') {
+        existing.page.reload();
+      } else {
+        void existing.page.loadURL(platform === 'meta' ? (metaUrls[slot] ?? metaEntryUrl) : waOrigin).catch(() => {});
+      }
+      return current?.status ?? blockedStatus ?? idleStatus();
+    }));
+  }
+
   function resetSlotAction(raw) {
     const request = ++switchRequest;
     return serializeSwitch(() => authenticated(async () => {
@@ -2215,7 +2356,29 @@ async function openWindow({app, session, BrowserWindow, Menu, Tray, nativeImage,
     saveDesktopPrefs: patch => trayController.savePrefs(patch),
     getMetaLayoutPrefs: () => ({...metaLayoutPrefs}),
     setMetaLayoutPrefs: patch => updateMetaLayoutPrefs(patch),
-    syncSlotMetadata: input => trayController.updateSlotMetadata(input),
+    syncSlotMetadata: input => {
+      trayController.updateSlotMetadata(input);
+      const {aliases} = sanitizeSlotMetadata(input);
+      slotAliases = aliases;
+      let changedAny = false;
+      for (const ctx of viewsByKey.values()) {
+        if (ctx.page.isDestroyed()) continue;
+        const nextAlias = slotAliasFor(ctx.platform, ctx.status.slot);
+        if ((ctx.status.alias || '') !== nextAlias) {
+          ctx.status = {...ctx.status, alias: nextAlias || undefined};
+          changedAny = true;
+        }
+        if (nextAlias && ctx.status.waState === 'ready' && ctx.account
+          && shouldSyncAccountLabel({cachedAccount: ctx.account, label: nextAlias, isMeta: ctx.platform === 'meta'})) {
+          ctx.accountVerifiedAt = 0;
+          if (ctx === current) void refresh(true);
+        }
+      }
+      if (changedAny && current && viewsByKey.get(current.key) === current) {
+        const currentAlias = slotAliasFor(current.platform, current.status.slot);
+        update(current, {alias: currentAlias || undefined});
+      }
+    },
     switchPlatform: raw => requestView(normalizeDesktopPlatform(raw)),
     switchSlot: raw => {
       if (raw && typeof raw === 'object') {
@@ -2227,6 +2390,7 @@ async function openWindow({app, session, BrowserWindow, Menu, Tray, nativeImage,
     addSlot: () => requestView(activePlatform, randomUUID(), true),
     removeSlot: raw => removeSlotAction(raw),
     resetSlot: raw => resetSlotAction(raw),
+    reloadSlot: raw => reloadSlotAction(raw),
     getStatus: () => current?.status ?? blockedStatus ?? idleStatus(),
     resetSession: () => {
       shellLayout = null;

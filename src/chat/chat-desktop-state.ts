@@ -266,8 +266,21 @@ export function describeDesktopStatus(
 export function formatDesktopSlotLabel(
   slot: string,
   index: number,
-  status?: Pick<DesktopSyncStatus, 'slot' | 'waJid' | 'accountName'> | null,
+  status?: Pick<DesktopSyncStatus, 'slot' | 'waJid' | 'accountName' | 'alias' | 'platform' | 'liveViews'> | null,
+  aliases?: Readonly<Record<string, string>> | null,
 ): string {
+  const platform = status?.platform;
+  const fromMap =
+    (platform ? aliases?.[`${platform}:${slot}`]?.trim() : '') ||
+    aliases?.[slot]?.trim() ||
+    '';
+  if (fromMap) return fromMap;
+  const fromActiveStatus = status && status.slot === slot ? status.alias?.trim() || '' : '';
+  if (fromActiveStatus) return fromActiveStatus;
+  const fromLiveView = status?.liveViews?.find(
+    view => view.slot === slot && (!platform || view.platform === platform),
+  )?.alias?.trim() || '';
+  if (fromLiveView) return fromLiveView;
   const base = slot === 'primary' ? '主账号' : `账号 ${index + 1}`;
   if (status && status.slot === slot) {
     const display = status.accountName?.trim() || stripJid(status.waJid);
