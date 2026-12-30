@@ -17,10 +17,8 @@ import {start} from './main.mjs';
 import {slotBindingFilePath} from './slot-manager.mjs';
 import {readZalo, zaloContext} from './zalo-adapter.mjs';
 
-function makeTempDir(t, prefix) {
-  const dir = realpathSync.native(mkdtempSync(join(tmpdir(), prefix)));
-  t.after(() => rmSync(dir, {recursive: true, force: true, maxRetries: 3}));
-  return dir;
+function makeTempDir(prefix) {
+  return realpathSync.native(mkdtempSync(join(tmpdir(), prefix)));
 }
 
 async function createDesktopHarness(t, options = {}) {
@@ -28,7 +26,7 @@ async function createDesktopHarness(t, options = {}) {
   const signedIn = {user: {id: 'm1', name: 'Alice', role: 'member'}, workspaceId: 'ws1'};
   const owner = {origin, workspaceId: 'ws1', memberId: 'm1'};
   const ownerDir = memberNamespace(owner);
-  const root = makeTempDir(t, 'qa-reg-');
+  const root = makeTempDir('qa-reg-');
   mkdirSync(join(root, ownerDir), {recursive: true});
 
   const clearedPartitions = [];
@@ -97,7 +95,16 @@ async function createDesktopHarness(t, options = {}) {
     isMinimized: () => false,
     getContentSize: () => [1280, 800],
   });
-  t.after(() => win.emit('closed'));
+  t.after(async () => {
+    win.emit('closed');
+    // Allow async dispose(ctx) to finish closing SQLite LocalQueue handles before removing temp files on Windows.
+    await new Promise(resolve => setTimeout(resolve, 50));
+    try {
+      rmSync(root, {recursive: true, force: true, maxRetries: 8, retryDelay: 100});
+    } catch {
+      // Match desktop.test.mjs tolerance for transient Windows handle release.
+    }
+  });
 
   await start({
     app: {async whenReady() {}, getPath: () => root, quit() {}},

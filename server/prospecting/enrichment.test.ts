@@ -203,6 +203,44 @@ test('PATCH /leads/:id and POST /leads/:id/enrich persist contact details, notes
     assert.equal(leads[0].whatsapp, '+84905111222');
     assert.equal(leads[0].ignored, true);
     assert.equal(leads[0].notes, '已报价 500 套');
+
+    // Verify searchDegraded + degraded fallbackReason persist cleanly to prospect_batches and return over HTTP.
+    const { writeBatch, getBatch } = await import('./store.ts');
+    const sessionRes = await fetch(base + '/api/session', { headers: { cookie } });
+    const session = await sessionRes.json();
+    const memberId = session.user.id;
+    const degradedBatchId = '22222222-2222-4222-8222-222222222222';
+    const savedDegraded = await writeBatch(
+      memberId,
+      {
+        id: degradedBatchId,
+        query: 'led distributor vietnam',
+        sourceMode: 'public_web',
+        effectiveSource: 'public_web',
+        fallbackReason: '免费海外公开搜索当前受限，请配置海外搜索服务密钥或直接粘贴官网链接。',
+        searchProvider: 'degraded',
+        searchDegraded: true,
+        mapsUrl: null,
+        counts: { new_company: 0, known_new_evidence: 0, unchanged: 0, duplicate: 0, excluded: 0, pending_review: 0, error: 0 },
+        rawHitCount: 0,
+        createdAt: new Date().toISOString(),
+      },
+      { kind: 'add', items: [] },
+    );
+    assert.equal(savedDegraded.searchDegraded, true);
+    assert.equal(savedDegraded.searchProvider, 'degraded');
+    assert.equal(savedDegraded.rawHitCount, 0);
+    const reloadedDegraded = await getBatch(memberId, degradedBatchId);
+    assert.equal(reloadedDegraded.searchDegraded, true);
+    assert.match(reloadedDegraded.fallbackReason ?? '', /免费海外公开搜索当前受限/);
+    const httpBatchRes = await fetch(base + `/api/prospecting/batches/${degradedBatchId}`, {
+      headers: { ...headers, cookie },
+    });
+    assert.equal(httpBatchRes.status, 200);
+    const httpBatch = await httpBatchRes.json();
+    assert.equal(httpBatch.searchDegraded, true);
+    assert.equal(httpBatch.searchProvider, 'degraded');
+    assert.match(httpBatch.fallbackReason ?? '', /免费海外公开搜索当前受限/);
   } finally {
     await app.close();
   }
@@ -326,38 +364,4 @@ test('zero-key prospecting detects DDG 202 challenge, cn.bing.com redirect poiso
   assert.equal(okRes.hits.length, 1);
   assert.equal(okRes.hits[0].domain, 'saigonlighting.vn');
   assert.equal(okRes.hits[0].email, 'sales@saigonlighting.vn');
-});
-
-test('prospect persists searchDegraded and degraded fallbackReason to prospect_batches on PG17', async t => {
-  await isolatedPg(t, pgBin);
-  const { store, workspaceId } = await import('../store.ts');
-  const { writeBatch, getBatch } = await import('./store.ts');
-  const db = store.pool;
-  await store.migrate();
-  await db.query('INSERT INTO workspace_state(workspace_id,data) VALUES($1,$2)', [workspaceId, { customers: [], companies: [] }]);
-  const member = '11111111-1111-4111-8111-111111111111';
-  const batchId = '22222222-2222-4222-8222-222222222222';
-  const saved = await writeBatch(
-    member,
-    {
-      id: batchId,
-      query: 'led distributor vietnam',
-      sourceMode: 'public_web',
-      effectiveSource: 'public_web',
-      fallbackReason: '免费海外公开搜索当前受限，请配置海外搜索服务密钥或直接粘贴官网链接。',
-      searchProvider: 'degraded',
-      searchDegraded: true,
-      mapsUrl: null,
-      counts: { new_company: 0, known_new_evidence: 0, unchanged: 0, duplicate: 0, excluded: 0, pending_review: 0, error: 0 },
-      rawHitCount: 0,
-      createdAt: new Date().toISOString(),
-    },
-    { kind: 'add', items: [] },
-  );
-  assert.equal(saved.searchDegraded, true);
-  assert.equal(saved.searchProvider, 'degraded');
-  assert.equal(saved.rawHitCount, 0);
-  const reloaded = await getBatch(member, batchId);
-  assert.equal(reloaded.searchDegraded, true);
-  assert.match(reloaded.fallbackReason ?? '', /免费海外公开搜索当前受限/);
 });
