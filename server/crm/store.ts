@@ -132,6 +132,12 @@ export async function executeCrmActions(user: User, request: unknown, route?: st
   return store.transaction(c => executeCrmActionsTx(c, user, request, { route, data }));
 }
 
+/** Same actions, committed in a transaction the caller already owns. */
+export async function executeCrmActionsIn(c: PoolClient, user: User, request: unknown, route?: string) {
+  const data = await workspace();
+  return executeCrmActionsTx(c, user, request, { route, data });
+}
+
 export async function executeCrmActionsTx(c: PoolClient, user: User, request: unknown,
   scope: { route?: string; data?: Awaited<ReturnType<typeof workspace>>; customerIds?: string[] } = {}) {
   validateRequest(user, request);

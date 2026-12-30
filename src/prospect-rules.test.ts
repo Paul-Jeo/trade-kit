@@ -3,6 +3,7 @@ import test from 'node:test';
 import { canDraftProspect, changeExclusion, classify, cleanPublicText, crmFieldDiff, deriveLeadStage,
   extractContactsFromHtml, filterProspectLeads, identityKeys, mapsSearch, officialMapsUrl,
   canSendOutreach, computeFollowupSchedule, evaluateOutreachGates, followupStop, isProspectSource, recomputeLeadDossier, resolveCrmDiff,
+  canReleaseUnconfirmedSend, SEND_RECEIPT_GRACE_MS, sendReleaseWaitMinutes,
   publicAddress, publicWebUrl, reconcile, researchInput, switchHs } from './prospect-rules.ts';
 import { CONTACT_EVENTS, DOSSIER_DIMENSIONS, PROSPECT_BUCKETS, type LeadSummary, type MarketResearchReport, type ProspectEvidence, type ProspectHit } from './prospect-types.ts';
 import { prospectingClient } from './shared/prospecting-client.ts';
@@ -352,4 +353,20 @@ test('deriveLeadStage and filterProspectLeads support stage buckets, phone filte
   assert.match(noteField?.prospectValue ?? '', /电话 \+84909123456/);
   assert.match(noteField?.prospectValue ?? '', /WhatsApp \+84909123456/);
   assert.match(noteField?.prospectValue ?? '', /联系人 Minh/);
+});
+
+test('a send without a receipt can only be treated as never delivered once the mailbox had time to index it', () => {
+  const claimedAt = '2026-12-30T08:00:00.000Z';
+  const ready = Date.parse(claimedAt) + SEND_RECEIPT_GRACE_MS;
+  assert.equal(canReleaseUnconfirmedSend(undefined, ready), false);
+  assert.equal(canReleaseUnconfirmedSend(null, ready), false);
+  assert.equal(canReleaseUnconfirmedSend('not a date', ready), false);
+  assert.equal(canReleaseUnconfirmedSend(claimedAt, Date.parse(claimedAt)), false);
+  assert.equal(canReleaseUnconfirmedSend(claimedAt, ready - 1), false);
+  assert.equal(canReleaseUnconfirmedSend(claimedAt, ready), true);
+  assert.equal(canReleaseUnconfirmedSend(claimedAt, ready + 3_600_000), true);
+  assert.equal(sendReleaseWaitMinutes(claimedAt, Date.parse(claimedAt)), 15);
+  assert.equal(sendReleaseWaitMinutes(claimedAt, Date.parse(claimedAt) + 4 * 60_000), 11);
+  assert.equal(sendReleaseWaitMinutes(claimedAt, ready), 0);
+  assert.equal(sendReleaseWaitMinutes(undefined, ready), 15);
 });

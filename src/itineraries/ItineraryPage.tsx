@@ -6,6 +6,7 @@ import {
   type ItineraryItem,
   type ItineraryStatus,
   type MeetingMinute,
+  minuteSavedNotice,
 } from '../itinerary-types';
 import {useSession} from '../shared/Accounts';
 import {
@@ -436,17 +437,14 @@ export function ItineraryPage() {
             setEditingMinute(null);
             setMinuteForItinerary(null);
           }}
-          onSaved={(saved, syncedEventId) => {
+          onSaved={(saved, syncedEventId, syncSkipped) => {
             setMinuteModalOpen(false);
             setEditingMinute(null);
             setMinuteForItinerary(null);
             setSelectedMinuteId(saved.id);
             switchTab('minutes');
             void loadData();
-            notify({
-              text: syncedEventId ? '会议纪要已保存并同步回客户跟进' : '会议纪要已保存',
-              kind: 'success',
-            });
+            notify(minuteSavedNotice({ syncedEventId, syncSkipped }));
           }}
         />
       )}

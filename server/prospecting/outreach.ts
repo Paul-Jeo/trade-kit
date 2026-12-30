@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { PoolClient } from 'pg';
-import { canSendOutreach, contactEmails, evaluateOutreachGates, followupStop, identityKeys, recomputeLeadDossier } from '../../src/prospect-rules.ts';
+import { canReleaseUnconfirmedSend, canSendOutreach, contactEmails, evaluateOutreachGates, followupStop, identityKeys, recomputeLeadDossier, sendReleaseWaitMinutes } from '../../src/prospect-rules.ts';
 import type { BatchGenerateOutreachInput, BatchGenerateOutreachResult, BatchSendOutreachInput, BatchSendOutreachResult,
   ContactEvent, OutreachGate, OutreachReviewInput, ProspectEvidence, ProspectOutreachDraft, SaveOutreachDraftInput,
   SendOutreachInput, SendOutreachResult } from '../../src/prospect-types.ts';
@@ -19,6 +19,7 @@ const columns = `id,lead_id AS "leadId",model_subject AS "modelSubject",model_bo
   recipient_name AS "recipientName",recipient_email AS "recipientEmail",status,invalidated_reason AS "invalidatedReason",
   sender_email AS "senderEmail",mail_channel AS "mailChannel",provider_message_id AS "providerMessageId",
   CASE WHEN status <> 'sent' AND NOT send_rejected THEN send_op_id END AS "pendingSendOpId",
+  CASE WHEN status <> 'sent' AND NOT send_rejected THEN send_claimed_at END AS "sendClaimedAt",
   provider_thread_id AS "providerThreadId",sent_at AS "sentAt",send_error AS "sendError",
   version,created_at AS "createdAt",updated_at AS "updatedAt"`;
 
@@ -147,12 +148,16 @@ function saveDraft(member: string, id: string, input: SaveOutreachDraftInput, ge
 }
 
 async function lockDraft(c: PoolClient, member: string, id: string) {
-  const {rows:[row]} = await c.query<Draft & {send_op_id:string | null; send_payload_hash:string | null; send_rejected:boolean}>(
-    `SELECT ${columns},send_op_id,send_payload_hash,send_rejected FROM prospect_outreach_drafts
+  const {rows:[row]} = await c.query<Draft & {send_op_id:string | null; send_payload_hash:string | null; send_rejected:boolean;
+    send_claimed_at:Date | string | null}>(
+    `SELECT ${columns},send_op_id,send_payload_hash,send_rejected,send_claimed_at FROM prospect_outreach_drafts
       WHERE ${scope} AND id=$3 FOR UPDATE`,[workspaceId,member,id]);
   if (!row) throw new ApiError(404,'未找到开发信');
-  const {send_op_id:opId,send_payload_hash:payloadHash,send_rejected:rejected,...draft} = row;
-  return {draft,opId,payloadHash,rejected};
+  const {send_op_id:opId,send_payload_hash:payloadHash,send_rejected:rejected,send_claimed_at:claimed,...draft} = row;
+  // Rows locked before claim times were recorded fall back to their last update.
+  const claimedMs = (claimed ?? draft.updatedAt) ? new Date(claimed ?? draft.updatedAt).getTime() : NaN;
+  const claimedAt = Number.isFinite(claimedMs) ? new Date(claimedMs).toISOString() : null;
+  return {draft,opId,payloadHash,rejected,claimedAt};
 }
 
 export async function advanceDraft(c: PoolClient, member: string, id: string, input: OutreachReviewInput,
@@ -264,7 +269,7 @@ export async function sendOutreachDraft(member: string, id: string, input: SendO
       throw new ApiError(409,'邮件内容或发件账号已变更，不能沿用原发送编号');
     if (attempt.opId && !attempt.rejected) {
       if (attempt.opId !== input.opId) throw new ApiError(409,'原发送结果尚未确认，请使用原操作编号查询回执');
-      return {draft,message,payloadHash,recover:true};
+      return {draft,message,payloadHash,recover:true,claimedAt:attempt.claimedAt};
     }
     if (input.lookupOnly) throw new ApiError(409,'没有待核实的发件记录');
     let ready = draft;
@@ -276,16 +281,23 @@ export async function sendOutreachDraft(member: string, id: string, input: SendO
     await c.query(`UPDATE prospect_outreach_drafts SET send_op_id=$4,send_payload_hash=$5,send_claimed_at=$6,send_rejected=false,
       sender_email=coalesce($7,''),mail_channel=coalesce($8,'')
       WHERE ${scope} AND id=$3`,[workspaceId,member,id,input.opId,payloadHash,new Date().toISOString(),input.senderEmail,input.mailChannel]);
-    return {draft:sending,message,payloadHash,recover:false};
+    return {draft:sending,message,payloadHash,recover:false,claimedAt:null};
   });
   if (claim.log) return {log:claim.log,draft:(await listOutreachDrafts(member,claim.log.leadId))[0]};
   const {draft} = claim;
   const args = [workspaceId,member,id,draft.version];
-  let receipt: ProspectMailReceipt;
+  let receipt: ProspectMailReceipt | null | undefined;
   if (claim.recover) {
-    const found = await sender.lookup?.(idempotencyKey,member);
-    if (!found) throw new ApiError(409,'尚未查到原发送回执，请稍后再次核实');
-    receipt = found;
+    receipt = await sender.lookup?.(idempotencyKey,member);
+    if (!receipt) {
+      // The mailbox reports nothing for this send. Only an explicit request may unlock the draft,
+      // and only once the mailbox has had time to index a mail it really accepted.
+      if (!input.releaseIfMissing) throw new ApiError(409,'尚未查到原发送回执，请稍后再次核实');
+      if (!canReleaseUnconfirmedSend(claim.claimedAt)) {
+        throw new ApiError(409,`刚发送不久，邮箱可能还没记录这封邮件，请 ${sendReleaseWaitMinutes(claim.claimedAt)} 分钟后再核实`);
+      }
+      return releaseUnconfirmedSend(member,id,input.opId);
+    }
   } else {
     try {
       receipt = await sender.send(claim.message,member);
@@ -324,6 +336,23 @@ export async function sendOutreachDraft(member: string, id: string, input: SendO
     const log = await writeContact(c,member,digest,{opId,leadId:draft.leadId,draftId:id,eventKind:'auto_sent',
       contactEmail:draft.recipientEmail,occurredAt:new Date(sent.sentAt).toISOString(),providerMessageId,providerThreadId,mailChannel},stop);
     return {draft:updated,log};
+  });
+}
+
+// The user confirmed that the mail never arrived anywhere, after the mailbox had time to index it.
+// Unlock the draft the way a rejected send is unlocked. A new send uses a new operation id, so the
+// original one can never be delivered twice.
+function releaseUnconfirmedSend(member: string, id: string, opId: string): Promise<SendOutreachResult> {
+  return store.transaction(async c => {
+    await lockMember(c,member);
+    const attempt = await lockDraft(c,member,id);
+    if (attempt.opId !== opId || attempt.rejected) throw new ApiError(409,'发送状态已变化，请刷新后核对');
+    const {rows:[updated]} = await c.query<Draft>(`UPDATE prospect_outreach_drafts SET send_rejected=true,send_error=$5,
+        version=version+1,updated_at=now() WHERE ${scope} AND id=$3 AND send_op_id=$4 AND NOT send_rejected
+      RETURNING ${columns}`,[workspaceId,member,id,opId,'已核实原邮件没有发出，可以重新编辑发送']);
+    if (!updated) throw new ApiError(409,'发送状态已变化，请刷新后核对');
+    const [draft] = await review(c,member,[updated],[await readLead(c,member,updated.leadId)]);
+    return {draft,released:true as const};
   });
 }
 

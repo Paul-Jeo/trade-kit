@@ -371,4 +371,74 @@ test("itinerary & meeting minutes APIs: CRUD, overlap detection, customer bindin
     await expectJson(200, `/meeting-minutes/${minuteId}`, adminCookie, undefined, "DELETE");
     await expectJson(404, `/meeting-minutes/${minuteId}`, adminCookie);
   });
+
+  await t.test("an editor cannot overwrite a newer save, and a save leaves action items it did not edit alone", async () => {
+    const created = await expectJson(201, "/meeting-minutes", adminCookie, {
+      customerId: custB.id,
+      title: "并发编辑回归纪要",
+      metAt: "2026-07-05T01:00:00Z",
+      actionItems: [{ text: "寄样", owner: "Alice", dueDate: null, done: false }],
+    });
+    const id = created.item.id;
+    const itemId = created.item.actionItems[0].id;
+
+    // Someone else ticks the action item after the editor loaded the minute.
+    await expectJson(200, `/meeting-minutes/${id}/action-items/${encodeURIComponent(itemId)}`, adminCookie, { done: true }, "PATCH");
+
+    // Saving with the version the editor loaded is refused and changes nothing.
+    await expectJson(409, `/meeting-minutes/${id}`, adminCookie, { summary: "过期覆盖", expectedUpdatedAt: created.item.updatedAt }, "PATCH");
+    const unchanged = await expectJson(200, `/meeting-minutes/${id}`, adminCookie);
+    assert.equal(unchanged.item.summary, created.item.summary);
+    assert.equal(unchanged.item.actionItems[0].done, true);
+
+    // With the current version the text goes through, and the tick made elsewhere survives because
+    // the editor did not send action items of its own.
+    const saved = await expectJson(200, `/meeting-minutes/${id}`, adminCookie, { summary: "基于最新内容", expectedUpdatedAt: unchanged.item.updatedAt }, "PATCH");
+    assert.equal(saved.item.summary, "基于最新内容");
+    assert.equal(saved.item.actionItems[0].done, true);
+
+    // Itineraries follow the same rule.
+    const itinerary = await expectJson(201, "/itineraries", adminCookie, {
+      title: "并发编辑回归行程", startAt: "2026-07-06T01:00:00Z", endAt: "2026-07-06T02:00:00Z",
+    });
+    await expectJson(200, `/itineraries/${itinerary.item.id}`, adminCookie, { location: "同事改的地点" }, "PATCH");
+    await expectJson(409, `/itineraries/${itinerary.item.id}`, adminCookie, { location: "过期地点", expectedUpdatedAt: itinerary.item.updatedAt }, "PATCH");
+    const itineraryNow = await expectJson(200, `/itineraries/${itinerary.item.id}`, adminCookie);
+    assert.equal(itineraryNow.item.location, "同事改的地点");
+    await expectJson(200, `/itineraries/${itinerary.item.id}`, adminCookie, undefined, "DELETE");
+  });
+
+  await t.test("saving a minute with CRM sync commits the follow-up with it, and never reports a save that did not happen", async () => {
+    const saved = await expectJson(201, "/meeting-minutes", adminCookie, {
+      customerId: custB.id,
+      title: "保存并同步的纪要",
+      metAt: "2026-07-07T01:00:00Z",
+      nextFollowUpAt: "2026-07-09",
+      syncToCrm: true,
+    });
+    assert.equal(saved.syncSkipped, undefined);
+    assert.equal(saved.item.syncedCrmEventId, saved.syncedEventId);
+    assert.ok(saved.syncedEventId);
+    const timeline = await expectJson(200, `/crm/customers/${encodeURIComponent(custB.id)}/timeline`, adminCookie);
+    assert.ok(timeline.events.some((ev: { id: string }) => ev.id === saved.syncedEventId));
+
+    // With CRM disabled the save succeeds once and the response says the follow-up was not written,
+    // instead of failing after the minute was already stored.
+    process.env.QUOTE_CRM_DISABLED = "1";
+    try {
+      const unsynced = await expectJson(201, "/meeting-minutes", adminCookie, {
+        customerId: custB.id,
+        title: "CRM 停用时保存的纪要",
+        metAt: "2026-07-08T01:00:00Z",
+        syncToCrm: true,
+      });
+      assert.equal(unsynced.syncSkipped, "crm_disabled");
+      assert.equal(unsynced.syncedEventId, undefined);
+      assert.equal(unsynced.item.syncedCrmEventId, null);
+      const listed = await expectJson(200, `/meeting-minutes?q=${encodeURIComponent("CRM 停用时保存的纪要")}`, adminCookie);
+      assert.equal(listed.items.length, 1, "one save, one minute");
+    } finally {
+      delete process.env.QUOTE_CRM_DISABLED;
+    }
+  });
 });

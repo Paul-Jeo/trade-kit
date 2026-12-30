@@ -16,6 +16,7 @@ import {
   buildBatchSendPayload,
   canOneClickSendDraft,
   canRecoverPendingSend,
+  canReleasePendingSend,
   isDraftBatchSendable,
   isMailboxCompanyAligned,
   summarizeBatchSendResult,
@@ -116,6 +117,15 @@ export function useOutreachSend({
   });
 
   const recoverPendingEnabled = canRecoverPendingSend({
+    draft: matchedDraft,
+    mailbox,
+    currentCompanyId,
+    busy: totalBusy,
+    ready: isLeadReady,
+    selectedLeadId,
+  });
+
+  const releasePendingEnabled = canReleasePendingSend({
     draft: matchedDraft,
     mailbox,
     currentCompanyId,
@@ -247,6 +257,56 @@ export function useOutreachSend({
     reloadActiveLead,
   ]);
 
+  const handleReleasePendingSend = useCallback(async () => {
+    if (!mailbox || !matchedDraft?.pendingSendOpId || !selectedLeadId || !releasePendingEnabled) {
+      return;
+    }
+    const checked = window.confirm(
+      '请先在发件箱里确认这封邮件确实没有发出。解锁后可以重新编辑发送；如果它其实已经发出，对方会收到两封。',
+    );
+    if (!checked) return;
+    setRecovering(true);
+    setActionError('');
+    try {
+      await prospectingClient.sendOutreachDraft({
+        draftId: matchedDraft.id,
+        opId: matchedDraft.pendingSendOpId,
+        lookupOnly: true,
+        releaseIfMissing: true,
+        currentCompanyId,
+        senderEmail: mailbox.senderEmail,
+        mailChannel: mailbox.mailChannel,
+      });
+      if (!mountedRef.current) return;
+      sendOpRef.current = null;
+      notify({
+        text: '已确认原邮件没有发出，这封开发信已解锁，可以重新编辑发送',
+        kind: 'info',
+      });
+      await reloadActiveLead(selectedLeadId);
+    } catch (err) {
+      if (!mountedRef.current) return;
+      setActionError(
+        readableError(
+          err instanceof Error ? err.message : '',
+          '暂时不能解锁这封开发信，请稍后再核实',
+        ),
+      );
+      await reloadActiveLead(selectedLeadId);
+    } finally {
+      if (mountedRef.current) setRecovering(false);
+    }
+  }, [
+    mailbox,
+    matchedDraft,
+    selectedLeadId,
+    releasePendingEnabled,
+    currentCompanyId,
+    notify,
+    setActionError,
+    reloadActiveLead,
+  ]);
+
   const handleBatchSend = useCallback(async () => {
     if (!mailbox || totalBusy || selectedBatchDraftIds.length === 0) return;
     const payload = buildBatchSendPayload({
@@ -310,6 +370,7 @@ export function useOutreachSend({
     mailboxCompanyMismatch,
     oneClickSendEnabled,
     recoverPendingEnabled,
+    releasePendingEnabled,
     sendableDraftIds,
     selectedBatchDraftIds,
     batchSummary,
@@ -318,6 +379,7 @@ export function useOutreachSend({
     toggleSelectAllSendable,
     handleOneClickSend,
     handleRecoverPendingSend,
+    handleReleasePendingSend,
     handleBatchSend,
   };
 }
