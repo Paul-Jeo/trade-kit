@@ -96,6 +96,15 @@ export function LinearDocsIcon({size = 16, ...props}: LinearIconProps) {
   );
 }
 
+export function LinearRobotIcon({size = 16, ...props}: LinearIconProps) {
+  return (
+    <svg {...baseProps(size, props)}>
+      <rect x="4" y="7" width="16" height="13" rx="4"/>
+      <path d="M12 7V3H9M2 12v3m20-3v3M9 12v2m6-2v2M10 17h4"/>
+    </svg>
+  );
+}
+
 export function LinearAiNodeIcon({size = 16, ...props}: LinearIconProps) {
   return (
     <svg {...baseProps(size, props)}>
