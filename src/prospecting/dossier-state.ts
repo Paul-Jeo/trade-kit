@@ -243,6 +243,50 @@ export function mergeDossierIntoLeads(leads: readonly LeadSummary[], dossier: Le
   return leads.map(item => (item.id === summary.id ? {...item,...summary} : item));
 }
 
+// Unsaved follow-up notes are keyed by lead id and kept outside the contact card, so a draft
+// survives switching leads, closing the pane and switching tabs.
+export type LeadNotesDraftStore = Readonly<Record<string, string>>;
+
+type LeadNotesSource = Pick<LeadDossier, 'id' | 'notes'>;
+
+let leadNotesDraftMemory: LeadNotesDraftStore = Object.freeze({});
+
+export function readLeadNotesDraftMemory(): LeadNotesDraftStore {
+  return leadNotesDraftMemory;
+}
+
+export function resetLeadNotesDraftMemory(): void {
+  leadNotesDraftMemory = Object.freeze({});
+}
+
+export function nextLeadNotesDraftStore(
+  store: LeadNotesDraftStore,
+  lead: LeadNotesSource,
+  value: string,
+): LeadNotesDraftStore {
+  if (value === (lead.notes ?? '')) {
+    if (!(lead.id in store)) return store;
+    const {[lead.id]: _saved, ...rest} = store;
+    return rest;
+  }
+  return store[lead.id] === value ? store : {...store, [lead.id]: value};
+}
+
+/** Stores an unsaved draft (or drops it once it equals the saved notes) for the next mount. */
+export function commitLeadNotesDraft(
+  store: LeadNotesDraftStore,
+  lead: LeadNotesSource,
+  value: string,
+): LeadNotesDraftStore {
+  const next = nextLeadNotesDraftStore(store, lead, value);
+  leadNotesDraftMemory = next;
+  return next;
+}
+
+export function readLeadNotesDraft(store: LeadNotesDraftStore, lead: LeadNotesSource): string {
+  return store[lead.id] ?? lead.notes ?? '';
+}
+
 export const CRM_FIELD_LABELS: Record<ProspectCrmField, string> = {
   name: '客户名称',
   email: '联系邮箱',

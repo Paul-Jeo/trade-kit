@@ -1,4 +1,4 @@
-import {useEffect, useState} from 'react';
+import {useState} from 'react';
 import {
   ArrowSquareOut,
   Check,
@@ -39,19 +39,18 @@ function whatsappHref(wa: string): string | null {
 
 export function LeadContactCard({
   lead,
+  notesDraft,
   savingNotes,
+  onNotesDraftChange,
   onSaveNotes,
 }: {
   lead: LeadDossier;
+  notesDraft: string;
   savingNotes: boolean;
+  onNotesDraftChange: (value: string) => void;
   onSaveNotes: (notes: string) => Promise<void> | void;
 }) {
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
-  const [notesDraft, setNotesDraft] = useState(lead.notes ?? '');
-
-  useEffect(() => {
-    setNotesDraft(lead.notes ?? '');
-  }, [lead.id, lead.notes]);
 
   const notesDirty = notesDraft !== (lead.notes ?? '');
   const enrich = enrichmentBadge(lead.enrichmentStatus);
@@ -253,7 +252,7 @@ export function LeadContactCard({
           rows={2}
           value={notesDraft}
           disabled={savingNotes}
-          onChange={e => setNotesDraft(e.target.value)}
+          onChange={e => onNotesDraftChange(e.target.value)}
           placeholder="记录客户产品需求、价格意向或联系进展…"
         />
       </div>

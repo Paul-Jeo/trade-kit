@@ -10,6 +10,7 @@ import {
   applyDecisionSelection,
   applyPreviewResult,
   canConfirmCrmConversion,
+  commitLeadNotesDraft,
   convertConfirmBlockReason,
   createInitialConvertModalState,
   describeDimensionBasis,
@@ -19,6 +20,10 @@ import {
   groupCrmDiffFields,
   hasUnresolvedConflicts,
   mergeDossierIntoLeads,
+  nextLeadNotesDraftStore,
+  readLeadNotesDraft,
+  readLeadNotesDraftMemory,
+  resetLeadNotesDraftMemory,
   summarizeGeneration,
   summarizeLeadDimensions,
   validateEvidenceDraft,
@@ -296,4 +301,38 @@ test('a failed batch never navigates to an unrelated customer', () => {
   assert.equal(result.firstLeadId,undefined);
   assert.equal(result.failed[0].name,lead.companyName);
   assert.match(result.summary,/失败 1 家/);
+});
+
+test('an unsaved notes draft outlives the contact card and clears only once it matches the saved notes', () => {
+  resetLeadNotesDraftMemory();
+  const saved: LeadDossier = {...makeDossier([]),id:'lead-notes',notes:'已电话联系'};
+  const other: LeadDossier = {...saved,id:'lead-other',notes:'待回访'};
+  try {
+    let store = readLeadNotesDraftMemory();
+    assert.equal(readLeadNotesDraft(store,saved),'已电话联系');
+
+    // Typing stores the draft by lead id; another lead is untouched.
+    store = commitLeadNotesDraft(store,saved,'已电话联系，周三再报价');
+    assert.equal(readLeadNotesDraft(store,saved),'已电话联系，周三再报价');
+    assert.equal(readLeadNotesDraft(store,other),'待回访');
+    // A freshly mounted card (lead switched, pane closed, tab switched) reads the same draft.
+    assert.equal(readLeadNotesDraft(readLeadNotesDraftMemory(),saved),'已电话联系，周三再报价');
+    // A draft equal to the saved notes is not kept, and an unchanged store keeps its identity.
+    assert.equal(commitLeadNotesDraft(store,saved,'已电话联系，周三再报价'),store);
+    assert.equal(nextLeadNotesDraftStore(store,saved,'已电话联系，周三再报价'),store);
+
+    // The server echoes the save: the entry is dropped and the saved text shows again.
+    const echoed: LeadDossier = {...saved,notes:'已电话联系，周三再报价'};
+    store = commitLeadNotesDraft(store,echoed,store[saved.id]!);
+    assert.equal(store[saved.id],undefined);
+    assert.equal(readLeadNotesDraft(store,echoed),'已电话联系，周三再报价');
+    // Notes saved elsewhere while a draft exists: the draft wins until it is saved or reverted.
+    const movedOn: LeadDossier = {...saved,notes:'同事已更新'};
+    assert.equal(readLeadNotesDraft(commitLeadNotesDraft(store,saved,'本地未保存'),movedOn),'本地未保存');
+    store = commitLeadNotesDraft(commitLeadNotesDraft(store,saved,'本地未保存'),movedOn,'同事已更新');
+    assert.equal(store[saved.id],undefined);
+  } finally {
+    resetLeadNotesDraftMemory();
+  }
+  assert.deepEqual(readLeadNotesDraftMemory(),{});
 });
