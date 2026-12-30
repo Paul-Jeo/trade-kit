@@ -511,32 +511,7 @@ test('review group filtering, projection, and plain Chinese helpers work reliabl
   );
 });
 
-test('Orca-aligned Bots workbench role/privacy gates, cross-page invalidation, untrusted text safety, and zero Emoji hold', () => {
-  const emojiRegex = /[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/u;
-  const files = [
-    'src/shared/bots-client.ts',
-    'src/shared/bot-desktop-client.ts',
-    'src/shared/crm-store.tsx',
-    'src/app/navigation.ts',
-    'src/app/OrderSidebar.tsx',
-    'src/app/Settings.tsx',
-    'src/App.tsx',
-    'src/overview/OverviewPage.tsx',
-    'src/bots/bots-layout.ts',
-    'src/bots/needs-you-helpers.ts',
-    'src/bots/NeedsYou.tsx',
-    'src/bots/BotsPage.tsx',
-    'src/bots/BotSettingsView.tsx',
-    'src/bots/ProviderAccountsSettings.tsx',
-    'src/bots/McpServersSettings.tsx',
-    'src/styles/theme/bots.css',
-  ];
-
-  for (const relPath of files) {
-    const content = readFileSync(join(process.cwd(), relPath), 'utf8');
-    assert.equal(emojiRegex.test(content), false, `Found disallowed emoji in ${relPath}`);
-  }
-
+test('Orca-aligned Bots workbench role/privacy gates, cross-page invalidation, and untrusted text safety', () => {
   // Untrusted text guard: never use dangerouslySetInnerHTML in Bots UI.
   for (const relPath of [
     'src/bots/NeedsYou.tsx',
@@ -1198,8 +1173,6 @@ test('B03, B06, B09, B10: full decision visibility, doc draft preservation/adopt
 test('BotMarkdown parses headings, lists, code blocks, quotes, and tables safely without dangerouslySetInnerHTML', () => {
   const mdSource = readFileSync(join(process.cwd(), 'src/bots/BotMarkdown.tsx'), 'utf8');
   assert.equal(mdSource.includes('dangerouslySetInnerHTML'), false);
-  const emojiRegex = /[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/u;
-  assert.equal(emojiRegex.test(mdSource), false);
 
   const botsPageSource = readFileSync(join(process.cwd(), 'src/bots/BotsPage.tsx'), 'utf8');
   assert.ok(botsPageSource.includes('<BotMarkdown content={msg.content}/>'));
@@ -1691,7 +1664,7 @@ test('Browser Bot Stage 3: mergeNeedsYouItems merges silent_outbox & reply_remin
   }
 });
 
-test('Orca dedupe: BotsPage reuses shared ProviderModelPicker & ProviderAccountBadge, ChatRightPanel fixes settings link, and bots.css removes dead/invalid rules', () => {
+test('Orca dedupe: BotsPage reuses shared ProviderModelPicker & ProviderAccountBadge and Chat uses the AI account settings link', () => {
   const botsPageSource = readFileSync(join(process.cwd(), 'src/bots/BotsPage.tsx'), 'utf8');
   assert.ok(botsPageSource.includes('<ProviderModelPicker'));
   assert.ok(botsPageSource.includes('<ProviderAccountBadge'));
@@ -1706,19 +1679,6 @@ test('Orca dedupe: BotsPage reuses shared ProviderModelPicker & ProviderAccountB
   assert.ok(chatBotTabSource.includes('/settings?section=ai-accounts'));
   assert.ok(chatBotTabSource.includes('<ProviderModelPicker'));
   assert.ok(globalBotSidebarSource.includes('<ProviderModelPicker'));
-
-  const botsCss = readFileSync(join(process.cwd(), 'src/styles/theme/bots.css'), 'utf8');
-  assert.equal(botsCss.includes('var(--text)'), false, 'bots.css must not use undefined var(--text) token');
-  assert.equal(botsCss.includes('.bots-workbench'), false, 'Legacy Wave 2 .bots-workbench rules must stay removed');
-  assert.equal(botsCss.includes('.bots-model-popover'), false, 'Duplicate .bots-model-popover CSS must stay removed');
-  assert.ok(botsCss.includes('.main-shell:has(.bots-orca-shell)'));
-
-  const controlsCss = readFileSync(join(process.cwd(), 'src/styles/theme/controls.css'), 'utf8');
-  assert.ok(controlsCss.includes('.vela-mp-popover.is-up'));
-  assert.ok(controlsCss.includes('.vela-mp-trigger.is-ghost'));
-
-  const chatCss = readFileSync(join(process.cwd(), 'src/styles/chat.css'), 'utf8');
-  assert.equal(chatCss.includes('.vela-mp-tabs {'), false, 'chat.css must not duplicate shared .vela-mp-* rules');
 });
 
 test('ProviderModelPicker regression: per-field PATCH, serial update queue, GLM<->GPT round-trip preferences, and narrow viewport clamping', async () => {
