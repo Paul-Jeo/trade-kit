@@ -151,11 +151,12 @@ function translation(data: Record<string, unknown>) {
   if (typeof targetLang !== "string" || !Object.hasOwn(CHAT_TARGET_LANGUAGES, targetLang)) {
     throw new ApiError(400, "请选择支持的目标语言");
   }
-  const { trigger } = data;
+  const { trigger, priority } = data;
   if (trigger !== undefined && trigger !== "manual" && trigger !== "auto") invalid();
+  if (priority !== undefined && priority !== "live" && priority !== "history") invalid();
   if (mode === "message") {
-    if (Object.keys(data).some(key => !["mode", "messageId", "targetLang", "force", "trigger"].includes(key))) invalid();
-    return { mode, trigger, messageId: uuid(data.messageId), targetLang, force: flag(data.force) } as const;
+    if (Object.keys(data).some(key => !["mode", "messageId", "targetLang", "force", "trigger", "priority"].includes(key))) invalid();
+    return { mode, trigger, priority, messageId: uuid(data.messageId), targetLang, force: flag(data.force) } as const;
   }
   if (mode !== "draft" || Object.keys(data).some(key =>
     !["mode", "text", "targetLang", "threadId", "includeBackTranslation", "tone", "trigger"].includes(key))) invalid();
