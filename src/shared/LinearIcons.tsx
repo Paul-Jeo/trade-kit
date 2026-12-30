@@ -453,6 +453,16 @@ export function LinearDesktopIcon({size = 14, ...props}: LinearIconProps) {
   );
 }
 
+export function LinearImageIcon({size = 14, ...props}: LinearIconProps) {
+  return (
+    <svg {...baseProps(size, props)}>
+      <rect x="3.5" y="4.5" width="17" height="15" rx="2"/>
+      <circle cx="9" cy="9.5" r="1.5"/>
+      <path d="m20.5 15.5-4.5-4.5L7.5 19.5"/>
+    </svg>
+  );
+}
+
 /* ==========================================================================
    Tier 3: Minimalist 1.5px Linear Empty & Error State Emblems (56×56)
    ========================================================================== */

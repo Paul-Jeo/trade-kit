@@ -1,11 +1,14 @@
-import {useEffect, useEffectEvent, useMemo, useState} from 'react';
+import {useCallback, useEffect, useEffectEvent, useMemo, useRef, useState} from 'react';
 import {Link, useNavigate} from 'react-router-dom';
 import type {CrmTagTone} from '../crm-domain';
+import type {OverviewPriorityQueue} from '../overview-domain';
 import {stageNames} from '../orders/OrderStage';
 import {useSession} from '../shared/Accounts';
 import {botDesktopClient} from '../shared/bot-desktop-client';
 import {startOverviewSync} from './overview-sync';
-import {useCrmSnapshot} from '../shared/crm-store';
+import {OverviewPriorityQueueSection} from './OverviewPriorityQueueSection';
+import {fetchOverviewPriorityQueue} from './priority-queue-client';
+import {isAbortError, useCrmSnapshot} from '../shared/crm-store';
 import {
   CRM_BOARD_COLUMNS, computeSnapshotDashboard, type CrmSnapshotDashboard,
 } from '../shared/crm-view-model';
@@ -53,12 +56,48 @@ export function OverviewPage() {
   const {company} = useCompany();
   const navigate = useNavigate();
   const {snapshot, loading: crmLoading, error: crmError, refresh: refreshCrm} = useCrmSnapshot();
+  const [priorityQueue, setPriorityQueue] = useState<OverviewPriorityQueue | null>(null);
+  const [priorityLoading, setPriorityLoading] = useState(true);
+  const [priorityError, setPriorityError] = useState('');
+  const priorityAbortRef = useRef<AbortController | null>(null);
   const [syncing, setSyncing] = useState(false);
+
+  const refreshPriorityQueue = useCallback(async () => {
+    priorityAbortRef.current?.abort();
+    const controller = new AbortController();
+    priorityAbortRef.current = controller;
+    setPriorityLoading(true);
+    setPriorityError('');
+    try {
+      const next = await fetchOverviewPriorityQueue({companyId: company.id}, controller.signal);
+      if (controller.signal.aborted) return null;
+      setPriorityQueue(next);
+      return next;
+    } catch (error) {
+      if (controller.signal.aborted || isAbortError(error)) return null;
+      setPriorityError(error instanceof Error ? error.message : '加载失败，请重试');
+      return null;
+    } finally {
+      if (!controller.signal.aborted) setPriorityLoading(false);
+    }
+  }, [company.id]);
+
+  useEffect(() => {
+    void refreshPriorityQueue();
+    return () => {
+      priorityAbortRef.current?.abort();
+      priorityAbortRef.current = null;
+    };
+  }, [refreshPriorityQueue]);
+
   const refreshWorkspace = useEffectEvent((focused: boolean) => {
     if (syncing) return;
     void syncExternalCustomer?.();
     // useCrmSnapshot already refreshes on entry.
-    if (focused) void refreshCrm();
+    if (focused) {
+      void refreshCrm();
+      void refreshPriorityQueue();
+    }
   });
 
   useEffect(() => {
@@ -80,7 +119,7 @@ export function OverviewPage() {
     try {
       const message = await startOverviewSync(openAccess ? null : botDesktopClient);
       const workspace = await syncExternalWorkspace();
-      const latest = await refreshCrm();
+      const [latest] = await Promise.all([refreshCrm(), refreshPriorityQueue()]);
       if (workspace === 'dirty_blocked') {
         notify({text: '已保留本地修改，请先保存再刷新概览', kind: 'error'});
       } else if (workspace === 'failed' || !latest) {
@@ -209,6 +248,13 @@ export function OverviewPage() {
             <Btn quiet onClick={() => void refreshCrm()}>重试</Btn>
           </div>
         )}
+
+        <OverviewPriorityQueueSection
+          queue={priorityQueue}
+          loading={priorityLoading}
+          error={priorityError}
+          onRetry={() => void refreshPriorityQueue()}
+        />
 
         <div className="ov-grid">
           <div className="ov-main-stack">
