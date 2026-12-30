@@ -268,6 +268,8 @@ export interface ProspectOutreachDraft extends OutreachFields {
   sentAt: string | null;
   sendError: string | null;
   pendingSendOpId?: string | null;
+  /** When the send that is still awaiting a receipt was started. */
+  sendClaimedAt?: string | null;
   invalidatedReason: string | null;
   version: number;
   createdAt: string;
@@ -299,22 +301,27 @@ export interface ProspectMailbox {
 export interface SendOutreachInput extends OutreachReviewInput {
   finalizeAndSend?: boolean;
   lookupOnly?: boolean;
+  /** With the original opId: unlock the draft when the mailbox confirms the mail was never sent. */
+  releaseIfMissing?: boolean;
   draftId: string;
   opId: string;
   mailChannel?: string;
   senderEmail?: string;
 }
-export interface SendOutreachResult { draft: ProspectOutreachDraft; log: ProspectContactLog }
+export type SendOutreachResult =
+  | { draft: ProspectOutreachDraft; log: ProspectContactLog }
+  /** The locked send was confirmed as never delivered; the draft can be edited and sent again. */
+  | { draft: ProspectOutreachDraft; released: true };
 export interface BatchSendOutreachInput extends Omit<SendOutreachInput,'draftId' | 'version'> {
   draftIds: string[];
   versions?: Record<string,number>;
 }
-export interface BatchSendOutreachItem extends Partial<SendOutreachResult> {
+export type BatchSendOutreachItem = Partial<SendOutreachResult> & {
   draftId: string;
   ok: boolean;
   error?: string;
   gates?: OutreachGate[];
-}
+};
 export interface BatchSendOutreachResult { items: BatchSendOutreachItem[] }
 
 export const CONTACT_EVENTS = ['replied','bounced','out_of_office','unsubscribed','refused'] as const;

@@ -556,6 +556,22 @@ export function canSendOutreach(status: ProspectOutreachDraft['status']) {
   return status === 'ready_for_manual_send' || status === 'ready_to_send' || status === 'send_failed';
 }
 
+// A send without a receipt stays locked until the mailbox has had time to index it: "not found"
+// right after sending proves nothing. Only after this long may a missing receipt be trusted.
+export const SEND_RECEIPT_GRACE_MS = 15 * 60 * 1000;
+
+export function canReleaseUnconfirmedSend(claimedAt: string | null | undefined, now = Date.now()): boolean {
+  const claimed = claimedAt ? Date.parse(claimedAt) : NaN;
+  return Number.isFinite(claimed) && now - claimed >= SEND_RECEIPT_GRACE_MS;
+}
+
+/** Minutes until a send that is still unconfirmed can be treated as never delivered. */
+export function sendReleaseWaitMinutes(claimedAt: string | null | undefined, now = Date.now()): number {
+  const claimed = claimedAt ? Date.parse(claimedAt) : NaN;
+  if (!Number.isFinite(claimed)) return Math.ceil(SEND_RECEIPT_GRACE_MS / 60_000);
+  return Math.max(0, Math.ceil((claimed + SEND_RECEIPT_GRACE_MS - now) / 60_000));
+}
+
 export function evaluateOutreachGates(draft: OutreachFields, context: {
   dnc: boolean;
   history: readonly ContactEvent[];

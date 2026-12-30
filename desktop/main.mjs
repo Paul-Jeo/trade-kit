@@ -22,7 +22,7 @@ import {BotScheduler} from './bot-scheduler.mjs';
 import {BotBusyError, cleanBotRuns, CodexRunner} from './bot-runner.mjs';
 import {TranslationScheduler} from './translation-queue.mjs';
 import {VelaBrowserManager} from './vela-browser.mjs';
-import {SlotRecoveryError, cleanupSlotStorage, removeSlotFromStore, trackSlotQueueDir} from './slot-manager.mjs';
+import {SlotRecoveryError, cleanupSlotStorage, countQueuedSlotWork, removeSlotFromStore, slotQueueDirs, trackSlotQueueDir} from './slot-manager.mjs';
 import {createTrayHotkeyController, parseUnreadCountFromTitle, sanitizeSlotMetadata} from './tray-hotkey.mjs';
 import {
   createZaloRecoveryTracker,
@@ -1501,6 +1501,17 @@ async function openWindow({app, session, BrowserWindow, Menu, Tray, nativeImage,
     return runPlatform(ctx, 'hasOutgoing').catch(() => !metaUnready);
   }
 
+  // Work that exists only in the slot's local storage and is deleted together with it: messages
+  // read from the page but not uploaded yet, and unsent text or failed sends still in the page.
+  async function pendingSlotWork(platform, slot, existing) {
+    const unsynced = countQueuedSlotWork(slotQueueDirs(root, identity, platform, slot, existing?.queue?.dir));
+    if (unsynced) return `该账号还有 ${unsynced} 项消息或附件没同步到服务器`;
+    if (existing && existing.status.waState === 'ready' && existing.owner && await hasOutgoing(existing)) {
+      return '该账号还有消息没发出去，或有发送失败的记录';
+    }
+    return '';
+  }
+
   function activate(ctx) {
     checkView(ctx);
     const old = current;
@@ -2212,9 +2223,8 @@ async function openWindow({app, session, BrowserWindow, Menu, Tray, nativeImage,
       if (slot === 'primary') throw new Error('主账号不可删除，请使用退出并清空本机登录态');
       const key = viewKey(platform, slot);
       const existing = viewsByKey.get(key);
-      if (existing && existing.status.waState === 'ready' && existing.owner && await hasOutgoing(existing)) {
-        throw new Error('还有消息待处理，请先完成发送或删除失败记录');
-      }
+      const pending = await pendingSlotWork(platform, slot, existing);
+      if (pending) throw new Error(`${pending}，请先点“立即同步”或完成发送，再删除该分区`);
       const wasActive = (current && current.key === key)
         || (blockedStatus && blockedStatus.platform === platform && blockedStatus.slot === slot)
         || (activePlatform === platform && activeSlotByPlatform[platform] === slot);
@@ -2297,6 +2307,15 @@ async function openWindow({app, session, BrowserWindow, Menu, Tray, nativeImage,
       const key = viewKey(platform, slot);
       const existing = viewsByKey.get(key);
       const activeQueueDir = existing?.queue?.dir;
+      const pending = await pendingSlotWork(platform, slot, existing);
+      if (pending) {
+        const choice = await dialog.showMessageBox(win, {
+          type: 'warning', buttons: ['返回处理', '仍然清除并解除绑定'], defaultId: 0, cancelId: 0,
+          message: '还有内容没同步到服务器',
+          detail: `${pending}，解除绑定会把它们一并清除，清空后找不回来。想保留，请先点“立即同步”，同步完成后再操作。`,
+        });
+        if (choice.response !== 1) throw new Error('已取消清除本机数据');
+      }
       if (existing) await dispose(existing);
       if (blockedStatus && blockedStatus.platform === platform && blockedStatus.slot === slot) {
         blockedStatus = null;

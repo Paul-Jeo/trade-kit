@@ -11,6 +11,7 @@ import {LinearCopyIcon, LinearMailIcon, LinearSyncIcon} from '../shared/LinearIc
 import {Btn, HelpTip} from '../shared/ui';
 import {formatShanghaiDateTime} from './followups-state';
 import {
+  describePendingSendReleaseWait,
   isOutreachDraftTerminal,
   mailChannelLabel,
   type BatchSendSummary,
@@ -178,6 +179,7 @@ export function OutreachDraftBanners({
   saving,
   recovering = false,
   recoverPendingEnabled = false,
+  releasePendingEnabled = false,
   busy,
   saveEnabled,
   onJumpToDossier,
@@ -186,6 +188,7 @@ export function OutreachDraftBanners({
   onAcceptRemoteDraft,
   onUseCurrentCompany,
   onRecoverPendingSend,
+  onReleasePendingSend,
   onDismissBatchSummary,
 }: {
   draft: ProspectOutreachDraft;
@@ -204,6 +207,7 @@ export function OutreachDraftBanners({
   saving: boolean;
   recovering?: boolean;
   recoverPendingEnabled?: boolean;
+  releasePendingEnabled?: boolean;
   busy: boolean;
   saveEnabled: boolean;
   onJumpToDossier: (leadId: string) => void;
@@ -212,6 +216,8 @@ export function OutreachDraftBanners({
   onAcceptRemoteDraft: () => void;
   onUseCurrentCompany: () => void;
   onRecoverPendingSend?: () => void;
+  /** Confirm the mail was never sent and unlock the draft for editing and a new send. */
+  onReleasePendingSend?: () => void;
   onDismissBatchSummary?: () => void;
 }) {
   return (
@@ -320,17 +326,30 @@ export function OutreachDraftBanners({
             <span>
               <strong>发送结果尚未确认：</strong>
               {draft.sendError || '邮件服务未返回明确回执，已锁定编辑与重发防止重复发信。请核实原发送回执。'}
+              {onReleasePendingSend && ` ${describePendingSendReleaseWait(draft)}`}
             </span>
           </div>
           {onRecoverPendingSend && mailbox && (
-            <Btn
-              className="prospecting-sm-btn"
-              disabled={!recoverPendingEnabled}
-              onClick={onRecoverPendingSend}
-            >
-              <LinearSyncIcon size={13}/>
-              {recovering ? '正在核实回执…' : '核实发送回执'}
-            </Btn>
+            <>
+              <Btn
+                className="prospecting-sm-btn"
+                disabled={!recoverPendingEnabled}
+                onClick={onRecoverPendingSend}
+              >
+                <LinearSyncIcon size={13}/>
+                {recovering ? '正在核实回执…' : '核实发送回执'}
+              </Btn>
+              {onReleasePendingSend && (
+                <Btn
+                  quiet
+                  className="prospecting-sm-btn"
+                  disabled={!releasePendingEnabled || recovering}
+                  onClick={onReleasePendingSend}
+                >
+                  确认没发出并解锁
+                </Btn>
+              )}
+            </>
           )}
         </div>
       )}

@@ -119,8 +119,9 @@ export function ItineraryModal({
       travelNotes: travelNotes.trim(),
     };
     try {
+      // The server refuses the save if someone updated the itinerary since it was opened.
       const result = editing
-        ? await updateItinerary(editing.id, payload)
+        ? await updateItinerary(editing.id, { ...payload, expectedUpdatedAt: editing.updatedAt })
         : await createItinerary(payload);
       onSaved(result.item, result.conflicts);
     } catch (err) {

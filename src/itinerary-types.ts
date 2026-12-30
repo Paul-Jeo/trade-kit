@@ -82,7 +82,12 @@ export interface ItineraryWriteInput {
   travelNotes?: string;
 }
 
-export type ItineraryPatchInput = Partial<ItineraryWriteInput>;
+/** The `updatedAt` an editor loaded. The server refuses (409) to overwrite a newer save. */
+export interface ExpectedVersion {
+  expectedUpdatedAt?: string;
+}
+
+export type ItineraryPatchInput = Partial<ItineraryWriteInput> & ExpectedVersion;
 
 export interface MeetingActionItem {
   id: string;
@@ -130,7 +135,37 @@ export interface MeetingMinuteWriteInput {
   syncToCrm?: boolean;
 }
 
-export type MeetingMinutePatchInput = Partial<Omit<MeetingMinuteWriteInput, 'syncToCrm'>>;
+export type MeetingMinutePatchInput = Partial<Omit<MeetingMinuteWriteInput, 'syncToCrm'>> & ExpectedVersion;
+
+/** Why a minute was saved without the follow-up the editor asked for. */
+export type MeetingMinuteSyncSkipped = 'crm_disabled';
+
+export interface MeetingMinuteCreateResult {
+  item: MeetingMinute;
+  syncedEventId?: string;
+  syncSkipped?: MeetingMinuteSyncSkipped;
+}
+
+/** Whether an editor still holds the action items it loaded, so it can leave them out of a save. */
+export function sameActionItems(
+  current: readonly MeetingActionItem[],
+  loaded: readonly MeetingActionItem[],
+): boolean {
+  return JSON.stringify(current) === JSON.stringify(loaded);
+}
+
+export function minuteSavedNotice(result: Pick<MeetingMinuteCreateResult, 'syncedEventId' | 'syncSkipped'>): {
+  text: string;
+  kind: 'success' | 'info';
+} {
+  if (result.syncSkipped === 'crm_disabled') {
+    return { text: '会议纪要已保存；CRM 已停用，没有同步跟进记录', kind: 'info' };
+  }
+  return {
+    text: result.syncedEventId ? '会议纪要已保存并同步回客户跟进' : '会议纪要已保存',
+    kind: 'success',
+  };
+}
 
 export interface ItineraryListFilter {
   from?: string;

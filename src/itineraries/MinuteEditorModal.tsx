@@ -1,11 +1,13 @@
 import {useMemo, useState} from 'react';
 import {Check, Copy, Plus, Trash} from '@phosphor-icons/react';
 import {uid, type Customer} from '../domain';
-import type {
-  ItineraryItem,
-  MeetingActionItem,
-  MeetingMinute,
-  MeetingMinuteWriteInput,
+import {
+  sameActionItems,
+  type ItineraryItem,
+  type MeetingActionItem,
+  type MeetingMinute,
+  type MeetingMinuteSyncSkipped,
+  type MeetingMinuteWriteInput,
 } from '../itinerary-types';
 import {createMeetingMinute, updateMeetingMinute} from '../shared/itinerary-client';
 import {Btn, Modal, preventImeSubmit} from '../shared/ui';
@@ -35,7 +37,7 @@ export function MinuteEditorModal({
   initialItinerary?: ItineraryItem | null;
   editing?: MeetingMinute | null;
   onClose: () => void;
-  onSaved: (item: MeetingMinute, syncedEventId?: string) => void;
+  onSaved: (item: MeetingMinute, syncedEventId?: string, syncSkipped?: MeetingMinuteSyncSkipped) => void;
 }) {
   const lockedCustomerId = !editing ? (initialCustomerId || initialItinerary?.customerId || '') : '';
   const [customerId, setCustomerId] = useState(
@@ -175,6 +177,8 @@ export function MinuteEditorModal({
     try {
       if (editing) {
         const res = await updateMeetingMinute(editing.id, {
+          // The server refuses the save if someone updated the minute since it was opened.
+          expectedUpdatedAt: editing.updatedAt,
           customerId,
           itineraryId: itineraryId || null,
           title: trimmedTitle,
@@ -184,7 +188,8 @@ export function MinuteEditorModal({
           summary: summary.trim(),
           customerNeeds: customerNeeds.trim(),
           commercialSignals: commercialSignals.trim(),
-          actionItems: finalActions,
+          // Action items nobody touched here are left as they are, including ticks made elsewhere.
+          ...(sameActionItems(finalActions, editing.actionItems) ? {} : { actionItems: finalActions }),
           nextFollowUpAt: nextFollowUpAt || null,
         });
         onSaved(res.item);
@@ -204,7 +209,7 @@ export function MinuteEditorModal({
           syncToCrm,
         };
         const res = await createMeetingMinute(payload);
-        onSaved(res.item, res.syncedEventId);
+        onSaved(res.item, res.syncedEventId, res.syncSkipped);
       }
     } catch (err) {
       setError(err instanceof Error && err.message ? err.message : '保存失败，请重试');

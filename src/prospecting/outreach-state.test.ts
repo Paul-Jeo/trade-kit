@@ -39,6 +39,8 @@ import {
   buildBatchSendPayload,
   canOneClickSendDraft,
   canRecoverPendingSend,
+  canReleasePendingSend,
+  describePendingSendReleaseWait,
   isDraftBatchSendable,
   isOutreachDraftReadOnly,
   mailChannelLabel,
@@ -865,6 +867,18 @@ test('PAUL-9 Tab 4: bound mailbox one-click send, pending receipt lock, company 
     }),
     true,
   );
+
+  // Unlocking needs the same access, plus a send old enough for "nothing found" to be trusted.
+  const access = {draft: pendingDraft, mailbox, currentCompanyId: 'company-qa', busy: false, ready: true, selectedLeadId: 'lead-1'};
+  const justSent = {...pendingDraft, sendClaimedAt: new Date().toISOString()};
+  assert.equal(canReleasePendingSend({...access, draft: justSent}), false);
+  assert.match(describePendingSendReleaseWait(justSent), /还要等 15 分钟/);
+  assert.equal(canReleasePendingSend({...access, draft: {...pendingDraft, sendClaimedAt: undefined}}), false);
+  const aged = {...pendingDraft, sendClaimedAt: new Date(Date.now() - 16 * 60_000).toISOString()};
+  assert.equal(canReleasePendingSend({...access, draft: aged}), true);
+  assert.equal(canReleasePendingSend({...access, draft: aged, busy: true}), false);
+  assert.equal(canReleasePendingSend({...access, draft: aged, selectedLeadId: 'lead-other'}), false);
+  assert.equal(describePendingSendReleaseWait(aged), '');
 
   // Sent status is terminal and wins monotonic merge
   const sentDraft = makeDraft({

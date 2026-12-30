@@ -1,3 +1,7 @@
+import {
+  canReleaseUnconfirmedSend,
+  sendReleaseWaitMinutes,
+} from '../prospect-rules.ts';
 import type {
   BatchSendOutreachInput,
   BatchSendOutreachResult,
@@ -62,6 +66,27 @@ export function canRecoverPendingSend({
   if (selectedLeadId !== undefined && draft.leadId !== selectedLeadId) return false;
   if (!isMailboxCompanyAligned(mailbox, currentCompanyId)) return false;
   return Boolean(draft.pendingSendOpId) && draft.status !== 'sent' && draft.status !== 'manually_sent';
+}
+
+export interface PendingSendAccess {
+  draft: ProspectOutreachDraft | null;
+  mailbox: ProspectMailbox | null;
+  currentCompanyId: string;
+  busy: boolean;
+  ready: boolean;
+  selectedLeadId?: string | null;
+}
+
+/** The mailbox found nothing, and the send is old enough for "nothing found" to be trusted. */
+export function canReleasePendingSend(access: PendingSendAccess): boolean {
+  const {draft} = access;
+  return canRecoverPendingSend(access) && draft !== null && canReleaseUnconfirmedSend(draft.sendClaimedAt);
+}
+
+/** Why unlocking is not possible yet, in plain words; empty once it is. */
+export function describePendingSendReleaseWait(draft: ProspectOutreachDraft): string {
+  if (canReleaseUnconfirmedSend(draft.sendClaimedAt)) return '';
+  return `还要等 ${sendReleaseWaitMinutes(draft.sendClaimedAt)} 分钟才能解锁：邮箱可能还没记录这封邮件。`;
 }
 
 export function canOneClickSendDraft({

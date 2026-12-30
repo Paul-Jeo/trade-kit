@@ -5,6 +5,7 @@ import type {
   ItineraryPatchInput,
   ItineraryWriteInput,
   MeetingMinute,
+  MeetingMinuteCreateResult,
   MeetingMinuteListFilter,
   MeetingMinutePatchInput,
   MeetingMinuteWriteInput,
@@ -126,7 +127,7 @@ export function fetchMeetingMinutes(filter: MeetingMinuteListFilter = {}, signal
 }
 
 export function createMeetingMinute(input: MeetingMinuteWriteInput, signal?: AbortSignal) {
-  return request<{ item: MeetingMinute; syncedEventId?: string }>('/api/meeting-minutes', {
+  return request<MeetingMinuteCreateResult>('/api/meeting-minutes', {
     method: 'POST',
     body: input,
     signal,

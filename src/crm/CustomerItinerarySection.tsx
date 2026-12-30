@@ -7,6 +7,7 @@ import {
   type ItineraryItem,
   type ItineraryStatus,
   type MeetingMinute,
+  minuteSavedNotice,
 } from '../itinerary-types';
 import {ItineraryModal} from '../itineraries/ItineraryModal';
 import {MinuteEditorModal} from '../itineraries/MinuteEditorModal';
@@ -319,16 +320,13 @@ export function CustomerItinerarySection({
             setEditingMinute(null);
             setMinuteForItinerary(null);
           }}
-          onSaved={(_saved, syncedEventId) => {
+          onSaved={(_saved, syncedEventId, syncSkipped) => {
             setMinuteModalOpen(false);
             setEditingMinute(null);
             setMinuteForItinerary(null);
             void load();
             if (syncedEventId) onSyncedToTimeline();
-            notify({
-              text: syncedEventId ? '会议纪要已保存并同步回客户跟进' : '会议纪要已保存',
-              kind: 'success',
-            });
+            notify(minuteSavedNotice({ syncedEventId, syncSkipped }));
           }}
         />
       )}

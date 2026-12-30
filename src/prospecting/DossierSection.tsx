@@ -39,9 +39,13 @@ import {
   dossierStatusTone,
   evidenceSourceLabel,
   evidenceVerdictMeta,
+  commitLeadNotesDraft,
   mergeDossierIntoLeads,
+  readLeadNotesDraft,
+  readLeadNotesDraftMemory,
   type EvidenceCascadeNotice,
   type GenerationSummary,
+  type LeadNotesDraftStore,
 } from './dossier-state';
 import {LeadContactCard} from './LeadContactCard';
 import {LeadInboxSidebar} from './LeadInboxSidebar';
@@ -84,6 +88,7 @@ export function DossierSection({
   const [showAddEvidence, setShowAddEvidence] = useState(false);
   const [enriching, setEnriching] = useState(false);
   const [savingNotes, setSavingNotes] = useState(false);
+  const [notesDrafts, setNotesDrafts] = useState<LeadNotesDraftStore>(readLeadNotesDraftMemory);
   const [togglingIgnore, setTogglingIgnore] = useState(false);
 
   const [revokingId, setRevokingId] = useState<string | null>(null);
@@ -165,6 +170,7 @@ export function DossierSection({
       if (!mountedRef.current || controller.signal.aborted) return;
       setDossier(loaded);
       setLeads(prev => mergeDossierIntoLeads(prev, loaded));
+      setNotesDrafts(prev => commitLeadNotesDraft(prev, loaded, prev[loaded.id] ?? ''));
     } catch (err) {
       if (!mountedRef.current || controller.signal.aborted) return;
       setDossierError(
@@ -222,6 +228,11 @@ export function DossierSection({
     }
   }
 
+  function handleNotesDraftChange(value: string) {
+    if (!dossier) return;
+    setNotesDrafts(prev => commitLeadNotesDraft(prev, dossier, value));
+  }
+
   async function handleSaveNotes(notes: string) {
     if (!dossier || savingNotes) return;
     setSavingNotes(true);
@@ -229,6 +240,7 @@ export function DossierSection({
       const updated = await prospectingClient.updateLead(dossier.id, {notes});
       if (!mountedRef.current || currentLead.current !== updated.id) return;
       syncDossierResult(updated);
+      setNotesDrafts(prev => commitLeadNotesDraft(prev, updated, updated.notes ?? ''));
       notify({text: '备注已保存', kind: 'success'});
     } catch (err) {
       if (!mountedRef.current) return;
@@ -558,7 +570,9 @@ export function DossierSection({
 
               <LeadContactCard
                 lead={dossier}
+                notesDraft={readLeadNotesDraft(notesDrafts, dossier)}
                 savingNotes={savingNotes}
+                onNotesDraftChange={handleNotesDraftChange}
                 onSaveNotes={handleSaveNotes}
               />
 

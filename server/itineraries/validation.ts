@@ -166,10 +166,16 @@ export function parseItineraryCreate(body: unknown, defaultOwner: string): Itine
   };
 }
 
+/** An editor sends back the `updatedAt` it loaded; a different stored value means someone saved since. */
+export function isStaleVersion(expected: string | undefined, savedAt: string): boolean {
+  return expected !== undefined && expected !== savedAt;
+}
+
 export function parseItineraryPatch(body: unknown): ItineraryPatchInput {
-  const obj = asObject(body, ITINERARY_KEYS);
-  if (!Object.keys(obj).length) invalid("没有需要更新的内容");
+  const obj = asObject(body, [...ITINERARY_KEYS, "expectedUpdatedAt"]);
+  if (!Object.keys(obj).some(key => key !== "expectedUpdatedAt")) invalid("没有需要更新的内容");
   const patch: ItineraryPatchInput = {};
+  if ("expectedUpdatedAt" in obj) patch.expectedUpdatedAt = parseInstant(obj.expectedUpdatedAt, "记录更新");
   if ("customerId" in obj) patch.customerId = parseOptionalId(obj.customerId, "客户");
   if ("title" in obj) patch.title = parseRequiredText(obj.title, 200, "行程主题");
   if ("visitType" in obj) patch.visitType = parseChoice(obj.visitType, ITINERARY_VISIT_TYPES, "行程类型");
@@ -277,9 +283,10 @@ export function parseMinuteCreate(body: unknown): Required<Omit<MeetingMinuteWri
 }
 
 export function parseMinutePatch(body: unknown): MeetingMinutePatchInput {
-  const obj = asObject(body, MINUTE_KEYS.filter(k => k !== "syncToCrm"));
-  if (!Object.keys(obj).length) invalid("没有需要更新的内容");
+  const obj = asObject(body, [...MINUTE_KEYS.filter(k => k !== "syncToCrm"), "expectedUpdatedAt"]);
+  if (!Object.keys(obj).some(key => key !== "expectedUpdatedAt")) invalid("没有需要更新的内容");
   const patch: MeetingMinutePatchInput = {};
+  if ("expectedUpdatedAt" in obj) patch.expectedUpdatedAt = parseInstant(obj.expectedUpdatedAt, "记录更新");
   if ("customerId" in obj) patch.customerId = parseRequiredText(obj.customerId, 256, "绑定客户");
   if ("itineraryId" in obj) {
     patch.itineraryId = obj.itineraryId === null || obj.itineraryId === ""
