@@ -46,6 +46,7 @@ import {
   type ScopedBotSessionStore,
 } from './global-bot-state.ts';
 import {
+  createBotProfileQueue,
   createSerialQueue,
   type ProviderModelPickerChange,
 } from './provider-model-picker-state.ts';
@@ -55,6 +56,7 @@ import {botTurns, type ScopedRunningTurn} from './bot-turns.ts';
 export interface GlobalBotContextValue {
   enabled: boolean;
   sessionKey: string;
+  profileQueue: ReturnType<typeof createBotProfileQueue<BotProfile>>;
   bots: BotProfile[];
   activeBot: BotProfile | null;
   selectedBotId: string | null;
@@ -116,6 +118,10 @@ export function GlobalBotProvider({
   const providers = desktopState.providerAccounts.providers;
   const desktopOnline = Boolean(desktopState.bridgePresent && desktopState.botChatSupported);
 
+  const profileQueue = useMemo(
+    () => createBotProfileQueue<BotProfile>(() => dispatchBotsInvalidate('bot-profile')),
+    [sessionKey, enabled],
+  );
   const [bots, setBots] = useState<BotProfile[]>([]);
   const [selectedBotId, setSelectedBotId] = useState<string | null>(null);
   const [chats, setChats] = useState<BotChatThread[]>([]);
@@ -173,27 +179,6 @@ export function GlobalBotProvider({
   }, [sessionKey, enabled, resetAllState]);
 
   useEffect(() => {
-    if (typeof window === 'undefined') return;
-    const onReset = () => resetAllState(sessionKeyRef.current);
-    const onInvalidate = () => {
-      if (!enabledRef.current || !workspaceLoaded) return;
-      void fetchBotWorkspace()
-        .then(res => {
-          if (!enabledRef.current) return;
-          setBots(res.bots);
-          setChats(res.chats);
-        })
-        .catch(() => {});
-    };
-    for (const ev of BOTS_SESSION_RESET_EVENTS) window.addEventListener(ev, onReset);
-    window.addEventListener(BOTS_INVALIDATE_EVENT, onInvalidate);
-    return () => {
-      for (const ev of BOTS_SESSION_RESET_EVENTS) window.removeEventListener(ev, onReset);
-      window.removeEventListener(BOTS_INVALIDATE_EVENT, onInvalidate);
-    };
-  }, [resetAllState, workspaceLoaded]);
-
-  useEffect(() => {
     if (enabled) return botDesktopClient.subscribeBotChatEvents(botTurns.receive);
   }, [enabled]);
 
@@ -212,12 +197,12 @@ export function GlobalBotProvider({
   const activeBotRef = useRef(activeBot);
   activeBotRef.current = activeBot;
 
-  const ensureWorkspaceLoaded = useCallback(async () => {
+  const ensureWorkspaceLoaded = useCallback(async (refresh = false) => {
     if (!enabledRef.current) return;
-    if (workspaceInFlightRef.current) return workspaceInFlightRef.current;
+    if (!refresh && workspaceInFlightRef.current) return workspaceInFlightRef.current;
     const reqSession = sessionKeyRef.current;
     const reqSeq = ++workspaceReqSeqRef.current;
-    setWorkspaceLoading(true);
+    if (!refresh) setWorkspaceLoading(true);
     setWorkspaceError('');
     const task = (async () => {
       try {
@@ -228,17 +213,18 @@ export function GlobalBotProvider({
         ) {
           void botDesktopClient.getProviderAccounts();
         }
+        const applyProfiles = profileQueue.captureRead();
         const res = await fetchBotWorkspace();
         if (!enabledRef.current || reqSession !== sessionKeyRef.current || reqSeq !== workspaceReqSeqRef.current) {
           return;
         }
-        setBots(res.bots);
+        setBots(current => applyProfiles(current, res.bots));
         setChats(res.chats);
         setSelectedBotId(prev => (prev && res.bots.some(b => b.id === prev) ? prev : (res.bots[0]?.id ?? null)));
         setWorkspaceLoaded(true);
       } catch (err) {
         if (reqSession !== sessionKeyRef.current || reqSeq !== workspaceReqSeqRef.current) return;
-        setWorkspaceError(readableError(err instanceof Error ? err.message : '', '暂时无法读取 Bot 列表，请重试。'));
+        if (!refresh) setWorkspaceError(readableError(err instanceof Error ? err.message : '', '暂时无法读取 Bot 列表，请重试。'));
       } finally {
         if (reqSession === sessionKeyRef.current && reqSeq === workspaceReqSeqRef.current) {
           setWorkspaceLoading(false);
@@ -248,7 +234,21 @@ export function GlobalBotProvider({
     })();
     workspaceInFlightRef.current = task;
     return task;
-  }, [desktopState.bridgePresent, desktopState.providerAccountsSupported]);
+  }, [desktopState.bridgePresent, desktopState.providerAccountsSupported, profileQueue]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const onReset = () => resetAllState(sessionKeyRef.current);
+    const onInvalidate = () => {
+      if (workspaceLoaded || workspaceInFlightRef.current) void ensureWorkspaceLoaded(true);
+    };
+    for (const ev of BOTS_SESSION_RESET_EVENTS) window.addEventListener(ev, onReset);
+    window.addEventListener(BOTS_INVALIDATE_EVENT, onInvalidate);
+    return () => {
+      for (const ev of BOTS_SESSION_RESET_EVENTS) window.removeEventListener(ev, onReset);
+      window.removeEventListener(BOTS_INVALIDATE_EVENT, onInvalidate);
+    };
+  }, [resetAllState, workspaceLoaded, ensureWorkspaceLoaded]);
 
   const resolveChatForScope = useCallback(
     (scopeKey: string | null): BotChatThread | null => {
@@ -610,6 +610,7 @@ export function GlobalBotProvider({
     () => ({
       enabled,
       sessionKey,
+      profileQueue,
       bots,
       activeBot,
       selectedBotId,
@@ -642,6 +643,7 @@ export function GlobalBotProvider({
     [
       enabled,
       sessionKey,
+      profileQueue,
       bots,
       activeBot,
       selectedBotId,

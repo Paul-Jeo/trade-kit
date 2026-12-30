@@ -40,6 +40,7 @@ import {
 import {
   botPatchFromModelPickerChange,
   computePopoverHorizontalLayout,
+  createBotProfileQueue,
   createSerialQueue,
   resolvePickerModelSelection,
   resolveQueuedBotModelPatch,
@@ -1930,4 +1931,43 @@ test('ProviderModelPicker regression: per-field PATCH, serial update queue, GLM<
     align: 'right',
   });
   assert.equal(clamp1440.shiftX, 0);
+});
+
+test('Bot profile queue publishes once after drain and rejects a late Medium workspace snapshot in both views', async () => {
+  const initial = {id: 'bot', model: 'gpt-5.4', effort: 'medium'};
+  const medium = {...initial, model: 'gpt-5.3-codex'};
+  const low = {...medium, effort: 'low'};
+  let page = [initial];
+  let sidebar = [initial];
+  const broadcasts: string[] = [];
+  const queue = createBotProfileQueue<typeof initial>(() => {
+    broadcasts.push(page[0].effort);
+    const refresh = queue.captureRead();
+    sidebar = refresh(sidebar, [...page]);
+  });
+  let release!: () => void;
+  const holdSecond = new Promise<void>(resolve => { release = resolve; });
+  const first = queue.update(initial.id, async () => {
+    page = [medium];
+    return medium;
+  });
+  const second = queue.update(initial.id, async latest => {
+    assert.deepEqual(latest, medium);
+    await holdSecond;
+    page = [low];
+    return low;
+  });
+  await first;
+  const lateGet = queue.captureRead();
+  const stale = [...page];
+  assert.deepEqual(stale, [medium]);
+  assert.deepEqual(lateGet(page, [initial]), [medium]);
+  assert.deepEqual(broadcasts, []);
+  release();
+  await second;
+  page = lateGet(page, stale);
+  sidebar = lateGet(sidebar, stale);
+  assert.deepEqual(page, [low]);
+  assert.deepEqual(sidebar, [low]);
+  assert.deepEqual(broadcasts, ['low']);
 });

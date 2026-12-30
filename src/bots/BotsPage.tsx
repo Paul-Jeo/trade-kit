@@ -130,7 +130,8 @@ import type {CrmClientActionRequest, CrmSnapshot} from '../shared/crm-client';
 import {useCrmStore} from '../shared/crm-store';
 import {BotOrchestrationPanel} from '../shared/BotOrchestrationPanel';
 import {ProviderAccountBadge, ProviderModelPicker} from '../shared/ProviderModelPicker';
-import {createSerialQueue, resolveQueuedBotModelPatch} from '../shared/provider-model-picker-state';
+import {useGlobalBot} from '../shared/GlobalBotContext';
+import {resolveQueuedBotModelPatch} from '../shared/provider-model-picker-state';
 import {useRegisterShellRightPanel} from '../shared/shell-chrome';
 import {ShellRightPanelToggle} from '../shared/ShellRightPanelToggle';
 import {useStore} from '../shared/store-context';
@@ -729,6 +730,7 @@ function BotsWorkspace({userKey}: {userKey: string}) {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [drawer, closeDrawer]);
 
+  const {profileQueue} = useGlobalBot();
   const workspaceRequest = useRef(0);
   const loadWorkspace = useCallback(async (signal?: AbortSignal, silent = false, targetBotId?: string | null) => {
     const requestId = ++workspaceRequest.current;
@@ -737,6 +739,7 @@ function BotsWorkspace({userKey}: {userKey: string}) {
       setLoadError('');
     }
     try {
+      const applyProfiles = profileQueue.captureRead();
       const wsRes = await fetchBotWorkspace(signal);
       if (signal?.aborted || generation !== sessionGeneration || requestId !== workspaceRequest.current) return;
       const resolvedBotId =
@@ -763,7 +766,7 @@ function BotsWorkspace({userKey}: {userKey: string}) {
       if (signal?.aborted || generation !== sessionGeneration || requestId !== workspaceRequest.current) return;
       setCrmUpdates(updates?.items ?? []);
       setLoadError('');
-      setBots(wsRes.bots);
+      setBots(current => applyProfiles(current, wsRes.bots));
       setChats(wsRes.chats);
       setAutomations(wsRes.automations);
       if (meRes) {
@@ -804,7 +807,7 @@ function BotsWorkspace({userKey}: {userKey: string}) {
     } finally {
       if (!signal?.aborted && requestId === workspaceRequest.current) setLoading(false);
     }
-  }, [generation]);
+  }, [generation, profileQueue]);
 
   const handleLoadMoreInbox = useCallback(async () => {
     if (!inboxNextCursor || loadingMoreInbox) return;
@@ -1311,9 +1314,6 @@ function BotsWorkspace({userKey}: {userKey: string}) {
     }
   };
 
-  const enqueueBotUpdateRef = useRef(createSerialQueue());
-  const queuedBotSnapshotRef = useRef<Map<string, BotProfile>>(new Map());
-  const queuedBotPendingRef = useRef<Map<string, number>>(new Map());
   const providerSummariesRef = useRef(providerSummaries);
   providerSummariesRef.current = providerSummaries;
 
@@ -1322,29 +1322,15 @@ function BotsWorkspace({userKey}: {userKey: string}) {
     targetBotId = activeBot?.id,
   ): Promise<void> => {
     if (!targetBotId) return Promise.resolve();
-    queuedBotPendingRef.current.set(targetBotId, (queuedBotPendingRef.current.get(targetBotId) ?? 0) + 1);
-    return enqueueBotUpdateRef.current(async () => {
-      try {
-        const latestBot =
-          queuedBotSnapshotRef.current.get(targetBotId) ??
-          botsRef.current.find(b => b.id === targetBotId);
-        if (!latestBot) return;
-        const patch = typeof patchOrBuilder === 'function' ? patchOrBuilder(latestBot) : patchOrBuilder;
-        if (!patch) return;
-        const updated = await updateBotProfile(targetBotId, patch);
-        queuedBotSnapshotRef.current.set(updated.id, updated);
-        botsRef.current = botsRef.current.map(b => (b.id === updated.id ? updated : b));
-        setBots(prev => prev.map(b => (b.id === updated.id ? updated : b)));
-        if (patch.name || patch.agent || patch.model) dispatchBotsInvalidate('bot-profile');
-      } finally {
-        const remaining = (queuedBotPendingRef.current.get(targetBotId) ?? 1) - 1;
-        if (remaining <= 0) {
-          queuedBotPendingRef.current.delete(targetBotId);
-          queuedBotSnapshotRef.current.delete(targetBotId);
-        } else {
-          queuedBotPendingRef.current.set(targetBotId, remaining);
-        }
-      }
+    return profileQueue.update(targetBotId, async queuedBot => {
+      const latestBot = queuedBot ?? botsRef.current.find(b => b.id === targetBotId);
+      if (!latestBot) return;
+      const patch = typeof patchOrBuilder === 'function' ? patchOrBuilder(latestBot) : patchOrBuilder;
+      if (!patch) return;
+      const updated = await updateBotProfile(targetBotId, patch);
+      botsRef.current = botsRef.current.map(b => (b.id === updated.id ? updated : b));
+      setBots(prev => prev.map(b => (b.id === updated.id ? updated : b)));
+      return updated;
     });
   };
 

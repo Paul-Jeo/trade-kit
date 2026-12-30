@@ -163,3 +163,41 @@ export function createSerialQueue(): <T>(task: () => Promise<T>) => Promise<T> {
     return next;
   };
 }
+
+export function createBotProfileQueue<T extends {id: string}>(invalidate: () => void) {
+  const enqueue = createSerialQueue();
+  const pending = new Map<string, {remaining: number; latest?: T; pendingProfileInvalidate: boolean}>();
+  const committedAt = new Map<string, number>();
+  let generation = 0;
+
+  return {
+    // A workspace read may finish after several queued PATCHes, including while other workspace data loads.
+    captureRead() {
+      const startedAt = generation;
+      return (current: T[], incoming: T[]) => incoming.map(profile => {
+        const id = profile.id;
+        if (!pending.has(id) && (committedAt.get(id) ?? 0) <= startedAt) return profile;
+        return current.find(bot => bot.id === id) ?? pending.get(id)?.latest ?? profile;
+      });
+    },
+    update(id: string, save: (latest?: T) => Promise<T | undefined>) {
+      const batch = pending.get(id) ?? {remaining: 0, pendingProfileInvalidate: false};
+      batch.remaining++;
+      pending.set(id, batch);
+      return enqueue(async () => {
+        try {
+          const updated = await save(batch.latest);
+          if (!updated) return;
+          batch.latest = updated;
+          committedAt.set(id, ++generation);
+          batch.pendingProfileInvalidate = true;
+        } finally {
+          if (--batch.remaining === 0) {
+            pending.delete(id);
+            if (batch.pendingProfileInvalidate) invalidate();
+          }
+        }
+      });
+    },
+  };
+}
