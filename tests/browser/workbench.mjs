@@ -7131,26 +7131,40 @@ test('TradeGuide static docs workbench: sidebar tree, copy script, script-only m
   assert.ok(overviewImgMetrics.naturalWidth < 2560 && overviewImgMetrics.naturalHeight < 2560, 'whiteboard diagram must be cropped');
   assert.ok(overviewImgMetrics.ratio > 1.8, `expected wide cropped diagram ratio > 1.8, got ${overviewImgMetrics.ratio}`);
 
-  // 2. Verify interactive 8-step roadmap clicks directly to step SOP article and prev/next pager works
+  // 2. Verify interactive 8-step roadmap (Scheme B 3-phase swimlanes + 3-group 16-doc hairline index) clicks directly to step SOP article, 40px C micro rail works, and prev/next pager works
   await page.locator('[data-tg-roadmap="true"]').waitFor();
+  assert.equal(await page.locator('[data-tg-roadmap-lane]').count(), 3, 'Scheme B roadmap must render 3 phase swimlanes');
   assert.equal(await page.locator('[data-tg-roadmap-step]').count(), 8);
+  assert.equal(await page.locator('[data-tg-sales-index="true"] .tg-index-row').count(), 16, 'Overview must render 3-group 16-doc hairline index');
+  assert.equal(await page.locator('[data-tg-micro-rail="true"]').count(), 0, 'Micro progress rail must stay hidden on chat-sop-overview tutorial mode');
   await page.locator('[data-tg-roadmap-step="3"]').click();
   await page.waitForURL(/\/trade-guide\/sales\/step-3-verify-sample/);
   await page.getByRole('heading', {name: /第 3 步 核货验真与付费寄样/, level: 1}).waitFor();
+  await page.locator('[data-tg-micro-rail="true"]').waitFor();
+  const microRailHeight = await page.locator('[data-tg-micro-rail="true"]').evaluate(el => Math.round(el.getBoundingClientRect().height));
+  assert.equal(microRailHeight, 40, 'Top micro progress rail must be 40px tall');
+  assert.equal(await page.locator('[data-tg-rail-step="3"]').evaluate(el => el.classList.contains('is-active')), true);
+  await page.locator('[data-tg-rail-step="5"]').click();
+  await page.waitForURL(/\/trade-guide\/sales\/step-5-bargain-objections/);
+  assert.equal(await page.locator('[data-tg-rail-step="5"]').evaluate(el => el.classList.contains('is-active')), true);
+  await page.locator('[data-tg-rail-step="3"]').click();
+  await page.waitForURL(/\/trade-guide\/sales\/step-3-verify-sample/);
   await page.locator('[data-tg-pager="prev"]').click();
   await page.waitForURL(/\/trade-guide\/sales\/step-2-give-first-discovery/);
   await page.locator('[data-tg-pager="next"]').click();
   await page.waitForURL(/\/trade-guide\/sales\/step-3-verify-sample/);
-
-  // Return to overview for script copy, script-only, zoom/pan lightbox, and drawer search
-  await page.goto('https://trade-kit.test/trade-guide/sales/chat-sop-overview');
+  await page.locator('[data-tg-rail-step="0"]').click();
+  await page.waitForURL(/\/trade-guide\/sales\/chat-sop-overview/);
   await page.getByRole('heading', {name: '客户聊天 SOP', level: 1}).waitFor();
 
+  assert.ok((await page.locator('[data-tg-script-slot="true"]').count()) > 0, 'Curly-brace placeholders must be highlighted with React nodes');
   const firstCopyBtn = page.locator('[data-tg-copy-script]').first();
   await firstCopyBtn.click();
   await firstCopyBtn.locator('text=已复制').waitFor();
   assert.equal(await firstCopyBtn.evaluate(el => el.classList.contains('is-copied')), true);
   assert.equal(await page.evaluate(() => window.__tgCopied.length), 1);
+  const firstCopiedText = await page.evaluate(() => window.__tgCopied[0]);
+  assert.ok(firstCopiedText.includes('{') && !firstCopiedText.includes('<span'), 'Copy must write plain raw block.text with braces intact');
 
   await page.evaluate(() => { window.__tgCopyShouldFail = true; });
   const secondCopyBtn = page.locator('[data-tg-copy-script]').nth(1);
@@ -7167,6 +7181,52 @@ test('TradeGuide static docs workbench: sidebar tree, copy script, script-only m
   assert.equal(await page.locator('[data-tg-roadmap="true"]').count(), 0);
   assert.equal(await page.locator('.tg-script-card').count(), 8);
   assert.equal(await page.locator('.tg-table-wrap').count(), 0);
+
+  // PAUL-28 Fused B+C: dual-column matrix (2 cols at 1440px), default current scope -> 1-click full-sales 218 toggle, stage chips, IME-safe search, and 40px micro rail jump
+  await page.locator('[data-tg-micro-rail="true"]').waitFor();
+  assert.equal(await page.locator('[data-tg-script-scope="current"]').evaluate(el => el.classList.contains('is-active')), true);
+  const matrixCols1440 = await page.locator('[data-tg-script-matrix="true"]').evaluate(el => getComputedStyle(el).gridTemplateColumns.split(' ').length);
+  assert.equal(matrixCols1440, 2, '1440px dual-column script matrix must render 2 columns');
+  await page.locator('[data-tg-script-scope="all"]').click();
+  assert.equal(await page.locator('.tg-script-card').count(), 218, 'Full sales scope must aggregate all 218 scripts');
+  await page.locator('[data-tg-script-chip="bargain"]').click();
+  const bargainCount = await page.locator('.tg-script-card').count();
+  assert.ok(bargainCount > 0 && bargainCount < 218, `Expected filtered bargain scripts (0 < n < 218), got ${bargainCount}`);
+  await page.locator('[data-tg-script-chip="all"]').click();
+  assert.equal(await page.locator('.tg-script-card').count(), 218);
+
+  const scriptSearchInput = page.locator('[data-tg-script-search="true"]');
+  await scriptSearchInput.focus();
+  await scriptSearchInput.evaluate(el => {
+    el.dispatchEvent(new CompositionEvent('compositionstart', {bubbles: true, data: ''}));
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+    setter.call(el, 'kanjia');
+    el.dispatchEvent(new Event('input', {bubbles: true}));
+  });
+  assert.equal(await page.locator('.tg-script-card').count(), 218, 'IME compositionstart must prevent premature filtering');
+  await scriptSearchInput.evaluate(el => {
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+    setter.call(el, '砍价');
+    el.dispatchEvent(new CompositionEvent('compositionend', {bubbles: true, data: '砍价'}));
+  });
+  const imeFilteredCount = await page.locator('.tg-script-card').count();
+  assert.ok(imeFilteredCount > 0 && imeFilteredCount < 218, `IME compositionend must filter scripts, got ${imeFilteredCount}`);
+  assert.equal(
+    await page.evaluate(() => document.activeElement === document.querySelector('[data-tg-script-search="true"]')),
+    true,
+    'Script search input must retain focus during IME filtering',
+  );
+  await page.getByRole('button', {name: '清空话术筛选'}).click();
+  assert.equal(await page.locator('.tg-script-card').count(), 218);
+
+  await page.locator('[data-tg-rail-step="4"]').click();
+  await page.waitForURL(/\/trade-guide\/sales\/step-4-value-quote-terms/);
+  await page.locator('[data-tg-script-banner="true"]').waitFor();
+  assert.equal(await page.locator('[data-tg-rail-step="4"]').evaluate(el => el.classList.contains('is-active')), true);
+  await page.locator('[data-tg-rail-step="0"]').click();
+  await page.waitForURL(/\/trade-guide\/sales\/chat-sop-overview/);
+  assert.equal(await page.locator('.tg-script-card').count(), 8);
+
   await page.getByRole('button', {name: '返回全文阅读'}).click();
   await page.locator('[data-tg-progress-toc="true"]').waitFor();
   assert.ok((await page.locator('.tg-table-wrap').count()) >= 3);
@@ -7241,6 +7301,17 @@ test('TradeGuide static docs workbench: sidebar tree, copy script, script-only m
       `${vp.width}px TradeGuide + 312px Bot sidebar must have 0 horizontal overflow`,
     );
   }
+  // At 1280px + 312px Bot sidebar open, dual-column script matrix must collapse to 1 column with 0 overflow
+  await page.locator('[data-tg-script-only-toggle="true"]').click();
+  await page.locator('[data-tg-script-matrix="true"]').waitFor();
+  const matrixCols1280Bot = await page.locator('[data-tg-script-matrix="true"]').evaluate(el => getComputedStyle(el).gridTemplateColumns.split(' ').length);
+  assert.equal(matrixCols1280Bot, 1, '1280px + 312px Bot sidebar must collapse script matrix to 1 column');
+  assert.equal(
+    await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth),
+    0,
+    '1280px + 312px Bot sidebar script matrix must have 0 horizontal overflow',
+  );
+  await page.getByRole('button', {name: '返回全文阅读'}).click();
   await page.setViewportSize({width: 1440, height: 900});
 
   // 4. 54px collapsed rail popover for 外贸知识库
@@ -7282,7 +7353,7 @@ test('TradeGuide static docs workbench: sidebar tree, copy script, script-only m
   assert.notEqual(themeMetrics.dark.surfaceBg, themeMetrics.light.surfaceBg, 'dark and light surface backgrounds must differ');
   assert.notEqual(themeMetrics.dark.inkColor, themeMetrics.light.inkColor, 'dark and light ink colors must differ');
 
-  // 6. 390px mobile viewport: 0 horizontal overflow + floating directory drawer closes cleanly on Escape
+  // 6. 390px mobile viewport: 0 horizontal overflow, 1-col collapse for swimlanes & script matrix, + floating directory drawer closes cleanly on Escape
   await page.setViewportSize({width: 390, height: 844});
   const docsTrigger = page.locator('[data-tg-dropdown-trigger="docs"]');
   await docsTrigger.waitFor();
@@ -7291,6 +7362,18 @@ test('TradeGuide static docs workbench: sidebar tree, copy script, script-only m
     0,
     '390px mobile TradeGuide must have 0 horizontal overflow',
   );
+  const mobileLaneCols = await page.locator('[data-tg-roadmap-lanes="true"]').evaluate(el => getComputedStyle(el).gridTemplateColumns.split(' ').length);
+  assert.equal(mobileLaneCols, 1, '390px mobile swimlanes must collapse to 1 column');
+  await page.locator('[data-tg-script-only-toggle="true"]').click();
+  await page.locator('[data-tg-script-matrix="true"]').waitFor();
+  const mobileMatrixCols = await page.locator('[data-tg-script-matrix="true"]').evaluate(el => getComputedStyle(el).gridTemplateColumns.split(' ').length);
+  assert.equal(mobileMatrixCols, 1, '390px mobile script matrix must collapse to 1 column');
+  assert.equal(
+    await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth),
+    0,
+    '390px mobile script matrix must have 0 horizontal overflow',
+  );
+  await page.getByRole('button', {name: '返回全文阅读'}).click();
   await docsTrigger.click();
   await page.locator('#tg-directory-drawer.is-open').waitFor();
   await page.keyboard.press('Escape');
