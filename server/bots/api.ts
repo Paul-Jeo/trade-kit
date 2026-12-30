@@ -42,6 +42,7 @@ import {
   syncAutomationCards,
   listBotChatMessages,
   updateBotAutomation,
+  unbindProviderChats,
   updateBotChat,
   updateBotProfile,
 } from "./workspace-bots.ts";
@@ -141,6 +142,7 @@ export function createBotsApi(options: ProspectingAutopilotOptions = {}) {
       return reply(200, await transaction(a,c => reportSend(c,a,delivery[2],body)));
     if (takeover && req.method === "PATCH") return reply(200, await transaction(a, c => saveTakeover(c,a,takeover[1],body)));
     if (req.method === "POST") {
+      if (path === "/chats/unbind") return reply(200, await transaction(a, c => unbindProviderChats(c, a, body)));
       if (corePath) return reply(200, await core(a,corePath[1],body));
       const undo = /^\/crm-updates\/([^/]+)\/undo$/.exec(path);
       if (undo) {

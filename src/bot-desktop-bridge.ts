@@ -442,6 +442,7 @@ export const BOT_BUILTIN_MCPS: readonly BotBuiltinMcpDescriptor[] = [
 ];
 
 export interface BotDesktopStatus {
+  coreConnected?: boolean;
   available: boolean;
   generation: number;
   cliState: BotCliState;
@@ -607,6 +608,7 @@ export interface BotDesktopBridge {
   toggleMcpServer?(input: {id: string; enabled: boolean}): Promise<McpServersState>;
   importHostMcpServer?(name: string): Promise<McpServersState>;
   // Interactive Bot Chat via Multi-Provider Runner
+  reconnectCore?(input: {botId: string; chatId: string}): Promise<{ok: boolean; error?: string}>;
   startBotChatTurn?(input: BotChatTurnInput): Promise<BotChatTurnResult>;
   cancelBotChatTurn?(runId?: string): Promise<{ok: boolean; cancelled: boolean}>;
   onBotChatEvent?(cb: (event: BotChatTurnEvent) => void): () => void;
@@ -652,7 +654,7 @@ export const BOT_RUNNER_IPC_METHODS = [
   'pickChatAttachments', 'readChatAttachments',
   'listMcpServers', 'scanHostMcpServers', 'saveMcpServer', 'deleteMcpServer',
   'toggleMcpServer', 'importHostMcpServer',
-  'startBotChatTurn', 'cancelBotChatTurn',
+  'reconnectCore', 'startBotChatTurn', 'cancelBotChatTurn',
   'runChatSuggest', 'cancelChatSuggest',
   'listBotSkills', 'scanHostSkills',
   'getBotHome', 'syncBotHome', 'openBotWorkspace', 'pickBotWorkspace', 'importBotHomeDocument',

@@ -51,7 +51,7 @@ import {
   type BotEffortOption,
   type BotStatusTone,
 } from './bot-desktop-copy.ts';
-import {readableError} from './ui-errors.ts';
+import {isBotBusyMessage, readableError} from './ui-errors.ts';
 import {
   createLocalHttpBotBridge,
   isLoopbackBrowserWindow,
@@ -328,11 +328,13 @@ export interface BotDesktopClient {
   toggleMcpServer(id: string, enabled: boolean): Promise<McpServersState>;
   importHostMcpServer(name: string): Promise<McpServersState>;
   // Interactive Bot Chat
+  reconnectCore(input: {botId: string; chatId: string}): Promise<{ok: boolean; error?: string}>;
   startBotChatTurn(input: BotChatTurnRequest): Promise<BotChatTurnResult>;
   cancelBotChatTurn(runId?: string): Promise<{ok: boolean; cancelled: boolean}>;
   runChatSuggest(input: BotChatSuggestInput): Promise<BotChatSuggestResult>;
   cancelChatSuggest(runId?: string): Promise<{ok: boolean; cancelled: boolean}>;
   hasChatSuggestSupport(): boolean;
+  onProviderChanged(listener: (provider: BotProviderId, signal: AbortSignal) => Promise<void>): () => void;
   subscribeBotChatEvents(listener: (event: BotChatTurnEvent) => void): () => void;
   subscribeWorkspaceMutated(listener: (event: BotWorkspaceMutatedEvent) => void): () => void;
   // Skills, Persistent Bot Home, Capabilities, Tidy Up & Notifications
@@ -408,13 +410,11 @@ function normalizeBotChatTurnCode(
   rawCode: unknown,
   rawError: unknown,
 ): NonNullable<BotChatTurnResult['code']> {
+  if (isBotBusyMessage(rawError)) return 'busy';
   if (typeof rawCode === 'string' && VALID_CHAT_TURN_CODES.has(rawCode as NonNullable<BotChatTurnResult['code']>)) {
     return rawCode as NonNullable<BotChatTurnResult['code']>;
   }
   const errStr = typeof rawError === 'string' ? rawError : '';
-  if (/\bbusy\b|忙碌|上一条.*(?:进行中|处理中)|本机正在运行|对话正在进行|another\s+(?:turn|run).*(?:running|active)/i.test(errStr)) {
-    return 'busy';
-  }
   if (/\bcancell?ed\b|\bAbortError\b|已取消|已停止/i.test(errStr)) {
     return 'cancelled';
   }
@@ -509,7 +509,28 @@ export function createBotDesktopClient(options?: {
     for (const listener of [...listeners]) listener();
   }
 
+  const providerListeners = new Set<(provider: BotProviderId, signal: AbortSignal) => Promise<void>>();
+  const providerChanges = new Map<BotProviderId, Promise<unknown>>();
+
+  function trackAccountChanges(nextState: BotProviderAccountsState) {
+    if (!nextState.available || !state.providerAccounts.available) return;
+    for (const next of nextState.providers) {
+      const prev = state.providerAccounts.providers.find(p => p.id === next.id);
+      if (!prev) continue;
+      const removed = prev.accounts.some(a => !next.accounts.some(b => b.id === a.id &&
+        (!a.email || !b.email || b.email === a.email)));
+      if (!removed && prev.activeAccountId === next.activeAccountId) continue;
+      const session = localSession.signal;
+      const signal = AbortSignal.any([session, AbortSignal.timeout(8000)]);
+      const pending = Promise.all([...providerListeners].map(listener => listener(next.id, signal))).catch(() => {
+        if (!session.aborted) setState({error: '账号已更新，旧会话未能解绑，请检查网络后重试。'});
+      });
+      providerChanges.set(next.id, pending);
+    }
+  }
+
   function setState(patch: Partial<BotDesktopClientState>): void {
+    if (patch.providerAccounts) trackAccountChanges(patch.providerAccounts);
     state = {...state, ...patch};
     emit();
   }
@@ -726,6 +747,7 @@ export function createBotDesktopClient(options?: {
   function resetForSessionChange(): void {
     sessionEpoch += 1;
     smokeInFlight = false;
+    providerChanges.clear();
     localSession.abort();
     localSession = new AbortController();
     localHttpBridge = null;
@@ -1232,7 +1254,8 @@ export function createBotDesktopClient(options?: {
         providerAccounts: next,
         error: '',
       });
-      return next;
+      await Promise.all(providerChanges.values());
+      return epoch === sessionEpoch ? next : idleProviderAccountsState();
     } catch (err) {
       if (epoch !== sessionEpoch) return idleProviderAccountsState();
       const message = readableError(err instanceof Error ? err.message : '', fallbackError);
@@ -1560,6 +1583,18 @@ export function createBotDesktopClient(options?: {
   const importHostMcpServer = (name: string) =>
     runMcpCall(b => b.importHostMcpServer!(name), '未能导入该 MCP 服务器，请重试。', true);
 
+  async function reconnectCore(input: {botId: string; chatId: string}) {
+    const bridge = ensureBridge();
+    if (!bridge?.reconnectCore) return {ok: false, error: LEGACY_SHELL_UNAVAILABLE_MESSAGE};
+    try {
+      const result = await bridge.reconnectCore(input);
+      await refreshStatus();
+      return result;
+    } catch {
+      return {ok: false, error: '未能连接，请检查网络和设备授权后重试。'};
+    }
+  }
+
   async function startBotChatTurn(input: BotChatTurnRequest): Promise<BotChatTurnResult> {
     const bridge = ensureBridge();
     if (!bridge) {
@@ -1572,12 +1607,19 @@ export function createBotDesktopClient(options?: {
     const expired = (): BotChatTurnResult => ({ok: false, runId: '', chatId: input.chatId, codexThreadId: null,
       text: '', code: 'cancelled', error: '登录状态已变更，请重试。'});
     try {
+      const provider = input.provider ?? 'codex';
+      const binding = providerChanges.get(provider);
+      if (bridge === localHttpBridge && input.attachments?.some(item => item.dataUrl)) {
+        return {ok: false, runId: '', chatId: input.chatId, codexThreadId: input.codexThreadId ?? null,
+          text: '', code: 'error', error: '浏览器暂不支持读图，请在桌面端重新发送图片。'};
+      }
       const raw = await bridge.startBotChatTurn(input);
       if (epoch !== sessionEpoch) return expired();
       const receipts = normalizeReceipts(raw?.receipts);
       if (raw && raw.ok) {
         return {
           ...raw,
+          codexThreadId: providerChanges.get(provider) === binding ? raw.codexThreadId : null,
           ...(receipts ? {receipts} : {}),
         };
       }
@@ -1588,7 +1630,7 @@ export function createBotDesktopClient(options?: {
         chatId: raw?.chatId ?? input.chatId,
         provider: raw?.provider,
         accountId: raw?.accountId,
-        codexThreadId: raw?.codexThreadId ?? input.codexThreadId ?? null,
+        codexThreadId: null,
         text: raw?.text ?? '',
         code,
         retryable: typeof raw?.retryable === 'boolean' ? raw.retryable : code === 'busy',
@@ -1607,7 +1649,7 @@ export function createBotDesktopClient(options?: {
         ok: false,
         runId: '',
         chatId: input.chatId,
-        codexThreadId: input.codexThreadId ?? null,
+        codexThreadId: null,
         text: '',
         code,
         retryable: code === 'busy',
@@ -1999,9 +2041,11 @@ export function createBotDesktopClient(options?: {
 
   function dispose(): void {
     sessionEpoch += 1;
+    providerChanges.clear();
     localSession.abort();
     localHttpBridge = null;
     listeners.clear();
+    providerListeners.clear();
     botChatListeners.clear();
     workspaceMutatedListeners.clear();
     notificationClickListeners.clear();
@@ -2056,11 +2100,16 @@ export function createBotDesktopClient(options?: {
     deleteMcpServer,
     toggleMcpServer,
     importHostMcpServer,
+    reconnectCore,
     startBotChatTurn,
     cancelBotChatTurn,
     runChatSuggest,
     cancelChatSuggest,
     hasChatSuggestSupport: () => typeof resolveBridge()?.runChatSuggest === 'function',
+    onProviderChanged(listener) {
+      providerListeners.add(listener);
+      return () => { providerListeners.delete(listener); };
+    },
     subscribeBotChatEvents,
     subscribeWorkspaceMutated,
     listBotSkills,

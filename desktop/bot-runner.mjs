@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import {BOT_CHAT_TURN_TIMEOUT_MS} from '../src/bot-types.ts';
 import { spawn } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync, realpathSync, statSync, unlinkSync } from 'node:fs';
-import { lstat, open, rm } from 'node:fs/promises';
+import { lstat, open, rm, writeFile } from 'node:fs/promises';
 import { basename, extname, isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
@@ -13,13 +13,14 @@ import {
   BotAccount, botEnvironment, botRunParent, checkBotLogin, interactiveEnvironment,
   readCodexAuthIdentity, resolveBotCli, resolveInteractiveBotCli, resolveEffectiveCodexHome,
 } from './bot-accounts.mjs';
+import { bindTurnImages, clearTurnImages } from './bot-cli.mjs';
 import { BotProviders, codexPermissionArgs, ProviderError } from './bot-providers.mjs';
 import { conforms } from './bot-tool-loop.mjs';
 import { BotMcpStore } from './bot-mcp.mjs';
 import { BotHomes } from './bot-home.mjs';
 import { scanHostSkills } from './bot-skills.mjs';
 import { resolveCapabilities } from './bot-capabilities.mjs';
-import { openCoreHost } from './vela-core-host.mjs';
+import { openCoreHost, probeCoreChannel } from './vela-core-host.mjs';
 import { executeContained, processTree } from './bot-process-tree.mjs';
 
 const schema = fileURLToPath(new URL('./bot-smoke-schema.json', import.meta.url));
@@ -33,6 +34,52 @@ const prompt = '仅做合成自检。禁止调用工具或读取文件。请按�
 const images = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp' };
 const textExt = ['.txt', '.md', '.csv', '.json', '.xml', '.yaml', '.yml', '.log', '.ts', '.tsx', '.js', '.jsx', '.py', '.sql'];
 const attachmentError = error => ({ ok: false, attachments: [], error });
+
+function imageExtension(bytes, mimeType) {
+  const size = bytes.length;
+  if (size < 12) return null;
+  if (mimeType === 'image/png' && bytes.subarray(0, 8).toString('hex') === '89504e470d0a1a0a' &&
+      bytes.toString('latin1', 12, 16) === 'IHDR' && bytes.toString('latin1', size - 8, size - 4) === 'IEND') return '.png';
+  if (mimeType === 'image/jpeg' && bytes.readUIntBE(0, 3) === 0xffd8ff && bytes.readUInt16BE(size - 2) === 0xffd9) return '.jpg';
+  if (mimeType === 'image/webp' && bytes.toString('latin1', 0, 4) === 'RIFF' && bytes.readUInt32LE(4) === size - 8 &&
+      bytes.toString('latin1', 8, 15) === 'WEBPVP8') return '.webp';
+  return null;
+}
+
+function decodeImage(item) {
+  const invalid = new ProviderError('请重新选择 4 MB 以内的 PNG、JPG 或 WebP 图片');
+  const {dataUrl, name, mimeType, size} = item;
+  if (typeof name !== 'string' || !name || /[\\/\0\r\n:]/.test(name) || typeof dataUrl !== 'string' ||
+      !Number.isInteger(size) || size < 12 || size > 4 * 1024 * 1024) throw invalid;
+  if (!Object.values(images).includes(mimeType)) throw invalid;
+  const prefix = `data:${mimeType};base64,`;
+  if (!dataUrl.startsWith(prefix) || dataUrl.length !== prefix.length + Math.ceil(size / 3) * 4) throw invalid;
+  const data = dataUrl.slice(prefix.length);
+  const bytes = Buffer.from(data, 'base64');
+  if (bytes.length !== size || bytes.toString('base64') !== data) throw invalid;
+  const ext = imageExtension(bytes, mimeType);
+  if (!ext) throw invalid;
+  return {bytes, ext, block: {type: 'image', mimeType, data}};
+}
+
+async function stageAttachments(dir, input, signal) {
+  const attachments = [], blocks = [], paths = [];
+  for (const item of input.attachments) {
+    if (!item.dataUrl && !item.mimeType?.startsWith('image/')) {
+      attachments.push(item);
+      continue;
+    }
+    const {bytes, ext, block} = decodeImage(item);
+    const path = botPath(dir, randomUUID() + ext);
+    await writeFile(path, bytes, {flag: 'wx', mode: 0o600, signal});
+    attachments.push({...item, path});
+    blocks.push(block);
+    paths.push(path);
+  }
+  if (!paths.length) return input;
+  bindTurnImages(signal, blocks, paths);
+  return {...input, attachments};
+}
 
 function execArgs(cwd, effort, outputSchema, permissionMode) {
   return ['exec', '--ephemeral', ...codexPermissionArgs(permissionMode), '--skip-git-repo-check',
@@ -198,7 +245,7 @@ export class CodexRunner {
   getStatus() {
     const { digest, encrypted, effort, invalid } = this.account;
     return {
-      ...this.status, defaultEffort: effort, deviceBound: Boolean(encrypted || invalid),
+      ...this.status, coreConnected: this.coreConnected, defaultEffort: effort, deviceBound: Boolean(encrypted || invalid),
       deviceFingerprintShort: digest?.slice(0, 12) ?? null,
     };
   }
@@ -509,15 +556,46 @@ export class CodexRunner {
     return capabilities;
   }
 
-  openCore(options) {
-    if (options.useCoreMcp !== false && !this.coreSession) throw new ProviderError('本机中台会话不可用，请重新登录');
-    return openCoreHost({
-      ...(this.coreSession ?? {}),
-      account: this.account,
-      ensureDeviceBound: this.ensureDeviceBound, onWorkspaceMutated: this.onWorkspaceMutated,
-      browser: this.browser,
-      ...options,
-    });
+  markCoreHealth(connected) {
+    if (this.coreConnected === connected) return;
+    this.coreConnected = connected;
+    this.publish();
+  }
+
+  async openCore(options) {
+    const usesCore = options.useCoreMcp !== false;
+    try {
+      if (usesCore && !this.coreSession) throw new ProviderError('本机中台会话不可用，请重新登录');
+      return await openCoreHost({
+        ...(this.coreSession ?? {}),
+        account: this.account,
+        ensureDeviceBound: this.ensureDeviceBound, onWorkspaceMutated: this.onWorkspaceMutated,
+        browser: this.browser,
+        onHealth: usesCore ? connected => this.markCoreHealth(connected) : undefined,
+        ...options,
+      });
+    } catch (error) {
+      if (usesCore && !options.signal.aborted) this.markCoreHealth(false);
+      throw error;
+    }
+  }
+
+  async reconnectCore(input) {
+    if (this.busy) return {ok: false, error: '请等当前任务结束后重新连接。'};
+    const signal = AbortSignal.timeout(10000);
+    let tmp, core;
+    try {
+      tmp = botDirectory(botRunParent(this.root), 'chat-' + randomUUID());
+      core = await this.openCore({input: {botId: input.botId, chatId: input.chatId}, signal, native: true, tmp});
+      await probeCoreChannel(core.server.env, signal);
+      return {ok: true};
+    } catch {
+      this.markCoreHealth(false);
+      return {ok: false, error: '未能连接，请检查网络和设备授权后重试。'};
+    } finally {
+      await core?.close();
+      if (tmp) await rm(tmp, {recursive: true, force: true, maxRetries: 3}).catch(() => {});
+    }
   }
 
   get busy() { return Boolean(active || waitingChat || this.disposed); }
@@ -615,6 +693,7 @@ export class CodexRunner {
           const bytes = Buffer.alloc(image ? stat.size : Math.min(stat.size, 65536));
           const { bytesRead } = await file.read(bytes);
           if (bytesRead !== bytes.length) return attachmentError('文件读取不完整，请重新选择');
+          if (image && !imageExtension(bytes, image)) return attachmentError('图片内容和格式不符，请重新选择');
           attachments.push({ name: basename(path), mimeType: image ?? 'text/plain', size: stat.size, path,
             ...(image ? { dataUrl: 'data:' + image + ';base64,' + bytes.toString('base64') }
               : { textExcerpt: bytes.toString('utf8').slice(0, 16384) }) });
@@ -733,7 +812,17 @@ export class CodexRunner {
       if (extra.accountId) state.accountId = extra.accountId;
       this.send('botChatEvent', { generation: this.status.generation, ...state, kind, updatedAt: new Date().toISOString(), ...extra });
     };
+    let attachmentDir;
     try {
+      if (input.attachments?.length) {
+        attachmentDir = realpathSync.native(botDirectory(botRunParent(this.root), 'chat-' + runId));
+        input = await stageAttachments(attachmentDir, input, signal);
+      }
+      if (input.codexThreadId === null && ['codex', 'claude'].includes(state.provider)) {
+        const {accounts, activeAccountId} = this.providers.summary(state.provider);
+        const selected = accounts.find(a => a.id === (input.accountId ?? activeAccountId));
+        if (selected?.kind !== 'api_key') input = {...input, resetHistory: true};
+      }
       const browser = this.browser && input.botId ? await this.chatBrowserAccess(input, signal) : {};
       const result = await this.providers.run({ ...input, ...browser, chatId,
         effort: input.effort ?? (state.provider === 'codex' ? this.account.effort : null) }, signal, emit, {receipts});
@@ -741,10 +830,13 @@ export class CodexRunner {
       emit('completed', result);
       return { ok: true, ...state, ...result, receipts, error: '' };
     } catch (error) {
+      if (input.useCoreMcp && /未连接中台|没有连接中台/.test(error.message)) this.markCoreHealth(false);
       const result = turnFailure(error, {cancelled: controller.signal.aborted, timeout: timeout.aborted, receipts});
       emit(result.code === 'cancelled' ? 'cancelled' : 'failed', {error: result.error});
       return { ...state, text: '', ...result };
     } finally {
+      clearTurnImages(signal);
+      if (attachmentDir) await rm(attachmentDir, {recursive: true, force: true, maxRetries: 3}).catch(() => {});
       if (this.activeChat?.id === runId) this.activeChat = null;
       release();
     }

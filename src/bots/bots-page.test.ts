@@ -1233,8 +1233,8 @@ test('W4: BotsPage synchronous sendingRef lock, queue strip helpers, expectedPro
   assert.ok(botsPageSource.includes("result.code === 'busy'"));
   assert.ok(botsPageSource.includes('上一条还在处理，消息已保留'));
   assert.ok(botsPageSource.includes("result.code === 'cancelled'"));
-  assert.ok(botsPageSource.includes('active.turnGen === myTurnGen'));
-  assert.ok(botsPageSource.includes('active.bridgeGeneration'));
+  assert.ok(botsPageSource.includes('botTurns.finish(turn)'));
+  assert.ok(!botsPageSource.includes('subscribeBotChatEvents'));
 });
 
 test('W4: mutation-events deduplicates opId across velaDesktop & botDesktopClient, blocks stale revisions/timestamps, and refreshes botsSummaryStore', async () => {

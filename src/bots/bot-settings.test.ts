@@ -677,6 +677,47 @@ test('bot-desktop-client manages multi-provider accounts, degrades on Web, and c
   client.dispose();
 });
 
+test('provider selection and removal unbind once even when IPC also publishes, late replies cannot rebind', async () => {
+  const {bridge} = createFakeBridge(makeReadyStatus());
+  const state: BotProviderAccountsState = {
+    ...idleProviderAccountsState(), available: true,
+    providers: [{
+      id: 'codex', name: 'Codex', kind: 'cli', cliInstalled: true, cliVersion: 'fixture', activeAccountId: 'a',
+      accounts: ['a', 'b'].map(id => ({id, provider: 'codex', kind: 'managed_cli', label: id,
+        active: id === 'a', loggedIn: true, paused: false, priority: 0})),
+      models: [], defaultModelId: null, loginInProgress: false, pendingLoginUrl: null, error: '',
+    }],
+  };
+  let publish: ((state: BotProviderAccountsState) => void) | undefined;
+  bridge.onProviderAccounts = cb => { publish = cb; return () => { publish = undefined; }; };
+  bridge.getProviderAccounts = bridge.refreshProviderAccounts = async () => state;
+  bridge.selectProviderAccount = async () => {
+    const next = {...state, providers: [{...state.providers[0], activeAccountId: 'b'}]};
+    publish?.(next);
+    return next;
+  };
+  bridge.removeProviderAccount = async () => ({...state, providers: [
+    {...state.providers[0], activeAccountId: 'b', accounts: state.providers[0].accounts.slice(1)},
+  ]});
+  const win = new MockWindow(bridge);
+  const client = createBotDesktopClient({getWindow: () => win});
+  const changed: string[] = [];
+  const unsubscribe = client.onProviderChanged(async provider => { changed.push(provider); });
+  bridge.startBotChatTurn = async input => {
+    await client.selectProviderAccount({provider: 'codex', accountId: 'b'});
+    return {ok: true, chatId: input.chatId, runId: 'r', text: 'ok', codexThreadId: 'old', error: ''};
+  };
+  const off = client.subscribe(() => {});
+  await client.getProviderAccounts();
+  const reply = await client.startBotChatTurn({chatId: 'c', botName: 'B', prompt: 'hi'});
+  assert.equal(reply.codexThreadId, null);
+  await client.removeProviderAccount({provider: 'codex', accountId: 'a'});
+  assert.deepEqual(changed, ['codex', 'codex']);
+  unsubscribe();
+  off();
+  client.dispose();
+});
+
 test('workflow skills require a ready built-in with the stable ID and selection on this Bot', () => {
   const name = 'vela-quote-assistant';
   const id = 'vela-builtin-' + name;
@@ -1159,7 +1200,7 @@ test('remove-policy-gates: buildCrmSchedulePolicyPatch emits minimal schedule fi
 test('W4: readableError strips Electron IPC wrappers, maps busy/cancelled, and hides mixed English diagnostics', () => {
   const fallback = '操作未完成，请稍后重试。';
   assert.equal(
-    readableError("Error invoking remote method 'bot:start-chat-turn': Error: 本机正在运行，请稍后重试", fallback),
+    readableError("Error invoking remote method 'tk:botStartBotChatTurn': Error: Turn already in progress", fallback),
     '上一条还在处理，请稍候再试。',
   );
   assert.equal(
@@ -1193,7 +1234,7 @@ test('W4: bot-desktop-client normalizes startBotChatTurn rejections and structur
   let mode: 'reject_busy' | 'ok_receipts' | 'fail_cancelled' | 'reject_ipc_raw' = 'reject_busy';
   bridge.startBotChatTurn = async input => {
     if (mode === 'reject_busy') {
-      throw new Error("Error invoking remote method 'bot:start-chat-turn': Error: 本机正在运行，请稍后重试");
+      throw new Error("Error invoking remote method 'tk:botStartBotChatTurn': Error: Turn already in progress");
     }
     if (mode === 'fail_cancelled') {
       return {

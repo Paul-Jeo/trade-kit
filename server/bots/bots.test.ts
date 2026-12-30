@@ -1255,6 +1255,22 @@ test("Bots API and CRM on isolated PostgreSQL", async t => {
       const msgs = (await call(`/bots/chats/${secondChat.id}/messages`, web)).data.messages;
       assert.equal(msgs.length, 2);
 
+      await call("/bots/chats/unbind", privileged, {provider: "codex"}, 200, "POST");
+      const current = async () => (await call("/bots/workspace", web)).data.chats.find((c: {id:string}) => c.id === secondChat.id);
+      assert.equal((await current()).codexThreadId, "thread-abc-123");
+      await call("/bots/chats/unbind", web, {provider: "codex"}, 200, "POST");
+      assert.equal((await current()).codexThreadId, null);
+      await call("/bots/chats/" + secondChat.id, web, {codexThreadId: "next-thread"}, 200, "PATCH");
+      await call("/bots/profiles/" + created.bot.id, web, {agent: "claude"}, 200, "PATCH");
+      assert.equal((await current()).codexThreadId, null);
+      assert.equal((await call("/bots/chats/" + secondChat.id + "/messages", web)).data.messages.length, 2);
+      const late = (await call("/bots/chats/" + created.homeChat.id + "/messages", web, {
+        role: "assistant", content: "延迟回复", codexThreadId: "old", expectedProfileVersion: created.bot.profileVersion,
+      }, 200, "POST")).data;
+      assert.equal(late.chat.codexThreadId, null);
+      assert.equal(late.message.content, "延迟回复");
+      await call("/bots/chats/" + secondChat.id, web, {codexThreadId: "rewind-thread"}, 200, "PATCH");
+
       // Rewind resets codexThreadId and truncates messages cleanly from the chosen point
       const rewound = (await call(`/bots/chats/${secondChat.id}/rewind`, web, {
         messageId: assistantMsg.message.id,
@@ -1316,10 +1332,11 @@ test("Bots API and CRM on isolated PostgreSQL", async t => {
         assert.deepEqual(await deleteBotProfile(created.bot.id, undefined, webFetch), { ok: true });
       });
 
-      // Deleting the last bot must NOT re-seed on next /workspace call
-      await call(`/bots/profiles/${ws1.bots[0].id}`, web, {}, 200, "DELETE");
-      const wsEmpty = (await call("/bots/workspace", web)).data;
-      assert.equal(wsEmpty.bots.length, 0);
+      await call(`/bots/profiles/${ws1.bots[0].id}`, web, {}, 409, "DELETE");
+      const remaining = (await call("/bots/workspace", web)).data.bots;
+      assert.equal(remaining.length, 1);
+      assert.equal(remaining[0].presetKind, "crm");
+      assert.equal(remaining[0].name, "我的外贸助手");
     });
 
     await t.test("Vela core, approvals, dispatch, versioned documents and draft-only takeover", async t => {

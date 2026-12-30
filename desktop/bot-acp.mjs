@@ -1,6 +1,7 @@
 import {randomUUID} from 'node:crypto';
 import {realpathSync} from 'node:fs';
 import {rm} from 'node:fs/promises';
+import {acpPrompt, isMissingSession} from './bot-cli.mjs';
 import {botDirectory} from './boundaries.mjs';
 import {listenCore} from './vela-core-host.mjs';
 import {ProviderError} from './bot-tool-loop.mjs';
@@ -8,9 +9,7 @@ import {ProviderError} from './bot-tool-loop.mjs';
 const cleanup = path => rm(path, {recursive: true, force: true, maxRetries: 4}).catch(() => {});
 const unavailable = () => new ProviderError('Antigravity 进程已退出，请重试');
 
-export function isMissingSession(message) {
-  return /\b(?:thread|session|conversation|rollout)\b[^\r\n]{0,160}\b(?:invalid|missing|not found|expired|closed|unknown|does not exist)\b|\b(?:no|invalid|unknown) (?:conversation|session|rollout|thread)\b/i.test(message);
-}
+export {isMissingSession};
 
 export function interruptedTurn(cause) {
   const reason = cause.message.match(/(?:session|thread|conversation|rollout) (?:expired|closed|not found|unknown|missing)/i);
@@ -31,7 +30,10 @@ export class AcpClient {
       signal.throwIfAborted();
       const init = await client.request('initialize', {protocolVersion: 1, clientCapabilities: {}},
         AbortSignal.any([signal, AbortSignal.timeout(5000)]));
-      if (init.protocolVersion === 1) return client;
+      if (init.protocolVersion === 1) {
+        client.supportsImages = init.agentCapabilities?.promptCapabilities?.image === true;
+        return client;
+      }
     } catch {
       if (signal.aborted) {
         client.dispose();
@@ -150,6 +152,7 @@ export class AcpClient {
         // The shim lives with the ACP session. Each turn owns a fresh grant and tool budget.
         session.bridge = await listenCore(session.cwd, {
           definitions: core.definitions,
+          disconnected() { session.core?.disconnected(); },
           ready() { session.ready = true; session.core?.ready(); },
           call(...args) {
             if (!session.core) throw new ProviderError('本轮中台授权已结束');
@@ -196,7 +199,7 @@ export class AcpClient {
     };
     try {
       const result = await this.request('session/prompt', {sessionId: session.id,
-        prompt: [{type: 'text', text: prompt(reuse, session.index)}]}, signal);
+        prompt: acpPrompt(signal, prompt(reuse, session.index), this.supportsImages)}, signal);
       signal.throwIfAborted();
       if (result.stopReason !== 'end_turn' || !text.trim()) throw new ProviderError('Antigravity 未返回完整回复，请重试');
       if (core && !session.ready) throw new ProviderError('Antigravity 未连接中台工具，请检查 CLI 版本');

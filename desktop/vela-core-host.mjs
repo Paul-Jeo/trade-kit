@@ -1,14 +1,29 @@
 import {randomBytes, randomUUID, timingSafeEqual} from 'node:crypto';
 import {BOT_CHAT_TURN_TIMEOUT_MS} from '../src/bot-types.ts';
 import {once} from 'node:events';
-import {chmodSync, mkdtempSync, rmSync, writeFileSync} from 'node:fs';
-import {createServer} from 'node:net';
+import {chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
+import {createConnection, createServer} from 'node:net';
 import {join} from 'node:path';
 import {VELA_BROWSER_TOOL_DEFINITIONS, VELA_CORE_TOOL_DEFINITIONS, isVelaBrowserToolName,
   VELA_CORE_HTTP_TIMEOUT_MS, VELA_CORE_MAX_FRAME_BYTES} from '../src/bot-tools.ts';
 import {grantedTools} from './bot-capabilities.mjs';
 import {ProviderError, toolBudget} from './bot-tool-loop.mjs';
 import {frames, sendFrame} from './vela-core-stdio.mjs';
+
+export async function probeCoreChannel(env, signal) {
+  const ticket = readFileSync(env.VELA_CORE_TICKET).toString('hex');
+  const socket = createConnection({path: env.VELA_CORE_PIPE, signal});
+  try {
+    await once(socket, 'connect', {signal});
+    const reader = frames(socket);
+    sendFrame(socket, {seq: 1, ticket});
+    if (!(await reader.next()).value?.ok) throw new ProviderError('连接验证失败');
+    sendFrame(socket, {seq: 2, method: 'tools/list'});
+    if (!(await reader.next()).value?.result?.tools?.length) throw new ProviderError('没有可用的业务工具');
+  } finally {
+    socket.destroy();
+  }
+}
 
 export async function listenCore(tmp, core) {
   const ticket = randomBytes(32);
@@ -25,7 +40,10 @@ export async function listenCore(tmp, core) {
   });
   server.maxConnections = 4;
   const expiry = setTimeout(() => {
-    if (!consumed) close();
+    if (!consumed) {
+      core.disconnected?.();
+      close();
+    }
   }, 15000);
   expiry.unref();
   function close() {
@@ -106,7 +124,7 @@ async function dispatchBrowserTool(browser, name, args, {workDir, allowChatReply
 }
 
 export async function openCoreHost({
-  session, origin, account, input, signal, update, tmp, native = true, lease, onReady,
+  session, origin, account, input, signal, update, tmp, native = true, lease, onReady, onHealth,
   ensureDeviceBound, onWorkspaceMutated, receipts = [],
   useCoreMcp = true, browser = null, allowBrowserTools = false, allowChatBrowserReply = false, workDir = null,
 }) {
@@ -186,8 +204,16 @@ export async function openCoreHost({
       let response;
       try { response = await post('call', body); }
       catch (error) {
-        if (error instanceof ProviderError || lifetime.aborted) throw error;
-        response = await post('call', body);
+        if (lifetime.aborted) throw error;
+        if (error instanceof ProviderError) {
+          if (error.status >= 500 || error.status === 401) onHealth?.(false);
+          throw error;
+        }
+        try { response = await post('call', body); }
+        catch (retryError) {
+          if (!lifetime.aborted) onHealth?.(false);
+          throw retryError;
+        }
       }
       const {receipt, mutatedScopes = receipt?.mutatedScopes, workspaceRevision = receipt?.workspaceRevision,
         versions = receipt?.versions} = response;
@@ -203,11 +229,16 @@ export async function openCoreHost({
       return response;
     }, update, lease?.runId);
     let ready = !native;
-    const core = {definitions, writeMode, receipts, close, call(id, name, args) {
+    const core = {definitions, writeMode, receipts, close, disconnected() {
+      if (!lifetime.aborted) onHealth?.(false);
+    }, call(id, name, args) {
       lifetime.throwIfAborted();
       return call(id, name, args);
     }, ready() {
-      if (!ready) onReady?.();
+      if (!ready) {
+        onReady?.();
+        onHealth?.(true);
+      }
       ready = true;
     }, get connected() { return ready; }};
     if (native) {
@@ -216,6 +247,7 @@ export async function openCoreHost({
       lifetime.throwIfAborted();
       core.server = connection.server;
     }
+    if (!native) onHealth?.(true);
     return core;
   } catch (error) {
     await close();

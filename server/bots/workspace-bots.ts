@@ -403,6 +403,15 @@ export async function createBotProfile(c: PoolClient, a: Actor, body: unknown): 
   return { bot, homeChat: mapChat(chatRes.rows[0]) };
 }
 
+export async function unbindProviderChats(c: PoolClient, a: Actor, body: unknown) {
+  fields(body, ["provider"]);
+  if (!isBotProviderId(body.provider)) bad();
+  await c.query(`UPDATE bot_chats h SET codex_thread_id=NULL FROM bot_profiles p
+    WHERE h.workspace_id=$1 AND h.owner_member_id=$2 AND h.bot_id=p.id AND p.agent=$3
+      AND h.codex_thread_id IS NOT NULL`, [...ownerKey(a), body.provider]);
+  return {ok: true};
+}
+
 export async function updateBotProfile(c: PoolClient, a: Actor, botIdRaw: string, body: unknown): Promise<BotProfile> {
   const botId = uuid(botIdRaw);
   if (!body || typeof body !== "object" || Array.isArray(body)) bad();
@@ -458,6 +467,10 @@ export async function updateBotProfile(c: PoolClient, a: Actor, botIdRaw: string
     ],
   );
   const bot = mapBot(updated.rows[0]);
+  if (prev.agent !== agent || prev.model !== model) {
+    await c.query(`UPDATE bot_chats SET codex_thread_id=NULL WHERE ${owned} AND bot_id=$3`,
+      [...ownerKey(a), botId]);
+  }
   if (paused || prev.agent !== agent || prev.model !== model) await cancelTasks(c, a, botId);
   for (const [key, kind] of [["lookAround","look_around"],["tidyUp","tidy_up"]] as const) {
     if (data[key] !== undefined || paused !== prev.paused) {
@@ -469,6 +482,7 @@ export async function updateBotProfile(c: PoolClient, a: Actor, botIdRaw: string
 
 export async function deleteBotProfile(c: PoolClient, a: Actor, botIdRaw: string): Promise<{ ok: true }> {
   const botId = uuid(botIdRaw);
+  if ((await ownedBot(c, a, botId, false)).presetKind === "crm") throw new ApiError(409, "内置 Bot 可改名或暂停，不能删除");
   await c.query(`UPDATE wa_accounts SET takeover_bot_id=NULL,takeover_mode='off',takeover_version=takeover_version+1,
     takeover_policy='{}' WHERE workspace_id=$1 AND member_id=$2 AND takeover_bot_id=$3`, [...ownerKey(a), botId]);
   await policy(c, a);
@@ -661,7 +675,11 @@ export async function appendBotChatMessage(
     [msgId, workspaceId, a.owner, botId, chatId, role, content, status, meta],
   );
   const preview = content.replace(/\s+/g, " ").trim().slice(0, 120);
-  const nextThreadId = codexThreadId !== undefined ? codexThreadId : cur.rows[0].codex_thread_id;
+  let nextThreadId = codexThreadId !== undefined ? codexThreadId : cur.rows[0].codex_thread_id;
+  if (codexThreadId && data.expectedProfileVersion !== undefined) {
+    const current = await ownedBot(c, a, botId, false);
+    if (number(data.expectedProfileVersion) !== current.profileVersion) nextThreadId = null;
+  }
   const chatRes = await c.query(
     `UPDATE bot_chats SET codex_thread_id=$4,last_message_preview=$5,last_message_at=now(),updated_at=now()
      WHERE workspace_id=$1 AND owner_member_id=$2 AND id=$3 RETURNING *`,

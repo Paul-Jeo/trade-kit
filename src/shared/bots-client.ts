@@ -601,6 +601,10 @@ export function fetchBotChatByScope(
   );
 }
 
+export function unbindProviderChats(provider: BotProfile['agent'], signal: AbortSignal, fetchImpl?: BotsFetchLike) {
+  return botRequest<{ok: true}>('/chats/unbind', {method: 'POST', body: {provider}, signal, fetchImpl});
+}
+
 export function updateBotChat(
   chatId: string,
   patch: {title?: string; codexThreadId?: string | null},
@@ -646,6 +650,7 @@ export function appendBotChatMessage(
     content: string;
     status?: 'done' | 'error' | 'cancelled' | 'running';
     codexThreadId?: string | null;
+    expectedProfileVersion?: number;
     automationResult?: BotAutomationResultNote | null;
     attachments?: BotChatAttachmentMeta[];
   },

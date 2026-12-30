@@ -27,6 +27,7 @@ import {
   fetchBotChatByScope,
   fetchBotChatMessages,
   fetchBotWorkspace,
+  unbindProviderChats,
 } from './bots-client.ts';
 import {
   GLOBAL_BOT_OFFLINE_COPY,
@@ -49,15 +50,7 @@ import {
   type ProviderModelPickerChange,
 } from './provider-model-picker-state.ts';
 import {readableError} from './ui-errors.ts';
-
-export interface ScopedRunningTurn {
-  chatId: string;
-  scopeKey: string;
-  runId: string | null;
-  status: string;
-  streamText: string;
-  bridgeGeneration: number | null;
-}
+import {botTurns, type ScopedRunningTurn} from './bot-turns.ts';
 
 export interface GlobalBotContextValue {
   enabled: boolean;
@@ -91,6 +84,7 @@ export interface GlobalBotContextValue {
   sendScopedMessage: (params: {
     scopeKey: string | null;
     storageScopeKey: string;
+    attachmentKey?: string;
     chatTitle: string;
     prompt: string;
     contextSummary?: string;
@@ -134,7 +128,7 @@ export function GlobalBotProvider({
   );
   const [loadingScopeKey, setLoadingScopeKey] = useState<string | null>(null);
   const [scopeErrorByKey, setScopeErrorByKey] = useState<Record<string, string>>({});
-  const [runningTurnsByChat, setRunningTurnsByChat] = useState<Record<string, ScopedRunningTurn>>({});
+  const runningTurnsByChat = useSyncExternalStore(botTurns.subscribe, botTurns.snapshot);
 
   const sessionKeyRef = useRef(sessionKey);
   sessionKeyRef.current = sessionKey;
@@ -150,9 +144,6 @@ export function GlobalBotProvider({
   scopedStoreRef.current = scopedStore;
   const providersRef = useRef(providers);
   providersRef.current = providers;
-  const runningTurnsRef = useRef(runningTurnsByChat);
-  runningTurnsRef.current = runningTurnsByChat;
-
   const workspaceReqSeqRef = useRef(0);
   const scopeFetchSeqRef = useRef(0);
   const activeScopeKeyRef = useRef<string>('');
@@ -173,7 +164,7 @@ export function GlobalBotProvider({
     setWorkspaceError('');
     setLoadingScopeKey(null);
     setScopeErrorByKey({});
-    setRunningTurnsByChat({});
+    botTurns.reset();
     setScopedStore(prev => resetScopedStoreIfSessionChanged(prev, nextSessionKey));
   }, []);
 
@@ -203,39 +194,16 @@ export function GlobalBotProvider({
   }, [resetAllState, workspaceLoaded]);
 
   useEffect(() => {
-    return botDesktopClient.subscribeBotChatEvents(event => {
-      const turn = runningTurnsRef.current[event.chatId];
-      if (!turn) return;
-      if (turn.bridgeGeneration !== null && event.generation < turn.bridgeGeneration) return;
-      if (turn.runId && event.runId && event.runId !== turn.runId) return;
+    if (enabled) return botDesktopClient.subscribeBotChatEvents(botTurns.receive);
+  }, [enabled]);
 
-      setRunningTurnsByChat(prev => {
-        const cur = prev[event.chatId];
-        if (!cur) return prev;
-        let nextStatus = cur.status;
-        let nextStreamText = cur.streamText;
-        if (event.kind === 'started' || event.kind === 'status') {
-          if (event.toolCall) {
-            const label = event.toolCall.label || event.toolCall.name;
-            nextStatus = event.toolCall.status === 'running' ? `正在${label}…` : `${label}完成`;
-          } else if (event.text) {
-            if (event.text === '正在思考…') nextStatus = event.text;
-            else nextStreamText = event.text;
-          }
-        }
-        return {
-          ...prev,
-          [event.chatId]: {
-            ...cur,
-            runId: event.runId || cur.runId,
-            bridgeGeneration: event.generation,
-            status: nextStatus,
-            streamText: nextStreamText,
-          },
-        };
-      });
+  useEffect(() => {
+    if (!enabled) return;
+    return botDesktopClient.onProviderChanged(async (provider, signal) => {
+      await unbindProviderChats(provider, signal);
+      if (!signal.aborted) dispatchBotsInvalidate('provider-changed');
     });
-  }, []);
+  }, [enabled]);
 
   const activeBot = useMemo(
     () => bots.find(b => b.id === selectedBotId) ?? bots[0] ?? null,
@@ -397,17 +365,20 @@ export function GlobalBotProvider({
     async ({
       scopeKey,
       storageScopeKey,
+      attachmentKey = storageScopeKey,
       chatTitle,
       prompt,
       contextSummary,
     }: {
       scopeKey: string | null;
       storageScopeKey: string;
+      attachmentKey?: string;
       chatTitle: string;
       prompt: string;
       contextSummary?: string;
     }): Promise<BotChatThread | null> => {
-      const trimmed = prompt.trim();
+      const attachments = scopedStoreRef.current.attachmentsByScope[attachmentKey] ?? [];
+      const trimmed = prompt.trim() || (attachments.length ? '请查看附件。' : '');
       if (!trimmed || !enabledRef.current) return null;
       const bot = activeBotRef.current;
       if (!bot) {
@@ -453,20 +424,24 @@ export function GlobalBotProvider({
           }
         }
 
-        if (runningTurnsRef.current[targetChat.id]) {
+        if (Object.keys(botTurns.snapshot()).length) {
           setScopeErrorByKey(prev => ({...prev, [storageScopeKey]: '上一条还在处理中，请稍候或先停止当前生成。'}));
           return targetChat;
         }
 
-        // Persist user message first and clear draft only on success.
+        const override = scopedStoreRef.current.modelOverrideByScope[storageScopeKey] ?? null;
+        const effective = resolveEffectiveScopedModel(bot, providersRef.current, override);
+        const turn = botTurns.begin(targetChat.id, storageScopeKey, `正在调用 ${PROVIDER_META[effective.provider].name}…`);
         let currentChat = targetChat;
         try {
           const savedUser = await appendBotChatMessage(targetChat.id, {
             role: 'user',
             content: trimmed,
             status: 'done',
+            ...(attachments.length > 0 && {attachments: attachments.map(({name, size, mimeType}) => ({name, size, mimeType}))}),
           });
           if (!shouldPersistScopedTurnReply({turnSessionKey, currentSessionKey: sessionKeyRef.current})) {
+            botTurns.finish(turn);
             return null;
           }
           currentChat = savedUser.chat;
@@ -475,8 +450,12 @@ export function GlobalBotProvider({
             ...prev,
             [currentChat.id]: appendScopedChatMessage(prev[currentChat.id], savedUser.message),
           }));
-          setScopedStore(prev => setScopedDraft(prev, storageScopeKey, ''));
+          setScopedStore(prev => {
+            const next = prev.draftByScope[storageScopeKey]?.trim() === prompt.trim() ? setScopedDraft(prev, storageScopeKey, '') : prev;
+            return prev.attachmentsByScope[attachmentKey] === attachments ? setScopedAttachments(next, attachmentKey, []) : next;
+          });
         } catch (err) {
+          botTurns.finish(turn);
           if (shouldPersistScopedTurnReply({turnSessionKey, currentSessionKey: sessionKeyRef.current})) {
             setScopeErrorByKey(prev => ({
               ...prev,
@@ -500,11 +479,10 @@ export function GlobalBotProvider({
               [currentChat.id]: appendScopedChatMessage(prev[currentChat.id], savedOffline.message),
             }));
           }
+          botTurns.finish(turn);
           return currentChat;
         }
 
-        const override = scopedStoreRef.current.modelOverrideByScope[storageScopeKey] ?? null;
-        const effective = resolveEffectiveScopedModel(bot, providersRef.current, override);
         const provSummary = providersRef.current.find(p => p.id === effective.provider) ?? null;
         const prior = (messagesByChatRef.current[currentChat.id] ?? [])
           .filter(m => (m.role === 'user' || m.role === 'assistant') && m.status === 'done')
@@ -514,18 +492,6 @@ export function GlobalBotProvider({
           ? `[当前对象上下文：${contextSummary}]\n\n${trimmed}`
           : trimmed;
 
-        setRunningTurnsByChat(prev => ({
-          ...prev,
-          [currentChat.id]: {
-            chatId: currentChat.id,
-            scopeKey: storageScopeKey,
-            runId: null,
-            status: `正在调用 ${PROVIDER_META[effective.provider].name}…`,
-            streamText: '',
-            bridgeGeneration: null,
-          },
-        }));
-
         try {
           const result = await botDesktopClient.startBotChatTurn({
             botId: bot.id,
@@ -534,6 +500,7 @@ export function GlobalBotProvider({
             soul: bot.soul,
             memory: bot.memory,
             prompt: effectivePrompt,
+            attachments,
             codexThreadId: currentChat.codexThreadId,
             provider: effective.provider,
             accountId: provSummary?.activeAccountId ?? null,
@@ -555,6 +522,14 @@ export function GlobalBotProvider({
           if (!shouldPersistScopedTurnReply({turnSessionKey, currentSessionKey: sessionKeyRef.current})) {
             return null;
           }
+          if (!result.ok && result.code === 'busy') {
+            setScopedStore(prev => {
+              const next = prev.draftByScope[storageScopeKey] ? prev : setScopedDraft(prev, storageScopeKey, prompt);
+              return next.attachmentsByScope[attachmentKey]?.length ? next : setScopedAttachments(next, attachmentKey, attachments);
+            });
+            setScopeErrorByKey(prev => ({...prev, [storageScopeKey]: '上一条还在处理，消息已保留。'}));
+            return currentChat;
+          }
           if (!result.ok && (result.code === 'cancelled' || /已取消|已停止/.test(result.error || ''))) {
             return currentChat;
           }
@@ -565,7 +540,8 @@ export function GlobalBotProvider({
             role: 'assistant',
             content: replyText,
             status: result.ok ? 'done' : 'error',
-            ...(result.codexThreadId ? {codexThreadId: result.codexThreadId} : {}),
+            codexThreadId: result.codexThreadId,
+            expectedProfileVersion: bot.profileVersion,
           });
           if (shouldPersistScopedTurnReply({turnSessionKey, currentSessionKey: sessionKeyRef.current})) {
             setChats(prev => prev.map(c => (c.id === savedReply.chat.id ? savedReply.chat : c)));
@@ -585,12 +561,7 @@ export function GlobalBotProvider({
             }));
           }
         } finally {
-          setRunningTurnsByChat(prev => {
-            if (!prev[currentChat.id]) return prev;
-            const next = {...prev};
-            delete next[currentChat.id];
-            return next;
-          });
+          botTurns.finish(turn);
         }
         return currentChat;
       });
@@ -599,17 +570,9 @@ export function GlobalBotProvider({
   );
 
   const cancelScopedTurn = useCallback(async (chatId: string) => {
-    const turn = runningTurnsRef.current[chatId];
+    const turn = botTurns.snapshot()[chatId];
     if (!turn) return;
-    if (turn.runId) {
-      await botDesktopClient.cancelBotChatTurn(turn.runId).catch(() => {});
-    }
-    setRunningTurnsByChat(prev => {
-      if (!prev[chatId]) return prev;
-      const next = {...prev};
-      delete next[chatId];
-      return next;
-    });
+    await botDesktopClient.cancelBotChatTurn(turn.runId ?? undefined).catch(() => {});
   }, []);
 
   const getDraft = useCallback(
