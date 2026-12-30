@@ -9,16 +9,18 @@ import {
 } from 'react';
 import {useLocation, useNavigate} from 'react-router-dom';
 import {
-  ArrowLineLeft,
-  ArrowLineRight,
-  ArrowSquareOut,
   ArrowUp,
   Play,
-  Plus,
-  Robot,
   Stop,
-  X,
 } from '@phosphor-icons/react';
+import {
+  LinearAiNodeIcon,
+  LinearCloseIcon,
+  LinearDockSwapIcon,
+  LinearExpandOutIcon,
+  LinearGrip6Icon,
+  LinearPlusIcon,
+} from '../shared/LinearIcons';
 import {BotMarkdown} from '../shared/BotMarkdown';
 import {BotOrchestrationPanel} from '../shared/BotOrchestrationPanel';
 import {useCompany} from '../shared/current-company';
@@ -290,11 +292,15 @@ export function GlobalBotSidebar({
           onPointerDown={handleStartResize}
           onDoubleClick={() => onChangeWidth(GLOBAL_BOT_DEFAULT_WIDTH, true)}
           onKeyDown={handleSplitterKeyDown}
-        />
+        >
+          <span className="gbot-grip-dots" aria-hidden="true">
+            <LinearGrip6Icon/>
+          </span>
+        </div>
 
         <header className="gbot-head">
           <div className="gbot-head-title">
-            <Robot size={15} className="gbot-head-icon" aria-hidden="true"/>
+            <LinearAiNodeIcon size={16} className="gbot-head-icon"/>
             {bots.length > 1 ? (
               <select
                 className="gbot-bot-select"
@@ -319,9 +325,7 @@ export function GlobalBotSidebar({
               aria-label={dockToggleLabel}
               onClick={onToggleDock}
             >
-              {dock === 'right'
-                ? <ArrowLineLeft size={15} aria-hidden="true"/>
-                : <ArrowLineRight size={15} aria-hidden="true"/>}
+              <LinearDockSwapIcon size={15}/>
             </button>
             <button
               type="button"
@@ -330,7 +334,7 @@ export function GlobalBotSidebar({
               aria-label="展开到 Bots 工作台"
               onClick={handleExpandToBots}
             >
-              <ArrowSquareOut size={15} aria-hidden="true"/>
+              <LinearExpandOutIcon size={15}/>
             </button>
             <button
               type="button"
@@ -339,7 +343,7 @@ export function GlobalBotSidebar({
               aria-label="收起 Bot 侧栏"
               onClick={onClose}
             >
-              <X size={15} aria-hidden="true"/>
+              <LinearCloseIcon size={15}/>
             </button>
           </div>
         </header>
@@ -358,7 +362,7 @@ export function GlobalBotSidebar({
                   title="移除当前对象上下文（切换为通用对话）"
                   onClick={() => setDetached(baseScopeKey, true)}
                 >
-                  <X size={11} aria-hidden="true"/>
+                  <LinearCloseIcon size={11}/>
                 </button>
               </span>
             ) : (
@@ -367,7 +371,7 @@ export function GlobalBotSidebar({
                 className="gbot-ctx-restore"
                 onClick={() => setDetached(baseScopeKey, false)}
               >
-                <Plus size={12} aria-hidden="true"/>
+                <LinearPlusIcon size={12}/>
                 <span>带入当前对象</span>
               </button>
             )}
@@ -439,11 +443,7 @@ export function GlobalBotSidebar({
             <div className="gbot-empty" role="status">正在读取对话…</div>
           ) : activeMessages.length === 0 && !runningTurn ? (
             <div className="gbot-empty">
-              <p>
-                {detached
-                  ? '已切换为通用对话，可直接提问或交办任务。'
-                  : `已绑定「${effectiveContext?.label ?? '当前页'}」，切到其他对象时对话自动隔离。`}
-              </p>
+              <p>{detached ? '通用对话' : (effectiveContext?.label ?? '当前页')}</p>
             </div>
           ) : (
             <div className="gbot-feed">
@@ -493,7 +493,7 @@ export function GlobalBotSidebar({
               placeholder={
                 !desktopOnline
                   ? GLOBAL_BOT_OFFLINE_COPY.placeholder
-                  : '向 Bot 提问、查客户历史或下达指令…（Enter 发送）'
+                  : '问进展、草拟邮件或核对单证'
               }
               aria-label="向 Bot 发送消息"
             />

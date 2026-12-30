@@ -11,19 +11,19 @@ button, input, select, textarea, a {
 
 .btn,
 .workbench-shell .btn {
-  min-height: 34px;
-  padding: 6px 13px;
+  min-height: var(--ctrl-h);
+  padding: 0 12px;
   border-radius: var(--r-sm);
   border: 1px solid var(--sep-strong);
   background: var(--surface);
   color: var(--ink);
-  font-size: 13px;
+  font-size: var(--fs-12);
   font-weight: 500;
   box-shadow: none;
 }
 .btn:hover:not(:disabled),
 .workbench-shell .btn:hover:not(:disabled) {
-  background: var(--surface-2);
+  background: var(--surface-hover);
   border-color: var(--sep-strong);
 }
 .btn:active:not(:disabled),
@@ -72,27 +72,89 @@ button, input, select, textarea, a {
 .workbench-shell .btn.danger {
   background: var(--danger);
   border-color: transparent;
-  color: #ffffff;
+  color: var(--brand-btn-fg);
 }
 .btn.danger:hover:not(:disabled) {
   filter: brightness(.94);
 }
 
+.linear-ic {
+  display: block;
+  flex-shrink: 0;
+}
+
+.linear-emblem {
+  display: block;
+  flex-shrink: 0;
+  color: var(--ink-2);
+}
+
 .icon-btn,
 .workbench-shell .icon-btn {
-  width: 30px;
-  height: 30px;
+  width: 28px;
+  height: 28px;
   border-radius: var(--r-sm);
-  color: var(--muted);
+  color: var(--ink-2);
 }
 .icon-btn:hover:not(:disabled),
 .workbench-shell .icon-btn:hover:not(:disabled) {
   background: var(--fill);
   color: var(--ink);
 }
+.icon-btn.is-active,
+.workbench-shell .icon-btn.is-active {
+  color: var(--brand);
+  background: var(--brand-soft);
+}
+.icon-btn.is-compact,
+.workbench-shell .icon-btn.is-compact {
+  width: var(--ctrl-h);
+  height: var(--ctrl-h);
+  border: 1px solid var(--sep);
+  background: var(--surface);
+  color: var(--ink-2);
+}
+.icon-btn.is-compact:hover:not(:disabled),
+.workbench-shell .icon-btn.is-compact:hover:not(:disabled) {
+  background: var(--surface-hover);
+  color: var(--ink);
+  border-color: var(--sep-strong);
+}
+.icon-btn.is-compact.is-active,
+.workbench-shell .icon-btn.is-compact.is-active {
+  color: var(--brand);
+  border-color: var(--brand);
+  background: var(--brand-soft);
+}
 .icon-btn:active:not(:disabled),
 .workbench-shell .icon-btn:active:not(:disabled) {
   transform: scale(.94);
+}
+
+/* 统一 56×56 极简线稿空态 */
+.empty,
+.workbench-shell .empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--sp-2);
+  padding: 48px var(--sp-3);
+  text-align: center;
+  color: var(--muted);
+}
+.empty h3,
+.workbench-shell .empty h3 {
+  margin: 0;
+  font-size: var(--fs-14);
+  font-weight: 600;
+  color: var(--ink);
+}
+.empty p,
+.workbench-shell .empty p {
+  margin: 0;
+  font-size: var(--fs-12);
+  color: var(--muted);
 }
 
 /* 输入框统一质感（静息浅灰底 + 聚焦白底蓝环） */
@@ -109,8 +171,9 @@ input, select, textarea,
 }
 .form-field input:not([type="checkbox"]):not([type="radio"]),
 .form-field select {
-  height: 34px;
-  padding: 6px 10px;
+  height: var(--ctrl-h);
+  padding: 0 10px;
+  font-size: var(--fs-14);
 }
 select,
 select option {
@@ -562,7 +625,7 @@ input[readonly] {
   width: 13px;
   height: 13px;
   border-radius: 50%;
-  background: #fff;
+  background: var(--brand-btn-fg);
   transition: transform var(--t-quick) var(--e-in);
 }
 

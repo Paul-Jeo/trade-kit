@@ -7,6 +7,38 @@
   margin: 0;
 }
 
+.st-subnav {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  border-bottom: 1px solid var(--sep);
+  margin-bottom: var(--sp-2);
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.st-subnav-tab {
+  height: 40px;
+  display: inline-flex;
+  align-items: center;
+  font-size: var(--fs-14);
+  font-weight: 500;
+  color: var(--muted);
+  border-bottom: 2px solid transparent;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.st-subnav-tab:hover {
+  color: var(--ink);
+}
+
+.st-subnav-tab.is-active {
+  color: var(--ink);
+  font-weight: 600;
+  border-bottom-color: var(--ink);
+}
+
 .workbench-shell .settings-section > div > .panel,
 .workbench-shell .settings-section > .panel {
   padding: 24px 28px;

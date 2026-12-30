@@ -1,7 +1,7 @@
 import type {RefObject} from 'react';
-import {CaretUpDown, List} from '@phosphor-icons/react';
 import {BrandMark} from '../shared/BrandMark';
 import {useCompany} from '../shared/current-company';
+import {LinearChevronDownIcon, LinearMenuIcon} from '../shared/LinearIcons';
 import {ShellRightPanelToggle} from '../shared/ShellRightPanelToggle';
 
 export function AppTopbar({
@@ -28,7 +28,7 @@ export function AppTopbar({
           aria-expanded={mobileMenuOpen}
           onClick={onOpenMobileMenu}
         >
-          <List size={18} aria-hidden="true" />
+          <LinearMenuIcon size={16} />
           <span>菜单</span>
         </button>
 
@@ -39,9 +39,9 @@ export function AppTopbar({
           title={`当前公司：${company.name}（点击切换）`}
           aria-label={`当前公司 ${company.name}，点击切换`}
         >
-          <BrandMark size={20} className="topbar-workspace-icon" />
+          <BrandMark size={18} className="topbar-workspace-icon" />
           <span className="topbar-company-name">{company.name}</span>
-          <CaretUpDown size={13} className="topbar-workspace-caret" aria-hidden="true" />
+          <LinearChevronDownIcon size={13} className="topbar-workspace-caret" />
         </button>
       </div>
 

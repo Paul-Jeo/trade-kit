@@ -1,7 +1,8 @@
 import {RequiredControl, useRequirement} from './RequiredFields';
 import { useEffect, useId, useRef, useState, useLayoutEffect, type TextareaHTMLAttributes, type ReactNode, type MouseEventHandler, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { createPortal } from 'react-dom';
-import { FileText, Question, X } from '@phosphor-icons/react';
+import { Question } from '@phosphor-icons/react';
+import { EmptyCalendarEmblem, EmptyTrayEmblem, ErrorEmblem, LinearCloseIcon } from './LinearIcons';
 import {computeHelpTipPosition, isHelpTipAnchorVisible, isImeComposing, type HelpTipPlacement} from './ui-interactions';
 export {isImeComposing} from './ui-interactions';
 
@@ -11,7 +12,31 @@ export const preventImeSubmit = (e: ReactKeyboardEvent) => { if (e.key === 'Ente
 export function Btn({ children, onClick, primary = false, quiet = false, danger = false, disabled = false, className = '', type = 'button', title }: { children: ReactNode; onClick?: MouseEventHandler<HTMLButtonElement>; primary?: boolean; quiet?: boolean; danger?: boolean; disabled?: boolean; className?: string; type?: 'button' | 'submit'; title?: string }) {
   return <button type={type} title={title} disabled={disabled} onClick={onClick} className={`btn ${primary ? 'primary' : quiet ? 'quiet' : ''} ${danger ? 'danger' : ''} ${className}`}>{children}</button>;
 }
-export function IconBtn({ label, children, onClick, disabled }: { label: string; children: ReactNode; onClick: MouseEventHandler<HTMLButtonElement>; disabled?: boolean }) { return <button type="button" className="icon-btn" aria-label={label} title={label} onClick={onClick} disabled={disabled}>{children}</button>; }
+export function IconBtn({
+  label,
+  children,
+  onClick,
+  disabled,
+  compact = false,
+  active = false,
+  className = '',
+}: {
+  label: string;
+  children: ReactNode;
+  onClick: MouseEventHandler<HTMLButtonElement>;
+  disabled?: boolean;
+  compact?: boolean;
+  active?: boolean;
+  className?: string;
+}) {
+  const classes = [
+    'icon-btn',
+    compact ? 'is-compact' : '',
+    active ? 'is-active' : '',
+    className,
+  ].filter(Boolean).join(' ');
+  return <button type="button" className={classes} aria-label={label} title={label} onClick={onClick} disabled={disabled}>{children}</button>;
+}
 export function Input({ label, value, onChange, type = 'text', placeholder = '', required, hint, className = '', step, inputMode }: { label: string; value: string; onChange: (v: string) => void; type?: string; placeholder?: string; required?: boolean; hint?: string; className?: string; step?: string; inputMode?: 'decimal' | 'numeric' | 'text' }) {
   const rule = useRequirement(label);
   if (rule.active) return <RequiredControl label={label} docs={rule.docs} className={className}><input type={type} inputMode={inputMode} value={value} onChange={e => onChange(e.target.value)} placeholder={placeholder} step={step}/>{hint && <small>{hint}</small>}</RequiredControl>;
@@ -72,9 +97,24 @@ export function Modal({ title, subtitle, children, onClose, closeDisabled = fals
       previous?.focus({preventScroll: true});
     };
   }, []);
-  return <div className="modal-scrim" onMouseDown={e => { if (e.target === e.currentTarget) close.current(); }}><div ref={ref} className={`modal ${wide ? 'wide' : ''} ${className}`} tabIndex={-1} role="dialog" aria-modal="true" aria-label={title} aria-describedby={subtitle ? description : undefined}><div className="modal-heading"><div><h2>{title}</h2>{subtitle && <p id={description}>{subtitle}</p>}</div><IconBtn label="关闭弹窗" onClick={onClose} disabled={closeDisabled}><X /></IconBtn></div>{children}</div></div>;
+  return <div className="modal-scrim" onMouseDown={e => { if (e.target === e.currentTarget) close.current(); }}><div ref={ref} className={`modal ${wide ? 'wide' : ''} ${className}`} tabIndex={-1} role="dialog" aria-modal="true" aria-label={title} aria-describedby={subtitle ? description : undefined}><div className="modal-heading"><div><h2>{title}</h2>{subtitle && <p id={description}>{subtitle}</p>}</div><IconBtn label="关闭弹窗" onClick={onClose} disabled={closeDisabled}><LinearCloseIcon size={16} /></IconBtn></div>{children}</div></div>;
 }
-export function Empty({ title, children }: { title: string; children?: ReactNode }) { return <div className="empty"><FileText size={32} /><h3>{title}</h3>{children}</div>; }
+export function Empty({
+  title,
+  variant = 'tray',
+  children,
+}: {
+  title: string;
+  variant?: 'tray' | 'calendar' | 'error';
+  children?: ReactNode;
+}) {
+  const emblem = variant === 'calendar'
+    ? <EmptyCalendarEmblem />
+    : variant === 'error'
+      ? <ErrorEmblem />
+      : <EmptyTrayEmblem />;
+  return <div className="empty">{emblem}<h3>{title}</h3>{children}</div>;
+}
 export function Badge({ children, color = '' }: { children: ReactNode; color?: string }) { return <span className={`badge ${color}`}>{children}</span>; }
 
 export function HelpTip({text, label}: {text: string; label?: string}) {

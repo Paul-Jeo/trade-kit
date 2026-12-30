@@ -1,130 +1,141 @@
-# DESIGN.md — 外贸成交与单证中枢（Vela）视觉宪法
+# DESIGN.md — 外贸成交与单证中枢（Vela）视觉宪法（方案 B · Linear 极简克制版）
 
-> 本文件与 `AGENTS.md`、`PRODUCT.md` 并列，是项目前端视觉与信息架构的**唯一真源**。所有前端改动开工前必读，重大界面改动须按 [docs/styleguide/ux-review-rubric.md](docs/styleguide/ux-review-rubric.md)、`calm-ui`、`impeccable`（`Operate` 模式）与 `web-design-guidelines` 完成自查。
+> 本文件与 `AGENTS.md`、`PRODUCT.md` 并列，是项目前端视觉与信息架构的**唯一真源**。所有前端改动开工前必读，重大界面改动须按 [docs/styleguide/ux-review-rubric.md](docs/styleguide/ux-review-rubric.md)、`calm-ui` 与 `web-design-guidelines` 完成自查。
+
+---
+
+## 0. 最高原则
+
+**避免不必要的次要标签和描述，让布局自己来说明。**
+
+- 靠字阶、字重、对齐、`1px` 细线与 `8px` 网格留白建立秩序，不靠大块彩色胶囊、解释性副标题、操作教程旁白、套娃卡片或渐变装饰。
+- 97% 画面保持黑白灰单色中性，只保留 1 个主强调色（浅色 `#2563eb` / 深色 `#60a5fa`），0 渐变、0 嵌套卡片、0 装饰性 Emoji。
 
 ---
 
 ## 1. 美学定位与参考基因
 
-- **定位**：克制、高密、高信任感的外贸工作台与单证中枢（供外贸团队高频处理多渠道沟通、客户跟进、五联单证与多公司模板，并支持对外展示与只读分享）。
+- **定位**：克制、高密、高信任感的外贸工作台与单证中枢（高频处理多渠道沟通、客户跟进与行程纪要、主动获客、五联单证与多公司模板，并支持 `/share/:token` 只读分享）。
 - **参考基因**：
-  - **Chatwoot v4**（Radix Slate 浅灰/纯白中性层级、单列可展开树形侧边栏与 `L` 形树线连接、清爽的左说明右表单设置中心、安静克制的无噪交互态）；
-  - **Stripe / Vercel**（高精度等宽右对齐金额排版、1px 半透明细线分隔、正式纸质单据严肃感）；
-  - **Orca / Paseo / Miro / T3 Code**（极简高对比单色无字母纯图形 **Vela 双弧风帆** 标志，裸标呈现、无渐变、无拟物阴影、深浅色自动反相）。
-- **核心气质**：冷静、清晰、零拼装感。**靠字重、字阶、对齐、1px 细线与留白建立秩序，不靠厚重色块、单边粗彩条、套娃卡片与装饰图标。**
+  - **Linear**（极简黑白灰高对比层级、`48px` 页头基准线、`32×32` 紧凑线框图标按钮、单色激活底、`6px` 语义色点替代彩底胶囊、静默克制的表单与底栏）；
+  - **Stripe / Vercel**（高精度 `tabular-nums` 右对齐金额排版、`1px` 细线分隔、正式纸质单据严肃感）；
+  - **Orca / Paseo**（极简高对比单色无字母纯图形 **Vela 双弧风帆** 标志，裸标呈现、无渐变、深浅色自动反相）。
 
 ---
 
-## 2. 色彩预算（Chatwoot Radix Slate 体系 × 95% 中性白灰）
+## 2. 色彩预算（Linear 97% 单色中性 × 唯一主强调色）
 
-全站 **95% 画面保持中性白与冷灰**，饱和强调色只用于“唯一主按钮 / 聚焦环 / 关键激活指示”和“真实状态预警”。
+全站 **97% 画面保持中性白、冷灰与深炭黑**，唯一主强调色只用于“每屏最多 1 个主按钮 / 聚焦环 / 当前激活图标”，真实风险与状态优先使用 **`6px` 语义色点 + 清晰文字** 表达，仅在必要处保留低饱和语义软底。
 
 | 角色 | Token | 浅色值（默认） | 深色值 | 严格使用边界 |
 | :--- | :--- | :--- | :--- | :--- |
-| 侧栏 / 画布底色 | `--bg` / `--side-bg` | `#f8f9fb` | `#0f1115` | 整体画布、树形侧边栏、单据预览外衬 |
-| 内容主面 | `--surface` | `#ffffff` | `#161920` | 主工作区面板、表格、设置横带、弹窗、纸张 |
-| 次级底面 | `--surface-2` | `#f4f6f8` | `#1c2029` | 表头底、分段控件底、输入框静息底 |
-| 轻悬浮 / 选中底 | `--fill` / `--fill-2` | `rgba(15,23,42,.045)` / `.08` | `rgba(255,255,255,.06)` / `.10` | 侧栏悬停/激活态、行悬停、轻按钮悬停 |
-| 细分割线 | `--sep` / `--border` | `#e6e9ef` | `#262b36` | 所有 1px 结构分隔线、树线、表格线 |
-| 强边框 | `--sep-strong` | `#d0d7e2` | `#363d4d` | 输入框描边、次按钮描边 |
-| 主文字 | `--ink` | `#0f172a` | `#f1f5f9` | 客户名、金额、正文、标题（对比度 ≥ 13:1） |
-| 次文字 | `--ink-2` | `#475569` | `#b4becd` | 导航项、次级标签、说明文字（对比度 ≥ 6.5:1） |
-| 弱文字 | `--muted` | `#5b6678` | `#8b96a8` | 时间、分组标题、占位提示（**严禁浅于 4.5:1**） |
-| 导航活跃焦点底 | `--nav-active-surface` / `--nav-active-parent-surface` | `#e8f0ff` / `#eff4fd` | `#192c4a` / `#152237` | 侧栏当前主导航、活跃子项与 `54px` 轨焦点块（克制蓝灰，与全站色系一致） |
-| 导航活跃字与线 | `--nav-active-ink` / `--nav-active-border` | `#1d4ed8` / `#6889c0` | `#b6d4ff` / `#6889c0` | 侧栏当前激活文字（对比度 ≥ 5.8:1）与当前分支树线焦点引导 |
-| 唯一主强调色 | `--brand` / `--brand-btn-bg` | `#2563eb` / `#2563eb` | `#60a5fa` / `#2563eb` | 仅限**每屏最多 1 个**实心主按钮（白字对比度 ≥ 5.1:1）、焦点环、当前激活图标 |
-| 风险红 | `--danger` | `#dc2626` | `#f87171` | 仅限超单价上限、逾期失联、删除/丢弃警告 |
+| 画布 / 侧栏底色 | `--bg` / `--side-bg` | `#fafafa` / `#fafafa` | `#0d1016` / `#11141a` | 整体画布、左侧导航轨 |
+| 内容主面 | `--surface` | `#ffffff` | `#141820` | 主工作区面板、表格、设置横带、弹窗、纸张 |
+| 次级底面 / 行悬停 | `--surface-2` / `--surface-hover` | `#f4f4f5` / `#f5f5f7` | `#1b202b` / `#1d222e` | 表头底、分段控件底、行悬停、气泡底 |
+| 纸张外衬底 | `--paper-stage` | `#f2f3f5` | `#090b0f` | 五联单据正式纸张预览外衬 |
+| 轻悬浮 / 强悬浮 | `--fill` / `--fill-2` | `rgba(17,17,19,.04)` / `.075` | `rgba(255,255,255,.05)` / `.09` | 侧栏悬停、轻按钮悬停 |
+| 导航激活底与字 | `--nav-active-bg` / `--nav-active-ink` | `#efefef` / `#111113` | `#1e2330` / `#f4f5f7` | 单色中性激活块，激活态仅图标点亮 `--brand` |
+| 细分割线 / 强边框 | `--sep` / `--sep-strong` | `#eaeaea` / `#d4d4d8` | `#222733` / `#343c4d` | 所有 `1px` 结构分隔线、输入框与次按钮描边 |
+| 主文字 | `--ink` | `#111113` | `#f4f5f7` | 客户名、金额、正文、标题（对比度 ≥ 14:1） |
+| 次文字 | `--ink-2` | `#52525b` | `#adb6c4` | 导航项、次级标签、正文辅助（对比度 ≥ 7.0:1） |
+| 弱文字 | `--muted` | `#666670` | `#848e9f` | 时间、表头、占位提示（**严禁浅于 4.5:1**） |
+| 唯一主强调色 | `--brand` / `--brand-btn-bg` | `#2563eb` / `#2563eb` | `#60a5fa` / `#2563eb` | 每屏最多 1 个实心主按钮、焦点环、激活图标、未读点 |
+| 风险红 | `--danger` | `#dc2626` | `#f87171` | 仅限超单价上限、冲突、逾期失联、删除/丢弃警告 |
 | 预警琥珀 | `--warn` | `#b45309` | `#fbbf24` | 仅限待处理/到期提醒、缺项核对 |
-| 达标绿 | `--ok` | `#15803d` | `#4ade80` | 仅限已成交、已连接、已保存状态 |
+| 达标绿 | `--ok` | `#15803d` | `#4ade80` | 仅限已成交、已核实、已连接、已保存状态 |
 
-**分区色彩策略**：
-- **正式订单 / 单证编辑 / 模板管理 / 设置中心 / 对外报价分享页（`/share/:token`）**：严格维持中性白灰 + 深墨文字 + 单一主操作蓝，零装饰色块。
-- **生意概览看板 / 客户 CRM 清单与 7 阶段看板**：采用低饱和粉彩语义胶囊（浅色与深色模式均保证 ≥ 4.5:1 对比度）区分 7 阶段、A/B/C/D 档位与意向品牌。
-- **主动获客工作区（U04–U08）**：严禁新增色板，全部复用既有语义 Token——背调四维严格使用 `已核（--ok）/ 待核（--warn）/ 冲突（--danger）/ 未查到（--muted）`；单条证据 `已撤销（可恢复）` 使用 `--muted` + 划线并级联回退对应维度；转 CRM 四类差异（新增/关联已有/补空/冲突需选）分别映射 `--ok / --brand / --muted / --warn`。
-- **全局禁令**：禁止渐变背景/渐变文字 Logo、禁止圆角框单侧 3px 装饰竖条、禁止卡片套卡片、禁止 `✦ / ✨ / 🚀` 等装饰 Emoji。
+**全局色彩禁令**：
+- 禁止渐变背景或渐变文字 Logo；
+- 禁止卡片套卡片与无意义彩色大底胶囊（优先压缩为 `6px` 语义圆点 + 文字）；
+- 禁止在非色板 CSS 文件中硬编码新 hex 色值，所有色值必须走 [src/styles/theme/tokens.css](src/styles/theme/tokens.css)（深浅色成对维护）；
+- 禁止 `✦ / ✨ / 🚀` 等装饰性 Emoji，图标统一采用 `1.5px` 线性 SVG 系统。
 
 ---
 
-## 3. 字体与排版标尺
+## 3. 字体、4 档字阶与 8px 间距网格
 
 - **无衬线正文字体**：`-apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif`
 - **单据编号 / 代码字体**：`ui-monospace, "SF Mono", Menlo, Consolas, monospace`
-- **字阶固定 5 档**：
-  1. `22–24px / 650`（`letter-spacing: -0.02em`）：仪表盘核心指标大数字
-  2. `18–20px / 650`（`letter-spacing: -0.02em`）：页面主标题（`text-wrap: balance`）
-  3. `13.5–14px / 400–600`：正文、导航主项、表格主数据、编辑内容
-  4. `12–12.5px / 400–500`：次级说明、表头、按钮、侧栏树形子项
-  5. `11px / 500`：时间戳、单据编号、缺项角标
-- **金融与外贸数字铁律**：所有价格、瓦数、数量、汇率、合计列与计数角标必须 **右对齐 + `font-variant-numeric: tabular-nums`**。
+- **全站严格 4 档字阶**：
+  1. `20px`（`--fs-20`，`600` / `-0.02em`）：仪表盘核心指标大数字、关键页主标题
+  2. `16px`（`--fs-16`，`600` / `-0.02em`）：标准页面页头标题、分组标题
+  3. `14px`（`--fs-14`，`400–600`）：正文、导航主项、表格主数据、表单与对话正文
+  4. `12px`（`--fs-12`，`400–600`）：表头、次级按钮、时间戳、树形子项、计数与状态点文字
+- **金融与外贸数字铁律**：所有金额、瓦数、数量、汇率、合计列与计数角标必须 **右对齐 + `font-variant-numeric: tabular-nums`**。
+- **严格 `8px` 间距网格**：页面与区块间距一律取 `8 / 16 / 24 / 32px`（`--sp-1` 到 `--sp-4`），微调对齐仅在控件内部（如 `2px / 4px`）使用。
 
 ---
 
-## 4. 平面、容器与间距纪律
+## 4. 图标系统、空/错误态线稿与控件几何
 
-- **双平面上限**：全站最多 **2 层平面**（`--bg` 画布/侧栏底 + `--surface` 工作面）。**严禁卡片套卡片**（有边框面板内部改用 `1px solid var(--sep)` 横向分隔线或 `16–24px` 留白分层）。
-- **层级声明一次**：边框或极轻投影二选一，不在宽大投影上叠粗边框。
-- **统一控件高度**：常规按钮/输入框 `34px`，工具栏筛选/搜索与右栏设置表单 `32px`，侧栏导航行 `32px`，高密度发送条与 Copilot 操作栏 `28px`；多栏工作台（Bots）左/中/右顶栏统一对齐 `44px` 基准线，右栏默认宽 `312px`。
-- **多栏并发退让规则**：当业务页含次级栏（U05 Maps 核对抽屉、U06 背调队列、U07 门禁/双稿对照、订单预览）且同时展开全局 `312px` 右侧 Bot 侧栏时，在 `≤1440px` 视口下自动收起页内次级抽屉或切换为顶条/行内单栏，严禁四列挤压与横向溢出。
-- **圆角克制**：控件与输入框 `6px`，侧栏导航项与面板 `8px`，品牌几何标志 `7px`，正式单据纸张预览 `2px`。
-- **间距标尺**：仅从 `4 / 8 / 12 / 16 / 20 / 24 / 28px` 取值；标题上方留白大于下方留白。
-
----
-
-## 5. 去 AI 味黑名单与界面零旁白铁律（Anti-Slop × Distill × Clarify）
-
-1. **禁止装饰性 Emoji / 伪 AI 图标**（`✦ / ✨ / 🚀` 等），图标统一使用 Phosphor Icons 一致线宽。
-2. **禁止渐变方块与字母拼贴 Logo**，品牌区统一使用无字母单色纯图形 **Vela 双弧风帆** 标志（[BrandMark.tsx](src/shared/BrandMark.tsx)）。
-3. **禁止表单 AI 注释冗余与双重标题**：不把 `形式发票必填 发票必填` 等冗长提示塞进字段标签，不在折叠区内部重复叠放带框标题卡片；必填统一用单 `*` + `aria-required`，行内短校验与标签同行零跳动；低频阶段字段（如报价阶段的收款银行与装箱数据）保持折叠。
-4. **禁止假大空可视化装饰图**与无业务意义的动画循环。
-5. **禁止把低频配置平铺成多屏长表单**：低频项折叠为带摘要的紧凑条，设置页统一采用**左标题说明 / 右控件**横带布局。
-6. **禁止技术黑话**：面向外贸业务员与老板，不暴露“接口、JSON、字段、校验失败、同步异常”等研发词。
-7. **禁止标题旁白与操作教程注释**：靠清晰标签、按钮动作与悬停态自明；非显性业务后果收进紧凑 `?` 悬浮提示（`HelpTip`）。
-8. **禁止窄侧栏常驻示例药丸与重复对象灰带**：312px 窄侧栏不常驻固定提示词药丸（改用输入框极简占位提示）；相邻分栏已明示当前对象时（如聊天页）不重复叠放顶部上下文灰带，改为默认静默绑定 + 底栏轻开关脱离（非聊天页保留顶部可移除对象标签）。
-9. **禁止伪造自动外发动作**：开发信全界面零自动外发按钮；清晰区分「保存内部草稿」「复制/唤起本地邮箱（不改联系状态）」与唯一主动作「登记为已手工联系」。
+1. **统一 `1.5px` 线性 SVG 图标系统（[src/shared/LinearIcons.tsx](src/shared/LinearIcons.tsx)）**：
+   - 全套图标基于 `24×24` 视口、`stroke="currentColor"`、`strokeWidth="1.5"`、`strokeLinecap="round"`、`strokeLinejoin="round"`，深浅色自动反相。
+   - **一级导航图标（`16×16`）**：概览网格、多渠道对话、雷达获客、客户群体、行程坐标日历、会议纪要本、五联单证、AI 节点、资料库书籍、设置齿轮。
+   - **二级渠道与工具栏微图标（`14×14` / `16×16`）**：邮件、电话、WhatsApp、Zalo、Meta、双语翻译、左/右停靠、停靠切换、6 点竖向拖拽手柄（`10×16`）、搜索、复制、保存、关闭、展开。
+   - **三级空态 / 错误态线稿徽章（`56×56`）**：收件托盘（`EmptyTrayEmblem`）、行程路线日历（`EmptyCalendarEmblem`）、极简告警圆环（`ErrorEmblem`），仅在关键锚点点缀 1 枚单色圆点，统一接入 [src/shared/ui.tsx](src/shared/ui.tsx) 的 `Empty` 与 [src/shared/ErrorBoundary.tsx](src/shared/ErrorBoundary.tsx)。
+2. **双平面上限与阴影纪律**：
+   - 全站最多 **2 层平面**（`--bg` / `--side-bg` 画布底 + `--surface` 主工作面）。严禁卡片套卡片；同平面内用 `1px solid var(--sep)` 分割线与 `16–24px` 留白分组。
+   - 阴影仅留给弹窗、悬浮菜单（`--shadow-pop`）与正式纸张预览（`--shadow-paper`）。
+3. **统一基准尺寸**：
+   - 页头与侧栏顶条基准线：`48px`（`--head-h`）；桌面 Electron 无边框顶栏 `36px`；
+   - 常规按钮、输入框、筛选条与 `32×32` 紧凑线框图标次按钮（`IconBtn compact`）：`32px`（`--ctrl-h`）；
+   - 侧栏展开宽 `216px`（`--sidebar-w`），折叠图标轨宽 `54px`（`--sidebar-collapsed-w`）；
+   - 全局停靠 Bot 侧栏默认宽 `312px`（双击拖拽条复位 `312px`，拖拽范围 `260–520px`），采用 `1px` 竖线 + 6 点拖拽手柄。
+   - 控件圆角：`4px`（`--r-sm`）用于按钮/输入框/导航行，`6px`（`--r-md`）用于面板/弹窗/气泡，`2px` 用于纸张预览。
+4. **多栏并发退让规则**：当业务页含次级抽屉/双栏且同时展开全局 `312px` Bot 侧栏时，在 `≤1440px` 视口下自动收起次级抽屉或切换单栏，确保 `1440px` / `1280px` / `390px` 零横向溢出。
 
 ---
 
-## 6. 核心页面骨架定型（Chatwoot v4 单列树形侧栏 × 零冗余顶栏）
+## 5. 去 AI 味黑名单与界面零旁白铁律
 
-1. **全局导航壳层（单列自适应树形侧栏）**：
-   - **桌面端取消独立 `44px` 顶栏**，将多公司切换器与侧栏折叠钮内聚在侧栏顶部，主内容区直通视口顶部，释放 `44px` 垂直视野与 `60–230px` 横向视野；移动端（`≤760px`）保留紧凑顶部触发条与滑出抽屉。
-   - **展开宽 `224px` / 折叠宽 `54px` 图标轨**：点开父级导航即在下方直接呈现二级目录，支持多组同时展开并持久化记忆，子项左侧以 Chatwoot 标志性 `1px` 竖线与末项圆角 `L` 形连接线串联；桌面折叠为 `54px` 图标轨后，点击/悬停分组图标弹出浮层子菜单（`position: fixed` 避免裁切）。
-   - **一级与二级目录映射**：
-     - `概览`（单页直达）
-     - `聊天 ⌄` → `WhatsApp`、`Zalo`、`Meta Business`（消除独立渠道二级栏，为多平台聊天工作台释放宽度）
-     - `主动获客`（单入口直达，页内顶部分段切 `市场研究 / 找潜客 / 企业背调 / 开发信草稿 / 回信与跟进`，不做左侧树形展开；对外展示模式彻底隐藏）
-     - `客户`（单入口直达 CRM，保留内部清单/7 阶段看板/日志/归档页签）
-     - `订单 ⌄` → 始终保留 `全部订单`、`新建订单`、`模板管理`；进入具体订单 `/orders/:id/...` 时在下方嵌入可折叠的 Chatwoot 多级树分支 `▾ OR-...`（内含 `1 买方信息 → 4 预览与导出` 与可折叠的 `▸ 单据视图` 1+2+2 分阶段色点子菜单，新建订单默认收起单据子分支以保持清爽，直达单据页或有效 `preview?doc` 时自动展开）
-     - `Bots`（Orca 风格三栏工作台、「需要你」队列与自动化配置，局部规则见 [src/bots/AGENTS.md](src/bots/AGENTS.md)）
-     - `资料 ⌄` → `产品库`、`术语和译法`、`知识库`
-     - `设置 ⌄` → `公司资料`、`模板管理`、`成员`、`AI 提供商账号`、`MCP 服务器`（外贸翻译 API 收口于 AI 账户页内）
-   - **全局右侧停靠 Bot 侧栏（全站唯一入口）**：桌面 Electron 复用 36px 顶栏最右 `SidebarPaneIcon(side="right")`，桌面 Web 内嵌各页页头最右端纯图标统一插槽，移动端 `390px` 放 `AppTopbar` 右侧覆盖层；桌面展开默认 `312px` 并排让宽、无全屏灰遮罩；对外展示模式、`/share/:token` 与免登录态彻底隐藏。
-   - **桌面壳层（Electron）**：使用 36px 无边框双端顶栏（[DesktopTitlebar.tsx](src/shared/DesktopTitlebar.tsx)），macOS 避让红绿灯区，Windows 贴齐窗口控制区；其余正文与 Web 共用同一内容骨架。
-   - **底部实用区**：对外「展示模式」开关 + 登录态账号与退出操作。
-2. **设置中心（Chatwoot Settings 质感）**：
-   - 统一页头（标题 + 唯一主动作 + `1px` 底线）与两栏横带布局（左列标题与简明摘要，右列平坦表单或紧凑行列表），四块设置视觉与交互完全统一。
-3. **业务工作区**：
-   - **聊天工作台**：统一侧栏下直接呈现「账号/会话列 → 对话流 → 312px 融合右栏（`客户信息 | Bot`）」；4 种建档状态为 34px 单行语义带（`客户信息` 常驻，`Bot` 仅冲突/自动处理中透出）；单一输入条 + 28px 模式轻切换（回复建议/对话）+ `ProviderModelPicker` 唯一复用 + 快捷回复上弹条，支持展开至 `/bots` 承接同会话，严禁叠双抽屉。
-   - **主动获客工作区**：采用「单面 + 按需抽屉」骨架——U05 顶条主桶一键展全 7 互斥分桶与右侧 Maps 人工核对抽屉；U06 左队列 + 右单面背调 + 单层 Modal 四类转 CRM 差异预览；U07 左单栏可切初稿 Diff + 右 276px 确定性门禁列。
-   - **概览 / 订单记录 / 五联单证双栏编辑 / 客户 CRM / 产品与术语库**：共享同一 `48px` 页头、`32px` 筛选工具栏与表格行高韵律。
+1. **禁止装饰性 Emoji / 伪 AI 图标**（`✦ / ✨ / 🚀` 等）与渐变方块 Logo，品牌区统一使用无字母单色纯图形 **Vela 双弧风帆**（[src/shared/BrandMark.tsx](src/shared/BrandMark.tsx)）。
+2. **禁止表单冗余说明与双重标题**：必填统一用单 `*` + `aria-required`，低频字段默认折叠，不叠放带框重复标题。
+3. **禁止假大空可视化装饰图**与无业务意义的动画循环；无真实数据时留白或展示极简空态线稿，绝不编造数字。
+4. **禁止技术黑话**：面向外贸业务员与老板，不暴露“接口、JSON、字段、同步异常”等研发词。
+5. **禁止标题旁白与操作教程注释**：靠清晰布局与控件标签自明；非显性业务后果收进紧凑 `?` 悬浮提示（`HelpTip`）。
+6. **禁止窄侧栏常驻示例药丸与重复对象灰带**：`312px` 窄侧栏不常驻固定提示词药丸；聊天页不重复叠放顶部上下文灰带。
+7. **禁止伪造自动外发动作**：开发信全界面零自动外发按钮，明确区分「保存草稿」「复制邮件」与「登记已手工联系」。
 
 ---
 
-## 7. 唯一代码真源与“文档未覆盖时怎么决策”
+## 6. 核心导航骨架定型（收口 `5 主线 + 2 工具 + 底部实用栏`）
 
-- **CSS Token 与样式层**：颜色、字阶、圆角、壳层尺寸唯一定义在 [src/styles/theme/tokens.css](src/styles/theme/tokens.css)（深浅色成对维护），样式汇总入口为 [src/styles/index.css](src/styles/index.css)，公共控件在 [src/styles/theme/controls.css](src/styles/theme/controls.css)，聊天与知识库样式在 [src/styles/chat.css](src/styles/chat.css) 与 [src/styles/kb.css](src/styles/kb.css)。严禁在组件中硬编码新 hex 色值或另造第二套按钮/弹框类名。
-- **公共基础组件唯一真源**：[src/shared/ui.tsx](src/shared/ui.tsx)（`Btn`、`IconBtn`、`Input`、`Select`、`Textarea`、`Modal`、`Empty`、`Badge`、`HelpTip`）、[src/shared/BrandMark.tsx](src/shared/BrandMark.tsx)、[src/shared/SettingsFrame.tsx](src/shared/SettingsFrame.tsx)、[src/shared/ProviderModelPicker.tsx](src/shared/ProviderModelPicker.tsx)、[src/shared/DesktopTitlebar.tsx](src/shared/DesktopTitlebar.tsx)。
-- **文档未覆盖时的 4 步决策树（禁止自由发挥）**：
-  1. 先看同功能域或相邻页面代码，沿用最近兄弟组件的布局、图标与交互语义；
-  2. 再查 [src/shared/ui.tsx](src/shared/ui.tsx) 与 `src/shared/` 是否已有封装好的基础组件；
-  3. 若涉及色值或间距，以 [src/styles/theme/tokens.css](src/styles/theme/tokens.css) 为准，新增 Token 必须同步补齐浅色与深色值；
-  4. 以上 3 步仍无依据时，先向用户确认再新增视觉模式。
+1. **全局导航壳层（`216px` 展开 / `54px` 图标轨 / `390px` 移动抽屉）**：
+   - 桌面端无独立全局顶栏，公司切换器与侧栏折叠钮内聚在侧栏顶部 `48px` 区；移动端（`≤760px`）保留紧凑 `AppTopbar` 触发条与滑出抽屉；Electron 桌面端使用 `36px` 无边框标题栏（[src/shared/DesktopTitlebar.tsx](src/shared/DesktopTitlebar.tsx)）。
+   - **主作业区（5）**：
+     - `概览`（`/`、`/overview`）：单页直达
+     - `聊天 ⌄`（`/chat`）：展开为 `WhatsApp`、 `Zalo`、`Meta Business`
+     - `获客`（`/prospecting`）：单入口直达，`openAccess` 模式下隐藏
+     - `客户 ⌄`（`/customers`）：展开收编 `客户列表`（`/customers`）与 `行程与纪要`（`/itineraries`），保留 `/itineraries` 全部深链零断链
+     - `订单 ⌄`（`/records`）：展开为 `全部订单`（`/records`）、`新建订单`（`/orders/new`）、`模板管理`（`/orders/templates`）；进入活动订单 `/orders/:id/...` 时自动挂载可折叠多级订单与五联单据分支
+   - **细线分隔（`1px solid var(--sep)`）**
+   - **工具与扩展区（2）**：
+     - `Bots`（`/bots`）：单入口直达，含待核对计数，`openAccess` 模式下隐藏
+     - `资料库 ⌄`（`/library`）：展开为 `产品库`（`/library`）、`术语和译法`（`/glossary`）、`知识库`（`/knowledge`），为后续外贸指南类能力预留收口位置而不新增一级入口
+   - **底部实用栏（单行紧凑底栏）**：
+     - 左侧：单色首字母头像 + 当前账号名；
+     - 右侧：紧凑线性图标按钮——`设置`（点击在桌面端弹出 `position: fixed` 设置浮层菜单，移动端直达 `/settings`；同时 `/settings` 页内提供清晰分段标签切换 `公司资料 / 成员 / AI 提供商账号 / MCP 服务器 / 桌面与托盘`）与退出登录（非独立/免登录模式显示）。
+   - **折叠态（`54px` 图标轨）**：点击分组图标弹出 `position: fixed` 悬浮子菜单（`.sb-popover`），视口自动钳制不裁切，且在桌面端自动避让聊天子视图。
+   - **向后兼容**：`/overview`、`/chat`、`/prospecting`、`/customers`、`/itineraries`、`/records`、`/orders/*`、`/bots`、`/library`、`/glossary`、`/knowledge`、`/settings`、`/share/:token` 全部直达不断链。
+2. **全局停靠 Bot 侧栏（全站唯一入口）**：
+   - Electron 放 36px 顶栏最右端，Web 桌面端放页头最右端，移动端放 `AppTopbar` 右侧；默认宽 `312px`、支持左/右停靠切换与 6 点拖拽手柄调宽（双击复位 `312px`）；`openAccess` 与 `/share/:token` 彻底隐藏。
 
 ---
 
-## 8. 验收闭环（DESIGN.md × UX 审查打分卡 × calm-ui）
+## 7. 唯一代码真源与决策树
 
-- **第一关（机械防漂移棘轮与 UX 审查）**：运行 `npm run check:design`（已接入 `npm run check:changed` 与 `npm run lint`），自动拦截未定义 CSS Token、非色板文件新增硬编码 hex、死 CSS 类增量、超大文件膨胀与装饰性 Emoji；重大界面改动须按 [docs/styleguide/ux-review-rubric.md](docs/styleguide/ux-review-rubric.md)、`calm-ui`、`impeccable`（`Operate` 模式）与 `web-design-guidelines` 完成自查，按打分卡的 5 段格式记录结果。
-- **第二关（工程与交互体验）**：`npm run lint`、`npm run build`、`LC_ALL=en_US.UTF-8 npm run verify` 全绿；满足 `calm-ui` 实时联动、草稿防丢、失败可重试与零横向溢出。
-- **第三关（真实浏览器几何与多端核验）**：运行 `npm run test:browser`（CI 自动执行，含 Bots/Copilot 44px 顶栏对齐、单焦点环、390/420 浮层不裁切与 0 横向溢出校验），重大改版另核对 1440px、54px 折叠态、390px、深浅色与对外展示模式。
-  - 增补回归项：全局 Bot 侧栏每屏严格单入口；对外展示模式彻底隐藏「主动获客」与 Bot 入口；聊天页 312px 融合右栏无双抽屉/双输入框；双栏业务页与 312px 右侧 Bot 侧栏并发时零横向溢出。
+- **样式 Token 与公共层**：[src/styles/theme/tokens.css](src/styles/theme/tokens.css)（深浅色成对唯一真源）、[src/styles/index.css](src/styles/index.css)、[src/styles/theme/controls.css](src/styles/theme/controls.css)、[src/styles/theme/shell.css](src/styles/theme/shell.css)、[src/styles/theme/global-bot.css](src/styles/theme/global-bot.css)。
+- **公共组件与图标唯一真源**：[src/shared/LinearIcons.tsx](src/shared/LinearIcons.tsx)、[src/shared/ui.tsx](src/shared/ui.tsx)、[src/shared/BrandMark.tsx](src/shared/BrandMark.tsx)、[src/shared/SettingsFrame.tsx](src/shared/SettingsFrame.tsx)、[src/shared/ProviderModelPicker.tsx](src/shared/ProviderModelPicker.tsx)、[src/shared/DesktopTitlebar.tsx](src/shared/DesktopTitlebar.tsx)。
+- **文档未覆盖时的 4 步决策树**：
+  1. 先查相邻模块，复用同域布局与交互语义；
+  2. 再查 `src/shared/ui.tsx` 与 `src/shared/LinearIcons.tsx` 是否已有现成原语；
+  3. 颜色与间距唯一取自 `src/styles/theme/tokens.css`，新增 Token 同步补齐浅色与深色值；
+  4. 仍无依据时先确认再新增视觉模式。
+
+---
+
+## 8. 验收闭环
+
+- **第一关（机械防漂移棘轮）**：`npm run check:design`、`npm run check:boundaries`、`npm run check:changed` 零告警，自动拦截未定义 CSS Token、非色板硬编码 hex、死 CSS 类增量、超大文件膨胀与装饰性 Emoji。
+- **第二关（编译与单测）**：`npm run lint`、`npm run build`、`npm run desktop:build` 与定向单测全绿。
+- **第三关（浏览器几何与多端回归）**：`npm run test:browser` 全绿，覆盖 `5+2+bottom` 导航秩序、折叠 `54px` 悬浮子菜单、经由 `客户 → 行程与纪要` 直达 `/itineraries`、全局 `312px` Bot 侧栏停靠与退让，以及 `1440px` / `1280px` / `390px` 深浅色 0 横向溢出。
