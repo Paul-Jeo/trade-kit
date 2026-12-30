@@ -80,6 +80,7 @@ export interface GlobalBotContextValue {
   updateModelOverride: (scopeKey: string, change: ProviderModelPickerChange) => void;
   resolveChatForScope: (scopeKey: string | null) => BotChatThread | null;
   loadScopedChat: (scopeKey: string | null) => Promise<void>;
+  isScopeLoaded: (scopeKey: string | null) => boolean;
   loadingScopeKey: string | null;
   scopeErrorByKey: Record<string, string>;
   runningTurnsByChat: Record<string, ScopedRunningTurn>;
@@ -133,6 +134,7 @@ export function GlobalBotProvider({
     createScopedBotSessionStore(sessionKey),
   );
   const [loadingScopeKey, setLoadingScopeKey] = useState<string | null>(null);
+  const [loadedScopeIds, setLoadedScopeIds] = useState<Record<string, boolean>>({});
   const [scopeErrorByKey, setScopeErrorByKey] = useState<Record<string, string>>({});
   const runningTurnsByChat = useSyncExternalStore(botTurns.subscribe, botTurns.snapshot);
 
@@ -169,6 +171,7 @@ export function GlobalBotProvider({
     setWorkspaceLoading(false);
     setWorkspaceError('');
     setLoadingScopeKey(null);
+    setLoadedScopeIds({});
     setScopeErrorByKey({});
     botTurns.reset();
     setScopedStore(prev => resetScopedStoreIfSessionChanged(prev, nextSessionKey));
@@ -268,6 +271,7 @@ export function GlobalBotProvider({
       const bot = activeBotRef.current;
       if (!bot) return;
       const normalizedKey = scopeKey ?? '__home__';
+      const scopeLoadId = `${bot.id}:${normalizedKey}`;
       activeScopeKeyRef.current = normalizedKey;
       const requestSessionKey = sessionKeyRef.current;
       const requestSeq = ++scopeFetchSeqRef.current;
@@ -323,6 +327,19 @@ export function GlobalBotProvider({
             }));
           }
         }
+        if (
+          shouldApplyScopedChatFetch({
+            requestSessionKey,
+            currentSessionKey: sessionKeyRef.current,
+            requestScopeKey: normalizedKey,
+            currentScopeKey: activeScopeKeyRef.current,
+            requestSeq,
+            latestSeq: scopeFetchSeqRef.current,
+            aborted: !enabledRef.current,
+          })
+        ) {
+          setLoadedScopeIds(prev => (prev[scopeLoadId] ? prev : {...prev, [scopeLoadId]: true}));
+        }
       } catch (err) {
         if (
           shouldApplyScopedChatFetch({
@@ -350,6 +367,14 @@ export function GlobalBotProvider({
       }
     },
     [],
+  );
+
+  const isScopeLoaded = useCallback(
+    (scopeKey: string | null): boolean => {
+      if (!activeBot) return false;
+      return Boolean(loadedScopeIds[`${activeBot.id}:${scopeKey ?? '__home__'}`]);
+    },
+    [activeBot, loadedScopeIds],
   );
 
   const getQueueForScope = (key: string) => {
@@ -637,6 +662,7 @@ export function GlobalBotProvider({
       updateModelOverride,
       resolveChatForScope,
       loadScopedChat,
+      isScopeLoaded,
       loadingScopeKey,
       scopeErrorByKey,
       runningTurnsByChat,
@@ -669,6 +695,7 @@ export function GlobalBotProvider({
       updateModelOverride,
       resolveChatForScope,
       loadScopedChat,
+      isScopeLoaded,
       loadingScopeKey,
       scopeErrorByKey,
       runningTurnsByChat,

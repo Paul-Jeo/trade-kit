@@ -105,6 +105,7 @@ export function GlobalBotSidebar({
     updateModelOverride,
     resolveChatForScope,
     loadScopedChat,
+    isScopeLoaded,
     loadingScopeKey,
     scopeErrorByKey,
     runningTurnsByChat,
@@ -171,8 +172,11 @@ export function GlobalBotSidebar({
       setReading(false);
     }
   };
-  const scopeError = scopeErrorByKey[storageScopeKey] ?? '';
-  const isLoadingScope = loadingScopeKey === (activeScopeKey ?? '__home__');
+  const normalizedScopeKey = activeScopeKey ?? '__home__';
+  const scopeError = scopeErrorByKey[normalizedScopeKey] ?? scopeErrorByKey[storageScopeKey] ?? '';
+  const isLoadingScope =
+    loadingScopeKey === normalizedScopeKey ||
+    (workspaceLoaded && Boolean(activeBot) && !isScopeLoaded(activeScopeKey) && !scopeError);
 
   const modelOverride = getModelOverride(storageScopeKey);
   const effectiveModel = useMemo(
@@ -284,7 +288,7 @@ export function GlobalBotSidebar({
       updateDraft(storageScopeKey, overridePrompt);
     }
     const parsedAutopilot = parseAutopilotChatCommand(trimmed);
-    if (!attachments.length && parsedAutopilot.matched && activeBot) {
+    if (!attachments.length && parsedAutopilot.matched && (activeBot || !workspaceLoaded)) {
       updateDraft(storageScopeKey, '');
       setAutopilotOpen(true);
       setAutopilotPreset({
@@ -293,6 +297,7 @@ export function GlobalBotSidebar({
         autoRun: Boolean(parsedAutopilot.productName),
         nonce: Date.now(),
       });
+      if (!workspaceLoaded) void ensureWorkspaceLoaded();
       return;
     }
     void sendScopedMessage({
@@ -505,7 +510,7 @@ export function GlobalBotSidebar({
               <span>{workspaceError}</span>
               <Btn quiet onClick={() => void ensureWorkspaceLoaded()}>重试</Btn>
             </div>
-          ) : workspaceLoading && !workspaceLoaded ? (
+          ) : !workspaceLoaded ? (
             <div className="gbot-empty" role="status">正在连接数字员工…</div>
           ) : scopeError ? (
             <div className="gbot-alert" role="alert">

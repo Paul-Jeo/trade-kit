@@ -8352,6 +8352,7 @@ test('PAUL-34 Digital Employees UI: 1+5 role templates, admin-only advanced draw
   await adminSession.page.goto('https://vela.test/bots');
   await adminSession.page.locator('.bots-orca-shell').waitFor();
   assert.equal(await adminSession.page.locator('.bots-orca-left-title').textContent(), '数字员工');
+  await adminSession.page.waitForFunction(() => document.querySelectorAll('[data-starter-card="true"]').length === 3);
   assert.equal(await adminSession.page.locator('[data-starter-card="true"]').count(), 3);
 
   // Switch to trace chat: verify default-collapsed 1-line trace bar expands on click
@@ -8366,10 +8367,11 @@ test('PAUL-34 Digital Employees UI: 1+5 role templates, admin-only advanced draw
 
   // Open RoleTemplateModal as Admin: sees all 5 specialist templates including boss_distiller
   await adminSession.page.getByRole('button', {name: '从岗位模板启用数字员工'}).click();
-  assert.equal(await adminSession.page.locator('[data-role-template]').count(), 5);
   await adminSession.page.locator('[data-role-template="boss_distiller"]').waitFor();
+  assert.equal(await adminSession.page.locator('[data-role-template]').count(), 5);
   await adminSession.page.locator('[data-role-template="quote_desk"]').click();
   await adminSession.page.getByRole('button', {name: '一键启用'}).click();
+  await adminSession.page.locator('[data-role-template="quote_desk"]').waitFor({state: 'detached'});
   assert.equal(adminSession.createdProfiles.length, 1);
   assert.equal(adminSession.createdProfiles[0].rolePresetId, 'quote_desk');
 
@@ -8386,6 +8388,10 @@ test('PAUL-34 Digital Employees UI: 1+5 role templates, admin-only advanced draw
   await adminSession.page.goto('https://vela.test/');
   await adminSession.page.locator('[data-shell-right-toggle="header"]').click();
   await adminSession.page.locator('.global-bot-sidebar').waitFor();
+  await adminSession.page.waitForFunction(() => {
+    const cards = document.querySelectorAll('.global-bot-sidebar [data-starter-card="true"]');
+    return cards.length === 3 && [...cards].every(el => !el.hasAttribute('disabled'));
+  });
   assert.equal(await adminSession.page.locator('.global-bot-sidebar [data-starter-card="true"]').count(), 3);
 
   await adminSession.page.goto('https://vela.test/chat?platform=whatsapp');
@@ -8398,6 +8404,7 @@ test('PAUL-34 Digital Employees UI: 1+5 role templates, admin-only advanced draw
   assert.deepEqual(adminSession.accountPatches.at(-1), {draftAssistEnabled: true});
 
   await adminSession.page.locator('.chat-rp-tab', {hasText: '数字员工'}).click();
+  await adminSession.page.waitForFunction(() => document.querySelectorAll('.chat-bot-pane [data-starter-card="true"]').length === 3);
   assert.equal(await adminSession.page.locator('.chat-bot-pane [data-starter-card="true"]').count(), 3);
 
   // Light & dark zero overflow across 1440px, 1280px+312px, and 390px mobile
@@ -8421,11 +8428,13 @@ test('PAUL-34 Digital Employees UI: 1+5 role templates, admin-only advanced draw
   await memberSession.page.goto('https://vela.test/bots');
   await memberSession.page.locator('.bots-orca-shell').waitFor();
   await memberSession.page.getByRole('button', {name: '从岗位模板启用数字员工'}).click();
+  await memberSession.page.locator('[data-role-template="quote_desk"]').waitFor();
   assert.equal(await memberSession.page.locator('[data-role-template]').count(), 4);
   assert.equal(await memberSession.page.locator('[data-role-template="boss_distiller"]').count(), 0);
   await memberSession.page.keyboard.press('Escape');
 
   await memberSession.page.locator('.bots-right-tab', {hasText: '设置'}).click();
+  await memberSession.page.locator('.bots-settings-section-title').first().waitFor();
   assert.equal(await memberSession.page.locator('[data-open-advanced-drawer="true"]').count(), 0);
   assert.equal(await memberSession.page.getByText('SOUL.md').count(), 0);
 });
