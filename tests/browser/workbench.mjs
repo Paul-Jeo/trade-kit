@@ -7100,8 +7100,10 @@ test('TradeGuide static docs workbench: sidebar tree, copy script, script-only m
   await page.waitForURL(/\/trade-guide\/intro(?:\/|$)/);
   await page.getByRole('heading', {name: '外贸常识总览', level: 1}).waitFor();
 
-  // Switch to 贸易术语 inside 外贸入门 and verify all 3 localized images load cleanly
-  await page.locator('.tg-doc-list-col').getByRole('button', {name: /贸易术语 EXW \/ FOB \/ CIF \/ DDP/}).click();
+  // Switch to 贸易术语 inside 外贸入门 via floating grouped drawer and verify all 3 localized images load cleanly
+  await page.locator('[data-tg-dropdown-trigger="docs"]').click();
+  await page.locator('#tg-directory-drawer.is-open').waitFor();
+  await page.locator('#tg-directory-drawer').getByRole('button', {name: /贸易术语/}).click();
   await page.waitForURL(/\/trade-guide\/intro\/incoterms-guide/);
   await page.getByRole('heading', {name: '贸易术语 EXW / FOB / CIF / DDP', level: 1}).waitFor();
   assert.equal(await waitForAllFigureImages('外贸入门 · 贸易术语'), 3);
@@ -7120,7 +7122,30 @@ test('TradeGuide static docs workbench: sidebar tree, copy script, script-only m
   await page.getByRole('heading', {name: '客户聊天 SOP', level: 1}).waitFor();
   await waitForAllFigureImages('外贸销售 · 客户聊天 SOP（切回）');
 
-  // 2. Verify script copy (success & honest failure), script-only filter, lightbox, and search empty state
+  // Verify cropped whiteboard diagram renders with true landscape aspect (>1.8) instead of 2560x2560 square
+  const overviewImgMetrics = await page.locator('.tg-figure-img').first().evaluate(el => ({
+    naturalWidth: el.naturalWidth,
+    naturalHeight: el.naturalHeight,
+    ratio: el.naturalWidth / Math.max(1, el.naturalHeight),
+  }));
+  assert.ok(overviewImgMetrics.naturalWidth < 2560 && overviewImgMetrics.naturalHeight < 2560, 'whiteboard diagram must be cropped');
+  assert.ok(overviewImgMetrics.ratio > 1.8, `expected wide cropped diagram ratio > 1.8, got ${overviewImgMetrics.ratio}`);
+
+  // 2. Verify interactive 8-step roadmap clicks directly to step SOP article and prev/next pager works
+  await page.locator('[data-tg-roadmap="true"]').waitFor();
+  assert.equal(await page.locator('[data-tg-roadmap-step]').count(), 8);
+  await page.locator('[data-tg-roadmap-step="3"]').click();
+  await page.waitForURL(/\/trade-guide\/sales\/step-3-verify-sample/);
+  await page.getByRole('heading', {name: /第 3 步 核货验真与付费寄样/, level: 1}).waitFor();
+  await page.locator('[data-tg-pager="prev"]').click();
+  await page.waitForURL(/\/trade-guide\/sales\/step-2-give-first-discovery/);
+  await page.locator('[data-tg-pager="next"]').click();
+  await page.waitForURL(/\/trade-guide\/sales\/step-3-verify-sample/);
+
+  // Return to overview for script copy, script-only, zoom/pan lightbox, and drawer search
+  await page.goto('https://trade-kit.test/trade-guide/sales/chat-sop-overview');
+  await page.getByRole('heading', {name: '客户聊天 SOP', level: 1}).waitFor();
+
   const firstCopyBtn = page.locator('[data-tg-copy-script]').first();
   await firstCopyBtn.click();
   await firstCopyBtn.locator('text=已复制').waitFor();
@@ -7134,50 +7159,77 @@ test('TradeGuide static docs workbench: sidebar tree, copy script, script-only m
   assert.equal(await secondCopyBtn.evaluate(el => el.classList.contains('is-copied')), false);
   await page.evaluate(() => { window.__tgCopyShouldFail = false; });
 
-  // Script-only mode hides TOC and shows only script cards + return banner
-  assert.equal(await page.locator('.tg-toc-col').count(), 1);
+  // Script-only mode hides floating progress TOC and roadmap, shows only script cards + return banner
+  assert.equal(await page.locator('[data-tg-progress-toc="true"]').count(), 1);
   await page.locator('[data-tg-script-only-toggle="true"]').click();
   await page.locator('[data-tg-script-banner="true"]').waitFor();
-  assert.equal(await page.locator('.tg-toc-col').count(), 0);
+  assert.equal(await page.locator('[data-tg-progress-toc="true"]').count(), 0);
+  assert.equal(await page.locator('[data-tg-roadmap="true"]').count(), 0);
   assert.equal(await page.locator('.tg-script-card').count(), 8);
   assert.equal(await page.locator('.tg-table-wrap').count(), 0);
   await page.getByRole('button', {name: '返回全文阅读'}).click();
-  await page.locator('.tg-toc-col').waitFor();
+  await page.locator('[data-tg-progress-toc="true"]').waitFor();
   assert.ok((await page.locator('.tg-table-wrap').count()) >= 3);
 
-  // Lightbox opens on figure click, closes on Escape, and restores focus to the trigger button
+  // Full-viewport zoom & pan lightbox opens on figure click, zooms 100%/150%/200%, pans on drag, closes on Escape and restores focus
   const lightboxTrigger = page.locator('[data-tg-open-lightbox="true"]').first();
   await lightboxTrigger.click();
-  await page.getByRole('dialog').waitFor();
+  await page.locator('[data-tg-lightbox="true"]').waitFor();
+  const lbUnclipped = await page.locator('[data-tg-lb-content="true"]').evaluate(el => ({
+    clientWidth: el.clientWidth,
+    scrollWidth: el.scrollWidth,
+  }));
+  assert.equal(lbUnclipped.scrollWidth, lbUnclipped.clientWidth, 'lightbox diagram container must not clip intrinsic image width');
+  await page.locator('[data-tg-lb-zoom="1.5"]').click();
+  assert.equal(await page.locator('[data-tg-lb-pct="true"]').textContent(), '150%');
+  await page.locator('[data-tg-lb-zoom="2"]').click();
+  assert.equal(await page.locator('[data-tg-lb-pct="true"]').textContent(), '200%');
+  const stageBox = await page.locator('[data-tg-lb-stage="true"]').boundingBox();
+  assert.ok(stageBox, 'lightbox stage must be visible');
+  await page.mouse.move(stageBox.x + stageBox.width / 2, stageBox.y + stageBox.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(stageBox.x + stageBox.width / 2 + 80, stageBox.y + stageBox.height / 2 + 40);
+  await page.mouse.up();
+  const pannedTransform = await page.locator('[data-tg-lb-content="true"]').evaluate(el => el.style.transform);
+  assert.match(pannedTransform, /translate3d\(80px,\s*40px,\s*0px\)/);
   await page.keyboard.press('Escape');
-  await page.getByRole('dialog').waitFor({state: 'detached'});
+  await page.locator('[data-tg-lightbox="true"]').waitFor({state: 'detached'});
   const focusRestoredToFigure = await page.evaluate(
     () => document.activeElement === document.querySelector('[data-tg-open-lightbox="true"]'),
   );
   assert.equal(focusRestoredToFigure, true, 'Closing lightbox with Escape must restore focus to image trigger');
 
-  // Full-text search: empty state + quick search recovery
+  // Floating grouped drawer: verify 3 sales groups + full-text search empty state + quick search recovery
+  await page.locator('[data-tg-dropdown-trigger="docs"]').click();
+  await page.locator('#tg-directory-drawer.is-open').waitFor();
+  for (const groupLabel of ['八步 SOP', '实战专项', '主动开发']) {
+    await page.locator('#tg-directory-drawer').getByText(groupLabel).first().waitFor();
+  }
   const searchInput = page.getByLabel('搜索外贸知识库');
   await searchInput.fill('不存在的测试检索词');
-  await page.getByRole('heading', {name: /未找到包含“不存在的测试检索词”的文档/}).waitFor();
-  await page.getByRole('button', {name: '试搜“MOQ”'}).click();
-  await page.locator('.tg-doc-list-col .tg-hl', {hasText: /MOQ/i}).first().waitFor();
-  await page.getByRole('button', {name: '清空搜索'}).click();
+  await page.locator('#tg-directory-drawer').getByText(/未找到包含“不存在的测试检索词”的文档/).waitFor();
+  await page.locator('#tg-directory-drawer').getByRole('button', {name: '试搜“MOQ”'}).click();
+  await page.locator('#tg-directory-drawer .tg-hl', {hasText: /MOQ/i}).first().waitFor();
+  await page.locator('#tg-directory-drawer').getByRole('button', {name: '清空搜索'}).click();
+  await page.keyboard.press('Escape');
+  await page.locator('#tg-directory-drawer.is-open').waitFor({state: 'detached'});
 
-  // 3. 1440px + 312px Global Bot sidebar concurrent retreat -> TOC yields to topbar 大纲 dropdown + 0 horizontal overflow
+  // 3. 1440px and 1280px + 312px Global Bot sidebar concurrent -> pinned TOC popover & 0 horizontal overflow
   await page.keyboard.press('Control+.');
   await page.locator('.global-bot-sidebar').waitFor();
-  await page.locator('.tg-toc-col').waitFor({state: 'detached'});
-  assert.equal(await page.locator('.tg-toc-col').count(), 0, 'TOC must yield at <=1440px when global 312px Bot sidebar opens');
   await page.locator('[data-tg-dropdown-trigger="toc"]').click();
   await page.getByRole('dialog', {name: '本页大纲'}).waitFor();
   await page.keyboard.press('Escape');
   await page.getByRole('dialog', {name: '本页大纲'}).waitFor({state: 'detached'});
-  assert.equal(
-    await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth),
-    0,
-    '1440px TradeGuide + 312px Bot sidebar must have 0 horizontal overflow',
-  );
+  for (const vp of [{width: 1440, height: 900}, {width: 1280, height: 800}]) {
+    await page.setViewportSize(vp);
+    assert.equal(
+      await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth),
+      0,
+      `${vp.width}px TradeGuide + 312px Bot sidebar must have 0 horizontal overflow`,
+    );
+  }
+  await page.setViewportSize({width: 1440, height: 900});
 
   // 4. 54px collapsed rail popover for 外贸知识库
   await sidebar.getByRole('button', {name: '收起侧边栏'}).click();
@@ -7218,7 +7270,7 @@ test('TradeGuide static docs workbench: sidebar tree, copy script, script-only m
   assert.notEqual(themeMetrics.dark.surfaceBg, themeMetrics.light.surfaceBg, 'dark and light surface backgrounds must differ');
   assert.notEqual(themeMetrics.dark.inkColor, themeMetrics.light.inkColor, 'dark and light ink colors must differ');
 
-  // 6. 390px mobile viewport: 0 horizontal overflow + topbar 目录 dropdown closes cleanly on Escape
+  // 6. 390px mobile viewport: 0 horizontal overflow + floating directory drawer closes cleanly on Escape
   await page.setViewportSize({width: 390, height: 844});
   const docsTrigger = page.locator('[data-tg-dropdown-trigger="docs"]');
   await docsTrigger.waitFor();
@@ -7228,9 +7280,8 @@ test('TradeGuide static docs workbench: sidebar tree, copy script, script-only m
     '390px mobile TradeGuide must have 0 horizontal overflow',
   );
   await docsTrigger.click();
-  const docsDialog = page.getByRole('dialog', {name: '板块文档目录'});
-  await docsDialog.waitFor();
+  await page.locator('#tg-directory-drawer.is-open').waitFor();
   await page.keyboard.press('Escape');
-  await docsDialog.waitFor({state: 'detached'});
+  await page.locator('#tg-directory-drawer.is-open').waitFor({state: 'detached'});
   assert.equal(await docsTrigger.getAttribute('aria-expanded'), 'false');
 });

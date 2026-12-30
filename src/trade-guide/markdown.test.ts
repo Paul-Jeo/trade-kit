@@ -4,9 +4,12 @@ import {join} from 'node:path';
 import test from 'node:test';
 import {
   DEFAULT_TRADE_GUIDE_SECTION,
+  SALES_SOP_ROADMAP_STEPS,
   TRADE_GUIDE_ARTICLES,
   TRADE_GUIDE_SECTIONS,
+  getAdjacentTradeGuideArticles,
   getArticlesBySection,
+  getGroupedTradeGuideArticles,
   getTradeGuideSection,
   resolveTradeGuideArticle,
   resolveTradeGuideAssetUrlFromMap,
@@ -386,4 +389,121 @@ test('R1 B6 regression: blank and whitespace-only script fences are skipped with
   assert.equal(blankDoc.scripts.length, 0);
   assert.equal(extractScriptBlocks(blankDoc).length, 0);
   assert.equal(blankDoc.blocks.some(b => b.type === 'script'), false);
+});
+
+function readJpegDimensions(filePath: string): {width: number; height: number} {
+  const buf = readFileSync(filePath);
+  assert.equal(buf[0], 0xff, `Not a JPEG: ${filePath}`);
+  assert.equal(buf[1], 0xd8, `Not a JPEG: ${filePath}`);
+  let i = 2;
+  while (i + 9 < buf.length) {
+    if (buf[i] !== 0xff) {
+      i++;
+      continue;
+    }
+    const marker = buf[i + 1];
+    if (marker === 0xc0 || marker === 0xc1 || marker === 0xc2) {
+      return {height: buf.readUInt16BE(i + 5), width: buf.readUInt16BE(i + 7)};
+    }
+    if (marker === 0xd8 || marker === 0xd9 || marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) {
+      i += 2;
+      continue;
+    }
+    const len = buf.readUInt16BE(i + 2);
+    i += 2 + len;
+  }
+  throw new Error(`Could not parse JPEG dimensions: ${filePath}`);
+}
+
+test('PAUL-19: 18 whiteboard diagrams are cropped cleanly, sales groups/adjacent/roadmap contracts and 12 internal routes hold', () => {
+  // 1. All 18 *_wb*.jpg diagrams have been cropped away from 2560x2560 square dead margins
+  let wbCount = 0;
+  for (const section of TRADE_GUIDE_SECTIONS) {
+    const imgDir = join('src/trade-guide/content', section.id, 'images');
+    if (!existsSync(imgDir)) continue;
+    for (const file of readdirSync(imgDir)) {
+      if (!/_wb\d+\.jpg$/i.test(file)) continue;
+      wbCount++;
+      const {width, height} = readJpegDimensions(join(imgDir, file));
+      assert.ok(width > 800 && height > 400, `${file} dimensions look over-cropped: ${width}x${height}`);
+      assert.ok(
+        width < 2560 && height < 2560,
+        `${file} still has uncropped 2560px edge: ${width}x${height}`,
+      );
+      if (file.startsWith('sales-chat-sop__')) {
+        assert.ok(
+          width / height > 1.8,
+          `${file} should have wide landscape ratio (>1.8) after cropping, got ${(width / height).toFixed(2)}`,
+        );
+      }
+    }
+  }
+  assert.equal(wbCount, 18, 'Expected exactly 18 whiteboard diagram JPGs');
+
+  // 2. Sales section groups into 3 light groups (9 + 3 + 4 = 16) with shortTitle & navIndex
+  const salesGroups = getGroupedTradeGuideArticles('sales');
+  assert.deepEqual(
+    salesGroups.map(g => ({label: g.label, count: g.items.length})),
+    [
+      {label: '八步 SOP', count: 9},
+      {label: '实战专项', count: 3},
+      {label: '主动开发', count: 4},
+    ],
+  );
+  for (const article of TRADE_GUIDE_ARTICLES) {
+    assert.ok(article.shortTitle && article.shortTitle.trim().length > 0, `Missing shortTitle for ${article.slug}`);
+    assert.ok(article.navIndex && article.navIndex.trim().length > 0, `Missing navIndex for ${article.slug}`);
+  }
+
+  // 3. Sequential prev/next navigation across articles
+  const firstSales = getAdjacentTradeGuideArticles('sales', 'chat-sop-overview');
+  assert.equal(firstSales.prev, null);
+  assert.equal(firstSales.next?.slug, 'step-1-research-icebreak');
+
+  const midSales = getAdjacentTradeGuideArticles('sales', 'step-4-value-quote-terms');
+  assert.equal(midSales.prev?.slug, 'step-3-verify-sample');
+  assert.equal(midSales.next?.slug, 'step-5-bargain-objections');
+
+  const lastSales = getAdjacentTradeGuideArticles('sales', 'prospecting-cold-calling');
+  assert.equal(lastSales.prev?.slug, 'prospecting-opener-three-touches');
+  assert.equal(lastSales.next, null);
+
+  // 4. 8-step interactive roadmap steps match real sales SOP articles
+  assert.equal(SALES_SOP_ROADMAP_STEPS.length, 8);
+  assert.deepEqual(
+    SALES_SOP_ROADMAP_STEPS.map(s => s.step),
+    [1, 2, 3, 4, 5, 6, 7, 8],
+  );
+  for (const step of SALES_SOP_ROADMAP_STEPS) {
+    const resolved = resolveTradeGuideArticle('sales', step.slug);
+    assert.equal(resolved?.slug, step.slug, `Roadmap step ${step.step} slug must resolve cleanly`);
+  }
+
+  // 5. All 12 internal /trade-guide/sales/... routes in chat-sop-overview.md parse as internal links and resolve
+  const overviewRaw = readFileSync('src/trade-guide/content/sales/chat-sop-overview.md', 'utf8');
+  const overviewDoc = parseTradeGuideMarkdown(overviewRaw);
+  const internalRoutes = new Set<string>();
+  const collectLinks = (nodes: ReturnType<typeof parseInlineMarkdown>) => {
+    for (const n of nodes) {
+      if (n.type === 'link' && !n.external && n.href.startsWith('/trade-guide/')) {
+        internalRoutes.add(n.href);
+      } else if ('children' in n) {
+        collectLinks(n.children);
+      }
+    }
+  };
+  for (const block of overviewDoc.blocks) {
+    if (block.type === 'paragraph') collectLinks(block.children);
+    if (block.type === 'table') {
+      for (const row of block.rows) {
+        for (const cell of row) collectLinks(cell);
+      }
+    }
+  }
+  assert.equal(internalRoutes.size, 12, 'chat-sop-overview.md must preserve all 12 internal routes');
+  for (const href of internalRoutes) {
+    const [, , sec, slug] = href.split('/');
+    const route = resolveTradeGuideRoute(sec, slug);
+    assert.equal(route.needsRedirect, false, `Internal route ${href} must resolve canonically`);
+  }
 });
