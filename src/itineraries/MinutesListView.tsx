@@ -1,20 +1,15 @@
 import {useState} from 'react';
 import {Link} from 'react-router-dom';
-import {
-  ArrowsClockwise,
-  CalendarBlank,
-  Check,
-  CheckCircle,
-  Copy,
-  MapPin,
-  PencilSimple,
-  Printer,
-  Trash,
-  Users,
-} from '@phosphor-icons/react';
+import {Check, PencilSimple, Printer, Trash} from '@phosphor-icons/react';
 import type {MeetingMinute} from '../itinerary-types';
-import {Btn, Empty} from '../shared/ui';
-import {formatDateTimeLabel, formatMinuteMarkdown} from './schedule';
+import {
+  LinearCalPinIcon,
+  LinearCopyIcon,
+  LinearNotebookIcon,
+  LinearSyncIcon,
+} from '../shared/LinearIcons';
+import {Btn, Empty, IconBtn} from '../shared/ui';
+import {formatDateTimeLabel, formatMinuteMarkdown, formatMonogram} from './schedule';
 
 export function MinutesListView({
   items,
@@ -47,7 +42,7 @@ export function MinutesListView({
     return (
       <div className="itin-surface">
         <div className="itin-empty-wrap">
-          <Empty title="暂无会议纪要">
+          <Empty variant="calendar" title="暂无会议纪要">
             <Btn primary onClick={onCreate}>新建会议纪要</Btn>
           </Empty>
         </div>
@@ -74,7 +69,12 @@ export function MinutesListView({
         {items.map(item => {
           const isSelected = item.id === active.id;
           const totalActions = item.actionItems.length;
-          const doneActions = item.actionItems.filter(a => a.done).length;
+          const pendingActions = item.actionItems.filter(a => !a.done).length;
+          const doneActions = totalActions - pendingActions;
+          const dotTone = item.syncedCrmEventId ? 'is-ok' : pendingActions > 0 ? 'is-brand' : 'is-off';
+          const monogram = formatMonogram(item.customerName || item.title);
+          const subText = [item.customerName || item.customerId, item.location].filter(Boolean).join(' · ');
+
           return (
             <button
               key={item.id}
@@ -83,23 +83,20 @@ export function MinutesListView({
               className={`itin-minute-row${isSelected ? ' is-active' : ''}`}
               onClick={() => onSelect(item.id)}
             >
-              <div className="itin-minute-row-top">
-                <strong>{item.title}</strong>
-                <span className="itin-tabular">{formatDateTimeLabel(item.metAt)}</span>
+              <div className="itin-u-left">
+                <span className={`itin-dot ${dotTone}`} aria-hidden="true" />
+                <span className="itin-avatar" aria-hidden="true">{monogram}</span>
               </div>
-              <div className="itin-minute-row-meta">
-                <span>{item.customerName || item.customerId}</span>
-                {item.location && <span> · {item.location}</span>}
+              <div className="itin-u-mid">
+                <strong className="itin-u-title">{item.title}</strong>
+                <span className="itin-u-sub">{subText}</span>
               </div>
-              <div className="itin-minute-row-tags">
-                {totalActions > 0 && (
-                  <span className="itin-meta-tag itin-tabular">
-                    待办 {doneActions}/{totalActions}
-                  </span>
-                )}
-                {item.syncedCrmEventId && (
-                  <span className="itin-meta-tag is-synced">已同步跟进</span>
-                )}
+              <div className="itin-u-right">
+                <span className="itin-u-time itin-tabular">{formatDateTimeLabel(item.metAt)}</span>
+                <span className="itin-u-meta itin-tabular">
+                  {totalActions > 0 && <span>{doneActions}/{totalActions}</span>}
+                  {item.syncedCrmEventId && <LinearSyncIcon size={12} />}
+                </span>
               </div>
             </button>
           );
@@ -108,72 +105,70 @@ export function MinutesListView({
 
       <article className="itin-minute-detail" aria-label="会议纪要详情">
         <header className="itin-minute-head">
-          <div>
+          <div className="itin-minute-head-main">
             <h2>{active.title}</h2>
             <div className="itin-minute-sub">
               <Link to={`/customers?customer=${encodeURIComponent(active.customerId)}`}>
                 {active.customerName || active.customerId}
               </Link>
               <span className="itin-tabular">{formatDateTimeLabel(active.metAt)}</span>
-              {active.location && (
-                <span className="itin-inline-icon">
-                  <MapPin size={13} aria-hidden="true"/>{active.location}
-                </span>
-              )}
+              {active.location && <span>{active.location}</span>}
               {active.itineraryTitle && (
                 <span className="itin-inline-icon">
-                  <CalendarBlank size={13} aria-hidden="true"/>{active.itineraryTitle}
+                  <LinearCalPinIcon size={13} />{active.itineraryTitle}
                 </span>
               )}
             </div>
           </div>
           <div className="itin-minute-actions">
-            <Btn quiet className="itin-btn-sm" onClick={() => void handleCopy(active)}>
-              {copiedId === active.id ? <Check size={14} aria-hidden="true"/> : <Copy size={14} aria-hidden="true"/>}
-              {copiedId === active.id ? '已复制' : '复制 Markdown'}
-            </Btn>
-            <Btn quiet className="itin-btn-sm" onClick={() => window.print()}>
-              <Printer size={14} aria-hidden="true"/>打印
-            </Btn>
+            <IconBtn
+              compact
+              active={copiedId === active.id}
+              label={copiedId === active.id ? '已复制 Markdown' : '复制 Markdown'}
+              onClick={() => void handleCopy(active)}
+            >
+              {copiedId === active.id ? <Check size={15} aria-hidden="true"/> : <LinearCopyIcon size={15} />}
+            </IconBtn>
+            <IconBtn compact label="打印" onClick={() => window.print()}>
+              <Printer size={15} aria-hidden="true"/>
+            </IconBtn>
             {active.syncedCrmEventId ? (
-              <span className="itin-synced-badge">
-                <CheckCircle size={14} aria-hidden="true"/>已同步客户跟进
+              <span className="itin-status-dot-label">
+                <span className="itin-dot is-ok" aria-hidden="true" />
+                <span>已同步</span>
               </span>
             ) : (
-              <Btn
-                quiet
-                className="itin-btn-sm"
+              <IconBtn
+                compact
+                label={syncingId === active.id ? '同步中…' : '同步客户跟进'}
                 disabled={syncingId === active.id}
                 onClick={() => onSyncCrm(active)}
               >
-                <ArrowsClockwise size={14} aria-hidden="true"/>
-                {syncingId === active.id ? '同步中…' : '同步客户跟进'}
-              </Btn>
+                <LinearSyncIcon size={15} />
+              </IconBtn>
             )}
-            <Btn quiet className="itin-btn-sm" onClick={() => onEdit(active)}>
-              <PencilSimple size={14} aria-hidden="true"/>编辑
-            </Btn>
-            <button
-              type="button"
-              className="icon-btn"
-              aria-label={`删除纪要 ${active.title}`}
-              title="删除"
-              onClick={() => onDelete(active)}
-            >
+            <IconBtn compact label="编辑" onClick={() => onEdit(active)}>
+              <PencilSimple size={15} aria-hidden="true"/>
+            </IconBtn>
+            <IconBtn compact label={`删除纪要 ${active.title}`} onClick={() => onDelete(active)}>
               <Trash size={15} aria-hidden="true"/>
-            </button>
+            </IconBtn>
           </div>
         </header>
 
         {(active.attendees.length > 0 || active.nextFollowUpAt) && (
           <div className="itin-minute-facts">
             {active.attendees.length > 0 && (
-              <span className="itin-inline-icon">
-                <Users size={13} aria-hidden="true"/>参与人：{active.attendees.join('、')}
-              </span>
+              <>
+                <span className="itin-kv-k">参与人</span>
+                <span className="itin-kv-v">{active.attendees.join('、')}</span>
+              </>
             )}
             {active.nextFollowUpAt && (
-              <span className="itin-tabular">下次跟进：{active.nextFollowUpAt}</span>
+              <>
+                <span className="itin-kv-k">下次跟进</span>
+                <span className="itin-kv-v itin-tabular">{active.nextFollowUpAt}</span>
+              </>
             )}
           </div>
         )}
@@ -201,7 +196,10 @@ export function MinutesListView({
           )}
 
           <section className="itin-detail-block">
-            <h3>行动项（<span className="itin-tabular">{active.actionItems.length}</span>）</h3>
+            <h3 className="itin-inline-icon">
+              <LinearNotebookIcon size={14} />
+              <span>行动项（<span className="itin-tabular">{active.actionItems.length}</span>）</span>
+            </h3>
             {active.actionItems.length > 0 ? (
               <ul className="itin-action-list">
                 {active.actionItems.map(item => {
@@ -226,7 +224,7 @@ export function MinutesListView({
                 })}
               </ul>
             ) : (
-              <p className="itin-muted-empty">暂无行动项</p>
+              <p className="itin-muted-empty">—</p>
             )}
           </section>
         </div>

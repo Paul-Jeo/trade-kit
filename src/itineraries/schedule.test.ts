@@ -5,6 +5,7 @@ import {
   buildWeekColumns,
   detectLocalOverlapIds,
   formatMinuteMarkdown,
+  formatMonogram,
   formatWeekRangeLabel,
   groupItinerariesByDay,
   parseAttendeesInput,
@@ -120,4 +121,11 @@ test('formatMinuteMarkdown renders structured Markdown for sharing', () => {
   assert.match(md, /## 商务信号\n目标价 \$0\.108\/W，30% 定金。/);
   assert.match(md, /- \[ \] 发送正式 PI（张明 · 2026-06-18）/);
   assert.match(md, /- \[x\] 寄送认证资料（李华）/);
+});
+
+test('formatMonogram extracts two-letter ASCII initials or CJK prefix cleanly', () => {
+  assert.equal(formatMonogram('Mekong Sun Energy'), 'MS');
+  assert.equal(formatMonogram('胡志明太阳能源'), '胡志');
+  assert.equal(formatMonogram('Alpha'), 'AL');
+  assert.equal(formatMonogram('   '), '—');
 });

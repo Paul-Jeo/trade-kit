@@ -1,15 +1,13 @@
 import {
-  ArrowClockwise,
   ArrowRight,
   CheckCircle,
-  Copy,
-  EnvelopeSimple,
   PaperPlaneRight,
   PaperPlaneTilt,
   Prohibit,
   Warning,
 } from '@phosphor-icons/react';
 import type {ProspectMailbox, ProspectOutreachDraft} from '../prospect-types';
+import {LinearCopyIcon, LinearMailIcon, LinearSyncIcon} from '../shared/LinearIcons';
 import {Btn, HelpTip} from '../shared/ui';
 import {formatShanghaiDateTime} from './followups-state';
 import {
@@ -330,7 +328,7 @@ export function OutreachDraftBanners({
               disabled={!recoverPendingEnabled}
               onClick={onRecoverPendingSend}
             >
-              <ArrowClockwise size={13} aria-hidden="true"/>
+              <LinearSyncIcon size={13}/>
               {recovering ? '正在核实回执…' : '核实发送回执'}
             </Btn>
           )}
@@ -549,7 +547,7 @@ export function OutreachActionFooter({
           title="复制主题与正文到剪贴板，不会更改联系状态"
           onClick={onCopy}
         >
-          <Copy size={13} aria-hidden="true"/>
+          <LinearCopyIcon size={13}/>
           复制正文
         </Btn>
 
@@ -560,7 +558,7 @@ export function OutreachActionFooter({
             aria-label="用本地邮箱打开（不改联系状态）"
             title="仅唤起本机邮件客户端填入草稿，不会更改联系状态"
           >
-            <EnvelopeSimple size={13} aria-hidden="true"/>
+            <LinearMailIcon size={13}/>
             用本地邮箱打开
           </a>
         ) : (
@@ -570,7 +568,7 @@ export function OutreachActionFooter({
             disabled
             title="请先填写有效收件邮箱后再唤起本地邮件客户端"
           >
-            <EnvelopeSimple size={13} aria-hidden="true"/>
+            <LinearMailIcon size={13}/>
             用本地邮箱打开
           </Btn>
         )}
@@ -616,7 +614,7 @@ export function OutreachActionFooter({
             disabled={!recoverPendingEnabled}
             onClick={onRecoverPendingSend}
           >
-            <ArrowClockwise size={13} aria-hidden="true"/>
+            <LinearSyncIcon size={13}/>
             {recovering ? '正在核实回执…' : '核实发送回执'}
           </Btn>
         ) : (

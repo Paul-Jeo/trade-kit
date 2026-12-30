@@ -9,6 +9,7 @@ import type {
 import {useSession} from '../shared/Accounts';
 import {prospectingClient} from '../shared/prospecting-client';
 import {useRegisterBotContext} from '../shared/shell-chrome';
+import {LinearRadarIcon} from '../shared/LinearIcons';
 import {ShellRightPanelToggle} from '../shared/ShellRightPanelToggle';
 import {readableError} from '../shared/ui-errors';
 import {Btn} from '../shared/ui';
@@ -225,32 +226,34 @@ export function ProspectingPage() {
 
   return (
     <div className="page prospecting-page">
-      <div className="page-heading prospecting-heading">
-        <div>
-          <h1>主动获客</h1>
+      <header className="page-heading prospecting-heading">
+        <div className="prospecting-head-left">
+          <h1 className="prospecting-head-title">
+            <LinearRadarIcon size={16}/>
+            <span>主动获客</span>
+          </h1>
+          <div className="prospecting-subtabs" role="tablist" aria-label="主动获客阶段">
+            {PROSPECTING_TABS.map(tab => {
+              const selected = tab.id === activeTab;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={selected}
+                  className={`prospecting-subtab${selected ? ' is-active' : ''}`}
+                  onClick={() => selectTab(tab.id)}
+                >
+                  {tab.label}
+                </button>
+              );
+            })}
+          </div>
         </div>
         <div className="prospecting-head-actions">
           <ShellRightPanelToggle placement="header"/>
         </div>
-      </div>
-
-      <div className="prospecting-subtabs" role="tablist" aria-label="主动获客阶段">
-        {PROSPECTING_TABS.map(tab => {
-          const selected = tab.id === activeTab;
-          return (
-            <button
-              key={tab.id}
-              type="button"
-              role="tab"
-              aria-selected={selected}
-              className={`prospecting-subtab${selected ? ' is-active' : ''}`}
-              onClick={() => selectTab(tab.id)}
-            >
-              {tab.label}
-            </button>
-          );
-        })}
-      </div>
+      </header>
 
       <section
         className="prospecting-panel is-workspace"

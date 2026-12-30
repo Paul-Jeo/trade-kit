@@ -1,11 +1,6 @@
 import {useState} from 'react';
 import {createPortal} from 'react-dom';
-import {
-  CheckCircle,
-  CircleNotch,
-  UserPlus,
-  WarningCircle,
-} from '@phosphor-icons/react';
+import {CircleNotch} from '@phosphor-icons/react';
 import {Btn, Modal} from '../shared/ui';
 import type {ChatFilingViewModel} from './chat-filing-state';
 
@@ -66,13 +61,9 @@ export function ChatFilingStatusBar({
         <div className="chat-filing-main">
           <span className="chat-filing-icon" aria-hidden>
             {viewModel.state === 'processing' ? (
-              <CircleNotch size={14} className="chat-filing-spin"/>
-            ) : viewModel.state === 'filed' ? (
-              <CheckCircle size={14}/>
-            ) : viewModel.state === 'conflict' ? (
-              <WarningCircle size={14}/>
+              <CircleNotch size={13} className="chat-filing-spin"/>
             ) : (
-              <UserPlus size={14}/>
+              <span className="chat-filing-dot"/>
             )}
           </span>
           <span className="chat-filing-label">{viewModel.label}</span>

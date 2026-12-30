@@ -1,12 +1,6 @@
 import {useMemo} from 'react';
 import {Link} from 'react-router-dom';
-import {
-  MapPin,
-  NotePencil,
-  PencilSimple,
-  Trash,
-  WarningCircle,
-} from '@phosphor-icons/react';
+import {PencilSimple, Trash} from '@phosphor-icons/react';
 import {
   ITINERARY_STATUSES,
   ITINERARY_STATUS_LABELS,
@@ -14,8 +8,16 @@ import {
   type ItineraryItem,
   type ItineraryStatus,
 } from '../itinerary-types';
-import {Btn, Empty} from '../shared/ui';
-import {detectLocalOverlapIds, formatDateTimeRange} from './schedule';
+import {LinearNotebookIcon} from '../shared/LinearIcons';
+import {Btn, Empty, IconBtn} from '../shared/ui';
+import {detectLocalOverlapIds, formatDateTimeRange, formatMonogram} from './schedule';
+
+function statusDotClass(status: ItineraryStatus, hasConflict: boolean): string {
+  if (hasConflict) return 'is-danger';
+  if (status === 'confirmed') return 'is-ok';
+  if (status === 'planned') return 'is-warn';
+  return 'is-muted';
+}
 
 export function ItineraryListView({
   items,
@@ -38,7 +40,7 @@ export function ItineraryListView({
     return (
       <div className="itin-surface">
         <div className="itin-empty-wrap">
-          <Empty title="暂无符合条件的行程安排">
+          <Empty variant="calendar" title="暂无行程与安排">
             <Btn primary onClick={onCreate}>新增行程</Btn>
           </Empty>
         </div>
@@ -52,59 +54,52 @@ export function ItineraryListView({
         <table className="itin-table">
           <thead>
             <tr>
-              <th>时间</th>
-              <th>行程与客户</th>
-              <th>地点与负责人</th>
+              <th>行程</th>
+              <th>负责人</th>
               <th>状态</th>
+              <th className="itin-col-right">时间</th>
               <th className="itin-col-actions">操作</th>
             </tr>
           </thead>
           <tbody>
             {items.map(item => {
               const hasConflict = overlapIds.has(item.id);
+              const monogram = formatMonogram(item.customerName || item.title);
               return (
                 <tr key={item.id} className={item.status === 'cancelled' ? 'is-cancelled' : ''}>
-                  <td className="itin-col-time itin-tabular">
-                    <div>{formatDateTimeRange(item.startAt, item.endAt)}</div>
-                    {hasConflict && (
-                      <span className="itin-inline-conflict">
-                        <WarningCircle size={12} aria-hidden="true"/>时间重叠
-                      </span>
+                  <td>
+                    <div className="itin-row-lead">
+                      <span
+                        className={`itin-dot ${statusDotClass(item.status, hasConflict)}`}
+                        aria-hidden="true"
+                      />
+                      <span className="itin-avatar" aria-hidden="true">{monogram}</span>
+                      <div className="itin-row-mid">
+                        <div className="itin-cell-title">
+                          <button type="button" className="itin-row-title-btn" onClick={() => onEdit(item)}>
+                            {item.title}
+                          </button>
+                          <span className="itin-type-meta">{ITINERARY_VISIT_TYPE_LABELS[item.visitType]}</span>
+                        </div>
+                        <div className="itin-cell-sub">
+                          {item.customerId ? (
+                            <Link to={`/customers?customer=${encodeURIComponent(item.customerId)}`}>
+                              {item.customerName || item.customerId}
+                            </Link>
+                          ) : (
+                            <span>未绑定客户</span>
+                          )}
+                          {item.location && <span> · {item.location}</span>}
+                          {item.objective && <span> · {item.objective}</span>}
+                        </div>
+                      </div>
+                    </div>
+                  </td>
+                  <td>
+                    <div className="itin-cell-owner">{item.owner || '—'}</div>
+                    {item.attendees.length > 0 && (
+                      <div className="itin-cell-sub">{item.attendees.join('、')}</div>
                     )}
-                  </td>
-                  <td>
-                    <div className="itin-cell-title">
-                      <button type="button" className="itin-row-title-btn" onClick={() => onEdit(item)}>
-                        {item.title}
-                      </button>
-                      <span className="itin-type-pill">{ITINERARY_VISIT_TYPE_LABELS[item.visitType]}</span>
-                    </div>
-                    <div className="itin-cell-sub">
-                      {item.customerId ? (
-                        <Link to={`/customers?customer=${encodeURIComponent(item.customerId)}`}>
-                          {item.customerName || item.customerId}
-                        </Link>
-                      ) : (
-                        <span>未绑定客户</span>
-                      )}
-                      {item.objective && <span> · {item.objective}</span>}
-                    </div>
-                  </td>
-                  <td>
-                    <div className="itin-cell-loc">
-                      {item.location ? (
-                        <>
-                          <MapPin size={13} aria-hidden="true"/>
-                          <span>{item.location}</span>
-                        </>
-                      ) : (
-                        <span>—</span>
-                      )}
-                    </div>
-                    <div className="itin-cell-sub">
-                      {item.owner || '未指定负责人'}
-                      {item.attendees.length > 0 && ` · ${item.attendees.join('、')}`}
-                    </div>
                   </td>
                   <td>
                     <select
@@ -118,30 +113,35 @@ export function ItineraryListView({
                       ))}
                     </select>
                   </td>
+                  <td className="itin-col-time itin-col-right itin-tabular">
+                    <div>{formatDateTimeRange(item.startAt, item.endAt)}</div>
+                    {hasConflict && (
+                      <span className="itin-inline-conflict">时间重叠</span>
+                    )}
+                  </td>
                   <td className="itin-col-actions">
                     <div className="itin-row-actions">
-                      <Btn quiet className="itin-btn-sm" onClick={() => onRecordMinute(item)}>
-                        <NotePencil size={14} aria-hidden="true"/>
-                        记录纪要{item.minutesCount ? ` (${item.minutesCount})` : ''}
-                      </Btn>
-                      <button
-                        type="button"
-                        className="icon-btn"
-                        aria-label={`编辑行程 ${item.title}`}
-                        title="编辑"
+                      <IconBtn
+                        compact
+                        label={`记录纪要${item.minutesCount ? ` (${item.minutesCount})` : ''}`}
+                        onClick={() => onRecordMinute(item)}
+                      >
+                        <LinearNotebookIcon size={15} />
+                      </IconBtn>
+                      <IconBtn
+                        compact
+                        label={`编辑行程 ${item.title}`}
                         onClick={() => onEdit(item)}
                       >
                         <PencilSimple size={15} aria-hidden="true"/>
-                      </button>
-                      <button
-                        type="button"
-                        className="icon-btn"
-                        aria-label={`删除行程 ${item.title}`}
-                        title="删除"
+                      </IconBtn>
+                      <IconBtn
+                        compact
+                        label={`删除行程 ${item.title}`}
                         onClick={() => onDelete(item)}
                       >
                         <Trash size={15} aria-hidden="true"/>
-                      </button>
+                      </IconBtn>
                     </div>
                   </td>
                 </tr>
