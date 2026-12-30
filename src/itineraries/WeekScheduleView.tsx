@@ -1,19 +1,18 @@
 import {useMemo} from 'react';
 import {Link} from 'react-router-dom';
-import {
-  CaretLeft,
-  CaretRight,
-  MapPin,
-  NotePencil,
-  PencilSimple,
-  WarningCircle,
-} from '@phosphor-icons/react';
+import {PencilSimple} from '@phosphor-icons/react';
 import {
   ITINERARY_STATUS_LABELS,
   ITINERARY_VISIT_TYPE_LABELS,
   type ItineraryItem,
+  type ItineraryStatus,
 } from '../itinerary-types';
-import {Btn} from '../shared/ui';
+import {
+  LinearChevronLeftIcon,
+  LinearChevronRightIcon,
+  LinearNotebookIcon,
+} from '../shared/LinearIcons';
+import {Btn, IconBtn} from '../shared/ui';
 import {
   buildWeekColumns,
   detectLocalOverlapIds,
@@ -21,6 +20,13 @@ import {
   formatWeekRangeLabel,
   groupItinerariesByDay,
 } from './schedule';
+
+function slotDotClass(status: ItineraryStatus, hasConflict: boolean): string {
+  if (hasConflict) return 'is-danger';
+  if (status === 'confirmed') return 'is-ok';
+  if (status === 'planned') return 'is-warn';
+  return 'is-muted';
+}
 
 export function WeekScheduleView({
   weekStart,
@@ -47,13 +53,13 @@ export function WeekScheduleView({
     <section className="itin-week-section" aria-label="周排程视图">
       <div className="itin-week-bar">
         <div className="itin-week-nav">
-          <Btn quiet onClick={onPrevWeek} title="上一周">
-            <CaretLeft size={14} aria-hidden="true"/>上周
-          </Btn>
+          <IconBtn compact label="上一周" onClick={onPrevWeek}>
+            <LinearChevronLeftIcon size={14} />
+          </IconBtn>
           <Btn quiet onClick={onToday}>本周</Btn>
-          <Btn quiet onClick={onNextWeek} title="下一周">
-            下周<CaretRight size={14} aria-hidden="true"/>
-          </Btn>
+          <IconBtn compact label="下一周" onClick={onNextWeek}>
+            <LinearChevronRightIcon size={14} />
+          </IconBtn>
         </div>
         <strong className="itin-week-range itin-tabular">{formatWeekRangeLabel(weekStart)}</strong>
       </div>
@@ -79,11 +85,12 @@ export function WeekScheduleView({
                         className={`itin-slot is-${item.status}${hasConflict ? ' has-conflict' : ''}`}
                       >
                         <div className="itin-slot-top">
+                          <span className="itin-status-dot-label">
+                            <span className={`itin-dot ${slotDotClass(item.status, hasConflict)}`} aria-hidden="true" />
+                            <span>{hasConflict ? '时间冲突' : ITINERARY_STATUS_LABELS[item.status]}</span>
+                          </span>
                           <span className="itin-slot-time itin-tabular">
                             {formatShortTime(item.startAt)}–{formatShortTime(item.endAt)}
-                          </span>
-                          <span className={`itin-status-tag is-${item.status}`}>
-                            {ITINERARY_STATUS_LABELS[item.status]}
                           </span>
                         </div>
                         <button
@@ -100,26 +107,15 @@ export function WeekScheduleView({
                               {item.customerName || item.customerId}
                             </Link>
                           )}
+                          {item.location && <span>{item.location}</span>}
                         </div>
-                        {item.location && (
-                          <div className="itin-slot-loc">
-                            <MapPin size={12} aria-hidden="true"/>
-                            <span>{item.location}</span>
-                          </div>
-                        )}
-                        {hasConflict && (
-                          <div className="itin-slot-conflict">
-                            <WarningCircle size={12} aria-hidden="true"/>
-                            <span>时间冲突</span>
-                          </div>
-                        )}
                         <div className="itin-slot-actions">
                           <button
                             type="button"
                             className="itin-link-btn"
                             onClick={() => onRecordMinute(item)}
                           >
-                            <NotePencil size={13} aria-hidden="true"/>
+                            <LinearNotebookIcon size={13} />
                             <span>记纪要{item.minutesCount ? ` (${item.minutesCount})` : ''}</span>
                           </button>
                           <button

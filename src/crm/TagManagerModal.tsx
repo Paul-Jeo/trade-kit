@@ -83,7 +83,7 @@ export function TagManagerModal({
   }
 
   return (
-    <Modal title="标签管理" subtitle="统一维护客户与商机标签，停用后的标签不再出现在筛选与统计中。" onClose={() => { if (!saving) onClose(); }}>
+    <Modal title="标签管理" onClose={() => { if (!saving) onClose(); }}>
       <div className="crm-tag-manager">
         <div className="crm-tag-create">
           <div className="crm-form-2">

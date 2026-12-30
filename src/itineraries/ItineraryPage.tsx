@@ -1,12 +1,6 @@
 import {useCallback, useEffect, useMemo, useState} from 'react';
 import {useSearchParams} from 'react-router-dom';
 import {
-  CalendarBlank,
-  ListBullets,
-  MagnifyingGlass,
-  Plus,
-} from '@phosphor-icons/react';
-import {
   ITINERARY_STATUSES,
   ITINERARY_STATUS_LABELS,
   type ItineraryItem,
@@ -23,9 +17,16 @@ import {
   toggleMinuteActionItem,
   updateItinerary,
 } from '../shared/itinerary-client';
+import {
+  LinearCalPinIcon,
+  LinearListIcon,
+  LinearNotebookIcon,
+  LinearPlusIcon,
+  LinearSearchIcon,
+} from '../shared/LinearIcons';
 import {ShellRightPanelToggle} from '../shared/ShellRightPanelToggle';
 import {useStore} from '../shared/store-context';
-import {Btn, Empty} from '../shared/ui';
+import {Btn, Empty, IconBtn} from '../shared/ui';
 import {ItineraryListView} from './ItineraryListView';
 import {ItineraryModal} from './ItineraryModal';
 import {MinuteEditorModal} from './MinuteEditorModal';
@@ -219,62 +220,68 @@ export function ItineraryPage() {
 
   return (
     <div className="page itin-page">
-      <div className="page-heading itin-heading">
-        <div>
-          <h1>行程与纪要</h1>
+      <header className="page-heading itin-heading">
+        <div className="itin-head-left">
+          <div className="itin-head-title">
+            <LinearCalPinIcon size={16} />
+            <h1>行程与纪要</h1>
+          </div>
+          <div className="itin-tabs" role="tablist" aria-label="行程与纪要视图">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={tab === 'itineraries'}
+              className={tab === 'itineraries' ? 'is-active' : ''}
+              onClick={() => switchTab('itineraries')}
+            >
+              行程规划
+              <span className="itin-tab-count itin-tabular">{itineraries.length}</span>
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={tab === 'minutes'}
+              className={tab === 'minutes' ? 'is-active' : ''}
+              onClick={() => switchTab('minutes')}
+            >
+              会议纪要
+              <span className="itin-tab-count itin-tabular">{minutes.length}</span>
+            </button>
+          </div>
         </div>
         <div className="itin-head-actions">
           {tab === 'itineraries' ? (
             <>
-              <Btn onClick={() => openNewMinute()}>新建会议纪要</Btn>
+              <IconBtn compact label="新建会议纪要" onClick={() => openNewMinute()}>
+                <LinearNotebookIcon size={15} />
+              </IconBtn>
               <Btn primary onClick={openNewItinerary}>
-                <Plus size={16} aria-hidden="true"/>新增行程
+                <LinearPlusIcon size={14} />新增行程
               </Btn>
             </>
           ) : (
             <>
-              <Btn onClick={openNewItinerary}>新增行程</Btn>
+              <IconBtn compact label="新增行程" onClick={openNewItinerary}>
+                <LinearCalPinIcon size={15} />
+              </IconBtn>
               <Btn primary onClick={() => openNewMinute()}>
-                <Plus size={16} aria-hidden="true"/>新建会议纪要
+                <LinearPlusIcon size={14} />新建会议纪要
               </Btn>
             </>
           )}
           <ShellRightPanelToggle placement="header"/>
         </div>
-      </div>
+      </header>
 
       <div className="itin-toolbar">
-        <div className="itin-tabs" role="tablist" aria-label="行程与纪要视图">
-          <button
-            type="button"
-            role="tab"
-            aria-selected={tab === 'itineraries'}
-            className={tab === 'itineraries' ? 'is-active' : ''}
-            onClick={() => switchTab('itineraries')}
-          >
-            行程规划
-            <span className="itin-tab-count itin-tabular">{itineraries.length}</span>
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={tab === 'minutes'}
-            className={tab === 'minutes' ? 'is-active' : ''}
-            onClick={() => switchTab('minutes')}
-          >
-            会议纪要
-            <span className="itin-tab-count itin-tabular">{minutes.length}</span>
-          </button>
-        </div>
-
         <div className="itin-filters">
           <label className="itin-search-box">
-            <MagnifyingGlass size={14} aria-hidden="true"/>
+            <LinearSearchIcon size={14} />
             <input
               type="search"
               value={query}
               onChange={e => setQuery(e.target.value)}
-              placeholder="搜索主题、客户、地点…"
+              placeholder="主题、客户、地点"
               aria-label="搜索行程或纪要"
             />
           </label>
@@ -315,32 +322,34 @@ export function ItineraryPage() {
                   ))}
                 </select>
               )}
-
-              <div className="itin-mode-switch" role="group" aria-label="行程展示方式">
-                <button
-                  type="button"
-                  className={scheduleMode === 'week' ? 'is-active' : ''}
-                  onClick={() => setScheduleMode('week')}
-                >
-                  <CalendarBlank size={14} aria-hidden="true"/>周排程
-                </button>
-                <button
-                  type="button"
-                  className={scheduleMode === 'list' ? 'is-active' : ''}
-                  onClick={() => setScheduleMode('list')}
-                >
-                  <ListBullets size={14} aria-hidden="true"/>列表
-                </button>
-              </div>
             </>
           )}
         </div>
+
+        {tab === 'itineraries' && (
+          <div className="itin-mode-switch" role="group" aria-label="行程展示方式">
+            <button
+              type="button"
+              className={scheduleMode === 'week' ? 'is-active' : ''}
+              onClick={() => setScheduleMode('week')}
+            >
+              <LinearCalPinIcon size={14} />周排程
+            </button>
+            <button
+              type="button"
+              className={scheduleMode === 'list' ? 'is-active' : ''}
+              onClick={() => setScheduleMode('list')}
+            >
+              <LinearListIcon size={14} />列表
+            </button>
+          </div>
+        )}
       </div>
 
       {error ? (
         <div className="itin-surface">
           <div className="itin-empty-wrap">
-            <Empty title="数据暂时无法加载">
+            <Empty variant="error" title="数据暂时无法加载">
               <p>{error}</p>
               <Btn primary onClick={() => void loadData()}>重试</Btn>
             </Empty>
