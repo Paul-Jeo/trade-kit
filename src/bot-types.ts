@@ -1,4 +1,5 @@
 import type {
+  BotChatTurnEvent,
   BotDesktopSchedulerStatus,
   BotEffortLevel,
   BotPermissionMode,
@@ -617,6 +618,19 @@ export interface BotSilentFollowupsResponse {
 export type BotAvatarKey = 'robot' | 'sparkle' | 'briefcase' | 'chat' | 'file' | 'globe';
 export type BotPresetKind = 'custom' | 'crm';
 
+export interface BotRoleBinding {
+  platform: ChatPlatform;
+  accountId: string;
+  companyId: string;
+  materialTags: string[];
+}
+
+export interface BotRoleTemplate {
+  id: string;
+  name: string;
+  bindings: BotRoleBinding[];
+}
+
 export type BotLookAroundEvery = '10m' | '15m' | '30m' | '2h' | '4h' | 'daily';
 
 export interface BotLookAroundSetting {
@@ -710,6 +724,7 @@ export interface BotProfile {
   description: string;
   avatar: BotAvatarKey;
   presetKind: BotPresetKind;
+  roleTemplate?: BotRoleTemplate;
   agent: BotProviderId;
   model: string;
   reasoningEffort: BotReasoningEffort;
@@ -982,6 +997,7 @@ export interface BotBrowserAutoSendResultReport {
 
 export interface BotSilentOutboxItem {
   id: string;
+  attachmentAssetIds?: string[];
   botId: string;
   accountId: string;
   platform: ChatPlatform;
@@ -1062,6 +1078,18 @@ export interface BotChatAttachmentMeta {
   size: number;
 }
 
+export type BotMessageTraceStep = NonNullable<BotChatTurnEvent['toolCall']> & {
+  startedAt: string;
+  finishedAt?: string | null;
+};
+
+/** Persist only the displayable execution summary in meta_json.trace. */
+export interface BotMessageTrace {
+  runId: string;
+  steps: BotMessageTraceStep[];
+  usage?: BotChatTurnEvent['usage'];
+}
+
 export interface BotChatMessage {
   id: string;
   botId: string;
@@ -1070,6 +1098,7 @@ export interface BotChatMessage {
   content: string;
   status: 'done' | 'error' | 'cancelled' | 'running';
   automationResult?: BotAutomationResultNote | null;
+  trace?: BotMessageTrace;
   attachments?: BotChatAttachmentMeta[];
   createdAt: string;
 }

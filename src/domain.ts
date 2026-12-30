@@ -15,6 +15,7 @@ export type LibraryProductFields = {
   name: string; model: string; unit: string; price: string; images: string[]; params: ParamRow[]; hsCode?: string;
 };
 export type LibraryProduct = LibraryProductFields & {
+  companyId?: string;
   id: string; version: number; owner?: string; variants?: Variant[]; disabled: boolean; updated: string;
 };
 export type PickedProductFields = LibraryProductFields & { label?: string };

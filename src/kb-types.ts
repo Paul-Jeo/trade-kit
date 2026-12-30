@@ -3,6 +3,11 @@ export type KbEntryStatus = "active" | "deprecated";
 export type KbFormulaMode = "markup" | "direct_fx" | "fixed_usd";
 export type KbStockStatus = "in_stock" | "check_required" | "restricted" | "out";
 export type KbAssetPolicy = "allow" | "forbidden";
+export type KbMaterialScope = "company" | "role";
+export type KbMaterialMetadata = {
+  materialScope?: KbMaterialScope;
+  tags?: string[];
+};
 
 export function normalizeKbAssetPolicy(value: unknown): KbAssetPolicy {
   return value === "allow" ? "allow" : "forbidden";
@@ -56,7 +61,7 @@ export type KbCompanyConfig = {
   updatedAt: string;
 };
 
-export type KbEntry = {
+export type KbEntry = KbMaterialMetadata & {
   id: string;
   companyId: string;
   kind: KbEntryKind;
@@ -70,7 +75,7 @@ export type KbEntry = {
   updatedAt: string;
 };
 
-export type KbQuoteRow = {
+export type KbQuoteRow = KbMaterialMetadata & {
   id: string;
   companyId: string;
   productId: string | null;
@@ -105,10 +110,10 @@ export type KbComputedQuote = {
   restrictedWarning: string;
 };
 
-export type KbAsset = {
+export type KbAsset = KbMaterialMetadata & {
   id: string;
   companyId: string;
-  assetHash: string | null;
+  assetHash?: string | null;
   filename: string;
   relativePath: string;
   title: string;
@@ -116,6 +121,20 @@ export type KbAsset = {
   sendPolicy: KbAssetPolicy;
   cautionNote: string;
   updatedAt: string;
+};
+
+export type KbRecallTestRequest = {
+  companyId: string;
+  queryText: string;
+  tags?: string[];
+  limit?: number;
+};
+
+export type KbRecallTestResponse = {
+  elapsedMs: number;
+  facts: KbEntry[];
+  quotes: KbComputedQuote[];
+  assets: KbAsset[];
 };
 
 export type KbEntryDiffOp =
@@ -239,7 +258,7 @@ export type KbWorkspaceResponse = {
   };
 };
 
-export type KbEntryWriteInput = {
+export type KbEntryWriteInput = KbMaterialMetadata & {
   kind: KbEntryKind;
   topic: string;
   title: string;
@@ -250,7 +269,7 @@ export type KbEntryWriteInput = {
   sourceRef?: string;
 };
 
-export type KbQuoteWriteInput = {
+export type KbQuoteWriteInput = KbMaterialMetadata & {
   productId?: string | null;
   brand: string;
   model: string;
@@ -266,7 +285,7 @@ export type KbQuoteWriteInput = {
   searchAliases?: string;
 };
 
-export type KbAssetWriteInput = {
+export type KbAssetWriteInput = KbMaterialMetadata & {
   assetHash?: string | null;
   filename: string;
   relativePath?: string;
