@@ -7,6 +7,21 @@ import { reviewQuery } from "./store.ts";
 import { ownerKey } from "./scheduler.ts";
 import { bad, conflict, fields, number, uuid, type Actor } from "./validation.ts";
 
+export const pendingSilentDrafts = `
+    FROM bot_silent_outbox o JOIN wa_accounts a ON a.workspace_id=o.workspace_id AND a.id=o.account_id
+    JOIN chat_threads t ON t.workspace_id=o.workspace_id AND t.id=o.thread_id AND t.wa_account_id=a.id
+    WHERE o.workspace_id=$1 AND o.owner_member_id=$2 AND a.member_id=$2 AND a.status='active' AND ${direct}
+      AND o.status IN ('draft_ready','needs_review') AND o.customer_id=t.customer_id
+      AND (o.audit_meta->>'manualDraft'='true' OR o.activity_epoch=t.activity_epoch)
+      AND o.audit_meta->>'bindingEpoch'=t.binding_epoch::text
+      AND o.audit_meta->>'aclEpoch'=a.acl_epoch::text
+      AND (o.audit_meta->>'manualDraft' IS DISTINCT FROM 'true' OR (
+        o.audit_meta->>'sourceRev'=t.source_rev::text AND NOT t.needs_reply AND t.last_message_at<=o.created_at
+        AND EXISTS (SELECT 1 FROM workspace_state ws WHERE ws.workspace_id=o.workspace_id
+          AND ws.data->'customers' @> jsonb_build_array(jsonb_build_object('id',t.customer_id,'disabled',false)))
+        AND NOT EXISTS (SELECT 1 FROM crm_profiles p WHERE p.workspace_id=o.workspace_id AND p.customer_id=o.customer_id
+          AND (p.do_not_contact OR p.archived_at IS NOT NULL))))`;
+
 const projection = `${reviewQuery}, sources AS (
   SELECT CASE WHEN i.kind='tag_suggestion' THEN 'crm_suggestion' ELSE 'crm_job_item' END AS source,
     i.id,i.kind,i.evidence_version AS version,NULL::uuid AS bot,40 AS priority,e.customer AS title,e.peer AS summary,
@@ -40,27 +55,16 @@ const projection = `${reviewQuery}, sources AS (
   SELECT 'silent_outbox',o.id::text,o.status,o.version::text,o.bot_id,12,left(o.peer_name,120),
     left(o.draft_text,160),o.scheduled_send_at,NULL,jsonb_build_object('threadId',t.id,'accountId',a.id,
       'peerName',o.peer_name,'customerId',o.customer_id,'platform',o.platform,'draftText',o.draft_text,
-      'language',o.language,'zhReference',o.zh_reference,'riskFlags',o.risk_flags,
-      'draftMeta',jsonb_build_object('zhReference',o.zh_reference,'riskFlags',o.risk_flags,'confidence',o.audit_meta->>'confidence'),
+      'language',o.language,'zhReference',o.zh_reference,'riskFlags',o.risk_flags,'proactive',o.audit_meta->'proactive',
+      'draftMeta',jsonb_build_object('zhReference',o.zh_reference,'riskFlags',o.risk_flags,'confidence',o.audit_meta->>'confidence',
+        'evidenceRefs',coalesce(o.audit_meta->'evidenceRefs','[]')),
       'waJid',a.wa_jid,'peerJid',o.peer_jid,'activityEpoch',o.activity_epoch,'dueAt',o.scheduled_send_at,
       'takeoverMode',a.takeover_mode,'deliveryChannel',a.takeover_policy->>'deliveryChannel',
       'autoSendEligible',coalesce(o.audit_meta->>'autoSendEligible'='true' AND o.audit_meta->>'policyVersion'=a.takeover_version::text,false),
       'autoSendStatus',o.audit_meta->>'autoSendStatus',
       'autoSendReason',o.audit_meta->>'autoSendReason','scheduledSendAt',o.scheduled_send_at,
       'overdueMinutes',floor(extract(epoch FROM now()-o.scheduled_send_at)/60))
-    FROM bot_silent_outbox o JOIN wa_accounts a ON a.workspace_id=o.workspace_id AND a.id=o.account_id
-    JOIN chat_threads t ON t.workspace_id=o.workspace_id AND t.id=o.thread_id AND t.wa_account_id=a.id
-    WHERE o.workspace_id=$1 AND o.owner_member_id=$2 AND a.member_id=$2 AND a.status='active' AND ${direct}
-      AND o.status IN ('draft_ready','needs_review') AND o.customer_id=t.customer_id
-      AND (o.audit_meta->>'manualDraft'='true' OR o.activity_epoch=t.activity_epoch)
-      AND o.audit_meta->>'bindingEpoch'=t.binding_epoch::text
-      AND o.audit_meta->>'aclEpoch'=a.acl_epoch::text
-      AND (o.audit_meta->>'manualDraft' IS DISTINCT FROM 'true' OR (
-        o.audit_meta->>'sourceRev'=t.source_rev::text AND NOT t.needs_reply AND t.last_message_at<=o.created_at
-        AND EXISTS (SELECT 1 FROM workspace_state ws WHERE ws.workspace_id=o.workspace_id
-          AND ws.data->'customers' @> jsonb_build_array(jsonb_build_object('id',t.customer_id,'disabled',false)))
-        AND NOT EXISTS (SELECT 1 FROM crm_profiles p WHERE p.workspace_id=o.workspace_id AND p.customer_id=o.customer_id
-          AND (p.do_not_contact OR p.archived_at IS NOT NULL))))
+    ${pendingSilentDrafts}
   UNION ALL
   SELECT 'decision',d.id::text,d.kind,d.version::text,d.bot_id,20,coalesce(left(d.payload->>'topic',100),left(d.reason,100)),
     left(d.reason,400),d.created_at,d.expires_at,jsonb_build_object('severity',d.payload->>'severity','version',d.version)

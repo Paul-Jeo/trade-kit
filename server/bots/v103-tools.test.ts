@@ -11,7 +11,7 @@ import { initialWorkspace } from "../../src/domain.ts";
 import { create } from "../../src/customers.ts";
 import { computeOverviewMetrics } from "../../src/overview-domain.ts";
 import { computeSnapshotDashboard } from "../../src/crm-dashboard.ts";
-import { VELA_CORE_TOOL_NAMES } from "../../src/bot-tools.ts";
+import { VELA_CORE_MAX_TURN_CALLS, VELA_CORE_TOOL_NAMES } from "../../src/bot-tools.ts";
 import { newCompany, saveCompany } from "../../src/companies.ts";
 import { NEW_BOT_CORE_GRANTS } from "../../src/bot-types.ts";
 
@@ -326,6 +326,87 @@ test("V103 core tools on isolated PostgreSQL", async t => {
       await run("vela_order_create",{companyId},403,randomUUID(),old.grantToken);
       await save(bot.coreGrants,200,privileged,2);
       await run("vela_chat_list_accounts",{},403,randomUUID(),old.grantToken);
+    });
+    await t.test("proactive replies are scoped, receipted manual drafts in both inbox views", async () => {
+      const tool = "vela_reply_propose", threadId = randomUUID(), other = randomUUID();
+      const draft = {text:"Would a smaller shipment help?",language:"en",zhReference:"小批量发货是否更合适？"};
+      const scoped = {...bot.coreGrants,writeMode:"propose",allowAllCompanies:false,companyIds:[companyId],
+        allowAllAccounts:false,accountIds:[accounts[0]],allowAllCustomers:false};
+      const save = (coreGrants:object,expectedScopeVersion:number) => call("/bots/profiles/"+bot.id+"/grants",headers,
+        {coreGrants,expectedScopeVersion},200,"PATCH");
+      const stale = await open();
+      const outside = (await run("vela_company_upsert",{name:"Other seller"},200,randomUUID(),stale.grantToken)).receipt.ids[0];
+      await run(tool,{...draft,customerId,companyId:outside},403,randomUUID(),stale.grantToken);
+      await save(scoped,3);
+      const {grantToken} = await open();
+      const propose = (args:object,status=200,opId:string=randomUUID()) => run(tool,{...draft,...args},status,opId,grantToken);
+      await db.query(`INSERT INTO chat_threads(id,workspace_id,wa_account_id,peer_jid,customer_id,last_direction,last_message_at)
+        VALUES($1,$2,$3,'buyer-a',$4,'out',now()-interval '3 days'),($5,$2,$6,'buyer-b',$4,'out',now()-interval '5 days')`,
+        [threadId,workspaceId,accounts[0],customer.id,other,accounts[1]]);
+      await db.query(`UPDATE wa_accounts SET takeover_mode='auto_guarded',takeover_bot_id=$2,
+        takeover_policy='{"deliveryChannel":"browser_native","silentActivation":{"enabled":true}}' WHERE id=$1`,[accounts[0],bot.id]);
+      await run(tool,{...draft,threadId},403,randomUUID(),stale.grantToken);
+      await propose({},400);
+      await propose({threadId,zhReference:" "},400);
+      await propose({threadId,reminderId:randomUUID()},400);
+      await propose({threadId,customerId},403);
+      await propose({threadId:other},403);
+      await propose({threadId,companyId:outside},403);
+      await propose({accountId:accounts[1],customerId:customer.id},403);
+      await member.run(tool,{...draft,threadId},403);
+      await db.query("UPDATE crm_profiles SET do_not_contact=true WHERE customer_id=$1",[customer.id]);
+      await propose({threadId},403);
+      await db.query("UPDATE crm_profiles SET do_not_contact=false WHERE customer_id=$1",[customer.id]);
+      assert.equal((await db.query("SELECT FROM bot_silent_outbox")).rowCount,0);
+
+      const target = {customerId:customer.id,companyId}, op = randomUUID();
+      const first = await propose(target,200,op);
+      assert.equal(first.receipt.status,"proposed");
+      assert.equal(first.result.data.threadId,threadId);
+      const replay = await propose(target,200,op);
+      assert.equal(replay.deduplicated,true);
+      assert.deepEqual(replay.result,first.result);
+      await propose({...target,text:"Changed"},409,op);
+      await propose({threadId},409);
+      const another = randomUUID();
+      await db.query(`INSERT INTO chat_threads(id,workspace_id,wa_account_id,peer_jid,customer_id,last_direction,last_message_at)
+        VALUES($1,$2,$3,'buyer-c',$4,'out',now()-interval '1 day')`,[another,workspaceId,accounts[0],customer.id]);
+      await propose(target,409);
+      await propose({threadId:another},409);
+      const inbox = async (query:string) => (await call("/bots/inbox?"+query,privileged)).data.items;
+      const items = await inbox("silentThreadId="+threadId);
+      assert.equal(items.length,1);
+      const [item] = items;
+      assert.equal(item.sourceKind,"silent_outbox");
+      assert.equal(item.sourceId,first.result.data.draftId);
+      assert.equal(item.subKind,"needs_review");
+      assert.equal(item.meta.proactive,true);
+      assert.equal(item.meta.draftText,draft.text);
+      assert.equal(item.meta.zhReference,draft.zhReference);
+      assert.equal(item.meta.autoSendEligible,false);
+      assert.equal(item.meta.autoSendStatus,null);
+      assert.ok((await inbox("botId="+bot.id)).some((v:{key:string}) => v.key===item.key));
+      assert.equal((await db.query("SELECT FROM bot_silent_outbox")).rowCount,1);
+      assert.deepEqual((await call("/bots/takeover/due-sends",headers)).data,[]);
+      await call("/bots/takeover/reserve-send/"+item.sourceId,headers,
+        {sourceKind:item.sourceKind,expectedDraftVersion:1,expectedActivityEpoch:0},409);
+      await call("/bots/inbox/mark",privileged,
+        {sourceKind:item.sourceKind,sourceKey:item.key,sourceVersion:item.sourceVersion,resolution:"rejected"});
+      assert.deepEqual(await inbox("silentThreadId="+threadId),[]);
+      await propose(target,409);
+      await propose({threadId});
+      await db.query("UPDATE chat_threads SET source_rev=source_rev+1 WHERE id=$1",[threadId]);
+      assert.deepEqual(await inbox("silentThreadId="+threadId),[]);
+      await save({...scoped,companyIds:[]},4);
+      await run(tool,{...draft,threadId},403,randomUUID(),(await open()).grantToken);
+      await save({...scoped,allowProposals:false},5);
+      await run(tool,{...draft,threadId},403,randomUUID(),(await open()).grantToken);
+    });
+    await t.test("a proactive reply cannot bypass the per-turn call limit", async () => {
+      const {grantToken} = await member.open();
+      for (let i=0;i<VELA_CORE_MAX_TURN_CALLS;i++)
+        await member.run("vela_chat_list_accounts",{},200,randomUUID(),grantToken);
+      await member.run("vela_reply_propose",{customerId,text:"Hello",language:"en",zhReference:"你好"},429,randomUUID(),grantToken);
     });
   } finally {
     await app.close();

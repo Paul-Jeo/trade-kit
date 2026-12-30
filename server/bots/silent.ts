@@ -1,8 +1,61 @@
 import type { PoolClient } from "pg";
-import type { BotSilentFollowupsResponse } from "../../src/bot-types.ts";
-import { computeDueFollowup, computeSilentDays } from "../../src/crm-domain.ts";
+import type { BotCoreGrants, BotSilentFollowupsResponse } from "../../src/bot-types.ts";
+import { computeDueFollowup, computeSilentDays, type CrmEvidenceRef } from "../../src/crm-domain.ts";
+import { deliveryMeta, direct, platformSql, validateDraft } from "../chat/takeover.ts";
+import type { WriteResult } from "./core.ts";
+import type { Source } from "./decisions.ts";
+import { pendingSilentDrafts } from "./inbox.ts";
 import { dayKey, ownerKey, policy, scheduleTimeZone } from "./scheduler.ts";
-import type { Actor } from "./validation.ts";
+import { bad, conflict, forbidden, type Actor } from "./validation.ts";
+
+export async function proposeFollowupTx(c: PoolClient, a: Actor, botId: string, g: BotCoreGrants,
+  accounts: string[], args: Record<string,unknown>, refs: (Source & {ref: CrmEvidenceRef})[]): Promise<WriteResult> {
+  const {threadId,customerId,accountId} = args;
+  const {text,language,zhReference,riskFlags,confidence} = validateDraft({
+    text:args.text,language:args.language,zhReference:args.zhReference });
+  if ((!threadId && !customerId) || !zhReference.trim()) bad();
+  const companyId = args.companyId ?? (!g.allowAllCompanies && g.companyIds.length === 1 ? g.companyIds[0] : null);
+  if (!g.allowAllCompanies && !companyId) forbidden();
+  const {rows} = await c.query(`SELECT t.id,t.customer_id,t.wa_account_id,t.peer_jid,t.peer_name,t.activity_epoch,
+      t.source_rev,t.binding_epoch,a.acl_epoch,a.takeover_policy,${platformSql} AS platform
+    FROM chat_threads t JOIN wa_accounts a ON a.workspace_id=t.workspace_id AND a.id=t.wa_account_id
+    JOIN workspace_state ws ON ws.workspace_id=t.workspace_id
+    WHERE t.workspace_id=$1 AND a.member_id=$2 AND a.id=ANY($3::uuid[]) AND a.status='active' AND ${direct}
+      AND ($4::uuid IS NULL OR t.id=$4) AND ($5::text IS NULL OR t.customer_id=$5) AND t.customer_id IS NOT NULL
+      AND NOT t.needs_reply AND t.last_message_at<=now()
+      AND ws.data->'customers' @> jsonb_build_array(jsonb_build_object('id',t.customer_id,'disabled',false))
+      AND ($6::text IS NULL OR EXISTS (SELECT FROM jsonb_array_elements(ws.data->'companies') v
+        WHERE v->>'id'=$6 AND v->>'disabled' IS DISTINCT FROM 'true'))
+      AND NOT EXISTS (SELECT FROM crm_profiles p WHERE p.workspace_id=t.workspace_id AND p.customer_id=t.customer_id
+        AND (p.archived_at IS NOT NULL OR p.do_not_contact))
+      AND NOT EXISTS (SELECT FROM chat_reply_reminders r WHERE r.workspace_id=t.workspace_id AND r.thread_id=t.id
+        AND r.status IN ('pending','due','draft_ready'))
+    ORDER BY t.id LIMIT 2 FOR UPDATE OF t FOR SHARE OF ws`,
+    [...ownerKey(a),accountId ? [accountId] : accounts,threadId,customerId,companyId]);
+  const ctx = rows[0];
+  if (!ctx || refs.some(r => r.accountId !== ctx.wa_account_id || r.threadId !== ctx.id ||
+    r.aclEpoch !== ctx.acl_epoch || r.bindingEpoch !== ctx.binding_epoch || r.sourceRev !== ctx.source_rev)) forbidden();
+  if (rows.length > 1) conflict();
+  // Customers are workspace-wide. Where orders identify sellers, require a matching seller.
+  if (companyId && (await c.query(`SELECT 1 FROM quote_heads h JOIN quote_revisions r USING(workspace_id,quote_id,revision)
+    WHERE h.workspace_id=$1 AND r.data#>>'{doc,customerPick,customerId}'=$2
+    HAVING count(*)>0 AND count(*) FILTER (WHERE r.data->>'companyId'=$3)=0`,
+    [ownerKey(a)[0],ctx.customer_id,companyId])).rowCount) forbidden();
+
+  // Serialize different threads for one owner with the same policy lock used by silent activation.
+  await policy(c,a);
+  if ((await c.query(`SELECT 1 ${pendingSilentDrafts} AND o.customer_id=$3 LIMIT 1`,
+    [...ownerKey(a),ctx.customer_id])).rowCount) conflict();
+  const meta = deliveryMeta("off",ctx.takeover_policy,ctx.platform,text,riskFlags);
+  const draft = (await c.query(`INSERT INTO bot_silent_outbox(workspace_id,owner_member_id,bot_id,account_id,thread_id,
+    customer_id,peer_jid,peer_name,platform,draft_text,zh_reference,language,risk_flags,activity_epoch,audit_meta,
+    scheduled_send_at,id,status) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,now(),gen_random_uuid(),'needs_review')
+    RETURNING id AS "draftId",version::float8 AS "draftVersion",thread_id AS "threadId",customer_id AS "customerId",status`,
+    [...ownerKey(a),botId,ctx.wa_account_id,ctx.id,ctx.customer_id,ctx.peer_jid,ctx.peer_name,ctx.platform,text,zhReference,
+      language,JSON.stringify(meta.riskFlags),ctx.activity_epoch,{...meta,manualDraft:true,proactive:true,confidence,companyId,
+        sourceRev:ctx.source_rev,aclEpoch:ctx.acl_epoch,bindingEpoch:ctx.binding_epoch,evidenceRefs:refs.map(r=>r.ref)}])).rows[0];
+  return {data:draft,status:"proposed",ids:[draft.draftId],mutatedScopes:["bots","chat"]};
+}
 
 export async function silentFollowups(c: PoolClient, a: Actor, now = new Date()): Promise<BotSilentFollowupsResponse> {
   const zone = scheduleTimeZone((await policy(c, a)).timeZone);
