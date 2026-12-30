@@ -68,7 +68,7 @@ export function assetsMiddleware(): Connect.NextHandleFunction {
             bytes: await readAssetPreview(store.pool, workspaceId, id)
               ?? (await buildPreview(id)).bytes,
           };
-      if (!["image/png", "image/jpeg", "image/webp"].includes(mime))
+      if (!["image/png", "image/jpeg", "image/webp", "image/gif"].includes(mime))
         throw new ApiError(400, "旧图片类型不受支持");
       res.statusCode = 200;
       res.setHeader("Content-Type", mime);

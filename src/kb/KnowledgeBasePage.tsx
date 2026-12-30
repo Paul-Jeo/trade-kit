@@ -1,20 +1,9 @@
 import {useCallback, useEffect, useMemo, useRef, useState} from 'react';
-import {
-  ArrowCounterClockwise,
-  CaretDown,
-  CaretRight,
-  LockSimple,
-  PencilSimple,
-  Prohibit,
-  Trash,
-  WarningCircle,
-} from '@phosphor-icons/react';
+import {WarningCircle} from '@phosphor-icons/react';
 import {
   LinearBookIcon,
   LinearExportIcon,
   LinearFolderIcon,
-  LinearPlusIcon,
-  LinearSearchIcon,
 } from '../shared/LinearIcons';
 import {
   DEFAULT_KB_GUARD_CONFIG,
@@ -26,10 +15,9 @@ import {
   type KbEntry,
   type KbEntryWriteInput,
   type KbExportBundle,
-  type KbFormulaMode,
+  type KbProductSyncResponse,
   type KbQuoteRow,
   type KbQuoteWriteInput,
-  type KbStockStatus,
   type KbWorkspaceResponse,
 } from '../kb-types';
 import {useSession} from '../shared/Accounts';
@@ -38,10 +26,9 @@ import {ModulePendingBadge} from '../shared/ModulePendingBadge';
 import {ShellRightPanelToggle} from '../shared/ShellRightPanelToggle';
 import {useStore} from '../shared/store-context';
 import {useUnsavedChanges} from '../shared/UnsavedChanges';
-import {Btn, Empty, HelpTip, IconBtn, Modal, preventImeSubmit} from '../shared/ui';
+import {Btn, HelpTip, Modal} from '../shared/ui';
 import {readableError} from '../shared/ui-errors';
 import {
-  computeQuotePreviewUsd,
   createKbAsset,
   createKbAssetsBatch,
   createKbEntry,
@@ -52,49 +39,26 @@ import {
   exportKbBundle,
   fetchKbWorkspace,
   patchKbCompanyConfig,
+  syncKbProducts,
   updateKbAsset,
   updateKbEntry,
   updateKbQuote,
+  uploadKbImageAsset,
 } from './kb-client';
 import {KbEntryEditor, type KbEditorTarget} from './KbEntryEditor';
+import {KbExternalTab} from './KbExternalTab';
 import {KbFolderImportModal} from './KbFolderImportModal';
+import {KbInternalTab, type KbConfigDraft} from './KbInternalTab';
+import {KbRecallTestPanel} from './KbRecallTestPanel';
 
-type KbTab = 'rules' | 'quotes' | 'facts' | 'assets';
-
-type ConfigDraft = {
-  fxRate: string;
-  markupPercent: string;
-  decimalPlaces: string;
-  defaultIncoterms: string;
-  colleagueWindowHours: string;
-  colleagueNames: string;
-  banTerms: string;
-};
+type KbTab = 'external' | 'internal';
 
 type DeleteTarget =
   | {type: 'entry'; item: KbEntry}
   | {type: 'quote'; item: KbQuoteRow}
   | {type: 'asset'; item: KbAsset};
 
-const FORMULA_LABELS: Record<KbFormulaMode, string> = {
-  markup: '成本加成',
-  direct_fx: '直除汇率',
-  fixed_usd: '固定美元',
-};
-
-const STOCK_META: Record<KbStockStatus, {label: string; tone: 'is-ok' | 'is-warn' | 'is-danger' | 'is-muted'}> = {
-  in_stock: {label: '有货', tone: 'is-ok'},
-  check_required: {label: '需核实', tone: 'is-warn'},
-  restricted: {label: '禁售', tone: 'is-danger'},
-  out: {label: '缺货', tone: 'is-muted'},
-};
-
-const POLICY_META: Record<KbAssetPolicy, {label: string; tone: 'is-ok' | 'is-danger'}> = {
-  allow: {label: '允许外发', tone: 'is-ok'},
-  forbidden: {label: '禁止外发', tone: 'is-danger'},
-};
-
-function configToDraft(config: KbCompanyConfig): ConfigDraft {
+function configToDraft(config: KbCompanyConfig): KbConfigDraft {
   const pricing = config.pricingConfig ?? DEFAULT_KB_PRICING_CONFIG;
   const guard = config.guardConfig ?? DEFAULT_KB_GUARD_CONFIG;
   const pct = Number(((pricing.defaultMarkupRate ?? 0) * 100).toFixed(4));
@@ -116,7 +80,7 @@ function splitListText(text: string): string[] {
     .filter(Boolean);
 }
 
-function sameDraft(a: ConfigDraft, b: ConfigDraft): boolean {
+function sameDraft(a: KbConfigDraft, b: KbConfigDraft): boolean {
   return (
     a.fxRate === b.fxRate &&
     a.markupPercent === b.markupPercent &&
@@ -126,13 +90,6 @@ function sameDraft(a: ConfigDraft, b: ConfigDraft): boolean {
     a.colleagueNames === b.colleagueNames &&
     a.banTerms === b.banTerms
   );
-}
-
-function formatCostPrice(row: KbQuoteRow): string {
-  if (row.costPrice === null || !Number.isFinite(row.costPrice)) return '—';
-  const currency = (row.costCurrency || 'CNY').toUpperCase();
-  const prefix = currency === 'CNY' ? '¥' : currency === 'USD' ? '$' : `${currency} `;
-  return `${prefix}${row.costPrice}`;
 }
 
 function sanitizeFilename(name: string): string {
@@ -184,25 +141,13 @@ export function KnowledgeBasePage() {
   const [workspace, setWorkspace] = useState<KbWorkspaceResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState('');
-  const [tab, setTab] = useState<KbTab>('rules');
+  const [tab, setTab] = useState<KbTab>('external');
+  const tabTouchedRef = useRef(false);
 
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const [configDraft, setConfigDraft] = useState<ConfigDraft | null>(null);
+  const [configDraft, setConfigDraft] = useState<KbConfigDraft | null>(null);
   const [savingConfig, setSavingConfig] = useState(false);
   const [configError, setConfigError] = useState('');
-
-  const [ruleQuery, setRuleQuery] = useState('');
-  const [showDeprecatedRules, setShowDeprecatedRules] = useState(false);
-
-  const [quoteQuery, setQuoteQuery] = useState('');
-  const [quoteStatusFilter, setQuoteStatusFilter] = useState<'all' | KbStockStatus>('all');
-
-  const [factQuery, setFactQuery] = useState('');
-  const [factTopicFilter, setFactTopicFilter] = useState('all');
-  const [showDeprecatedFacts, setShowDeprecatedFacts] = useState(false);
-
-  const [assetQuery, setAssetQuery] = useState('');
-  const [assetPolicyFilter, setAssetPolicyFilter] = useState<'all' | KbAssetPolicy>('all');
 
   const [editorTarget, setEditorTarget] = useState<KbEditorTarget | null>(null);
   const [importOpen, setImportOpen] = useState(false);
@@ -210,6 +155,8 @@ export function KnowledgeBasePage() {
   const [deleting, setDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState('');
   const [exporting, setExporting] = useState(false);
+  const [syncingProducts, setSyncingProducts] = useState(false);
+  const [syncResult, setSyncResult] = useState<KbProductSyncResponse | null>(null);
   const [togglingEntryId, setTogglingEntryId] = useState<string | null>(null);
   const [togglingAssetId, setTogglingAssetId] = useState<string | null>(null);
 
@@ -237,6 +184,16 @@ export function KnowledgeBasePage() {
       setWorkspace(next);
       setConfigDraft(configToDraft(next.company));
       setConfigError('');
+      if (!tabTouchedRef.current) {
+        const externalCount =
+          next.entries.filter(e => e.kind === 'fact').length +
+          next.assets.filter(a => a.sendPolicy === 'allow').length;
+        const internalCount =
+          next.entries.filter(e => e.kind === 'rule').length +
+          next.quotes.length +
+          next.assets.filter(a => a.sendPolicy === 'forbidden').length;
+        setTab(externalCount === 0 && internalCount > 0 ? 'internal' : 'external');
+      }
     } catch (err) {
       if (controller.signal.aborted || requestSeqRef.current !== seq) return;
       setLoadError(readableError(err instanceof Error ? err.message : '', '知识库暂时未能打开，请稍后重试。'));
@@ -248,19 +205,14 @@ export function KnowledgeBasePage() {
   }, []);
 
   useEffect(() => {
+    tabTouchedRef.current = false;
     setWorkspace(null);
     setConfigDraft(null);
     setSettingsOpen(false);
     setEditorTarget(null);
     setImportOpen(false);
     setDeleteTarget(null);
-    setRuleQuery('');
-    setQuoteQuery('');
-    setFactQuery('');
-    setFactTopicFilter('all');
-    setAssetQuery('');
-    setAssetPolicyFilter('all');
-    setQuoteStatusFilter('all');
+    setSyncResult(null);
     void loadWorkspace(company.id);
     return () => {
       activeAbortRef.current?.abort();
@@ -270,16 +222,12 @@ export function KnowledgeBasePage() {
   const pricingConfig = workspace?.company.pricingConfig ?? DEFAULT_KB_PRICING_CONFIG;
   const guardConfig = workspace?.company.guardConfig ?? DEFAULT_KB_GUARD_CONFIG;
 
-  const rules = useMemo(
-    () => (workspace?.entries ?? []).filter(entry => entry.kind === 'rule'),
-    [workspace],
-  );
-  const facts = useMemo(
-    () => (workspace?.entries ?? []).filter(entry => entry.kind === 'fact'),
-    [workspace],
-  );
+  const rules = useMemo(() => (workspace?.entries ?? []).filter(entry => entry.kind === 'rule'), [workspace]);
+  const facts = useMemo(() => (workspace?.entries ?? []).filter(entry => entry.kind === 'fact'), [workspace]);
   const quotes = workspace?.quotes ?? [];
   const assets = workspace?.assets ?? [];
+  const allowAssets = useMemo(() => assets.filter(asset => asset.sendPolicy === 'allow'), [assets]);
+  const forbiddenAssets = useMemo(() => assets.filter(asset => asset.sendPolicy === 'forbidden'), [assets]);
 
   const allTopics = useMemo(() => {
     const set = new Set<string>();
@@ -289,91 +237,16 @@ export function KnowledgeBasePage() {
     return [...set].sort((a, b) => a.localeCompare(b, 'zh-CN'));
   }, [workspace]);
 
-  const factTopics = useMemo(() => {
-    const set = new Set<string>();
-    for (const entry of facts) {
-      if (entry.topic.trim()) set.add(entry.topic.trim());
-    }
-    return [...set].sort((a, b) => a.localeCompare(b, 'zh-CN'));
-  }, [facts]);
-
-  const filteredRules = useMemo(() => {
-    const words = ruleQuery.trim().toLowerCase();
-    return rules
-      .filter(entry => {
-        if (!showDeprecatedRules && entry.status === 'deprecated') return false;
-        if (!words) return true;
-        return [entry.title, entry.topic, entry.content, entry.searchAliases, entry.sourceRef]
-          .join(' ')
-          .toLowerCase()
-          .includes(words);
-      })
-      .sort((a, b) => {
-        if (a.status !== b.status) return a.status === 'active' ? -1 : 1;
-        if (b.priority !== a.priority) return b.priority - a.priority;
-        return b.updatedAt.localeCompare(a.updatedAt);
-      });
-  }, [rules, ruleQuery, showDeprecatedRules]);
-
-  const filteredQuotes = useMemo(() => {
-    const words = quoteQuery.trim().toLowerCase();
-    return quotes.filter(row => {
-      if (quoteStatusFilter !== 'all' && row.stockStatus !== quoteStatusFilter) return false;
-      if (!words) return true;
-      return [row.brand, row.model, row.spec, row.category, row.restrictions, row.searchAliases, row.sourceRef]
-        .join(' ')
-        .toLowerCase()
-        .includes(words);
+  const mergeAssetIntoState = useCallback((asset: KbAsset, nextConfig: KbCompanyConfig) => {
+    setWorkspace(prev => {
+      if (!prev) return prev;
+      const merged = new Map<string, KbAsset>([[asset.id, asset]]);
+      for (const item of prev.assets) {
+        if (!merged.has(item.id)) merged.set(item.id, item);
+      }
+      return {...prev, company: nextConfig, assets: [...merged.values()]};
     });
-  }, [quotes, quoteQuery, quoteStatusFilter]);
-
-  const filteredFacts = useMemo(() => {
-    const words = factQuery.trim().toLowerCase();
-    return facts
-      .filter(entry => {
-        if (!showDeprecatedFacts && entry.status === 'deprecated') return false;
-        if (factTopicFilter !== 'all' && entry.topic !== factTopicFilter) return false;
-        if (!words) return true;
-        return [entry.title, entry.topic, entry.content, entry.searchAliases, entry.sourceRef]
-          .join(' ')
-          .toLowerCase()
-          .includes(words);
-      })
-      .sort((a, b) => {
-        if (a.status !== b.status) return a.status === 'active' ? -1 : 1;
-        if (b.priority !== a.priority) return b.priority - a.priority;
-        return b.updatedAt.localeCompare(a.updatedAt);
-      });
-  }, [facts, factQuery, factTopicFilter, showDeprecatedFacts]);
-
-  const groupedFacts = useMemo(() => {
-    const map = new Map<string, KbEntry[]>();
-    for (const item of filteredFacts) {
-      const key = item.topic.trim() || '未分类';
-      const list = map.get(key) ?? [];
-      list.push(item);
-      map.set(key, list);
-    }
-    return [...map.entries()].sort((a, b) => a[0].localeCompare(b[0], 'zh-CN'));
-  }, [filteredFacts]);
-
-  const filteredAssets = useMemo(() => {
-    const words = assetQuery.trim().toLowerCase();
-    return assets
-      .filter(asset => {
-        if (assetPolicyFilter !== 'all' && asset.sendPolicy !== assetPolicyFilter) return false;
-        if (!words) return true;
-        return [asset.filename, asset.relativePath, asset.title, asset.useCase, asset.cautionNote]
-          .join(' ')
-          .toLowerCase()
-          .includes(words);
-      })
-      .sort((a, b) => {
-        const order: Record<KbAssetPolicy, number> = {forbidden: 0, allow: 1};
-        if (order[a.sendPolicy] !== order[b.sendPolicy]) return order[a.sendPolicy] - order[b.sendPolicy];
-        return a.filename.localeCompare(b.filename, 'zh-CN');
-      });
-  }, [assets, assetQuery, assetPolicyFilter]);
+  }, []);
 
   const handleSaveConfig = async () => {
     if (!canEdit || !configDraft || !workspace || savingConfig) return;
@@ -489,14 +362,7 @@ export function KnowledgeBasePage() {
       notify('素材权限已更新');
     } else {
       const {asset, company: nextConfig} = await createKbAsset(company.id, input);
-      setWorkspace(prev => {
-        if (!prev) return prev;
-        const merged = new Map<string, KbAsset>([[asset.id, asset]]);
-        for (const item of prev.assets) {
-          if (!merged.has(item.id)) merged.set(item.id, item);
-        }
-        return {...prev, company: nextConfig, assets: [...merged.values()]};
-      });
+      mergeAssetIntoState(asset, nextConfig);
       notify('已登记素材');
     }
   };
@@ -515,6 +381,32 @@ export function KnowledgeBasePage() {
     notify(saved.length === 1 ? '已登记素材' : `已登记 ${saved.length} 份素材`);
   };
 
+  const handleUploadImage = async (payload: {
+    filename: string;
+    relativePath: string;
+    dataUrl: string;
+    sendPolicy: KbAssetPolicy;
+    cautionNote?: string;
+  }) => {
+    const res = await uploadKbImageAsset(company.id, payload);
+    mergeAssetIntoState(res.asset, res.company);
+    return res.asset;
+  };
+
+  const handleRegisterMetadataAsset = async (payload: {
+    filename: string;
+    relativePath: string;
+    sendPolicy: KbAssetPolicy;
+    cautionNote?: string;
+  }) => {
+    const res = await createKbAsset(company.id, {
+      ...payload,
+      assetHash: null,
+    });
+    mergeAssetIntoState(res.asset, res.company);
+    return res.asset;
+  };
+
   const handleToggleAssetPolicy = async (asset: KbAsset) => {
     const nextPolicy: KbAssetPolicy = asset.sendPolicy === 'allow' ? 'forbidden' : 'allow';
     setTogglingAssetId(asset.id);
@@ -528,7 +420,7 @@ export function KnowledgeBasePage() {
       if (updated.sendPolicy !== nextPolicy) {
         notify({text: '路径含禁发关键词，系统保持禁止外发', kind: 'info'});
       } else {
-        notify(nextPolicy === 'allow' ? '已设为允许外发' : '已设为禁止外发');
+        notify(nextPolicy === 'allow' ? '已设为对外可发' : '已设为内部禁发');
       }
     } catch (err) {
       notify({
@@ -537,6 +429,32 @@ export function KnowledgeBasePage() {
       });
     } finally {
       setTogglingAssetId(null);
+    }
+  };
+
+  const handleSyncProducts = async () => {
+    if (!canEdit || syncingProducts) return;
+    setSyncingProducts(true);
+    try {
+      const res = await syncKbProducts(company.id);
+      setSyncResult(res);
+      if (res.revisionBumped) {
+        await loadWorkspace(company.id);
+        notify(`已同步产品库 SKU（新增 ${res.insertedQuotes}，更新 ${res.updatedQuotes}）`);
+      } else {
+        notify(
+          res.skippedUnassigned > 0
+            ? `无新增变化；另有 ${res.skippedUnassigned} 个未指定归属工厂的产品已跳过`
+            : '产品库 SKU 已是最新，无需重复写入',
+        );
+      }
+    } catch (err) {
+      notify({
+        text: readableError(err instanceof Error ? err.message : '', '产品库同步未完成，请重试。'),
+        kind: 'error',
+      });
+    } finally {
+      setSyncingProducts(false);
     }
   };
 
@@ -549,11 +467,7 @@ export function KnowledgeBasePage() {
         const {company: nextConfig} = await deleteKbEntry(company.id, deleteTarget.item.id);
         setWorkspace(prev =>
           prev
-            ? {
-                ...prev,
-                company: nextConfig,
-                entries: prev.entries.filter(item => item.id !== deleteTarget.item.id),
-              }
+            ? {...prev, company: nextConfig, entries: prev.entries.filter(item => item.id !== deleteTarget.item.id)}
             : prev,
         );
         notify('已删除该条目');
@@ -561,11 +475,7 @@ export function KnowledgeBasePage() {
         const {company: nextConfig} = await deleteKbQuote(company.id, deleteTarget.item.id);
         setWorkspace(prev =>
           prev
-            ? {
-                ...prev,
-                company: nextConfig,
-                quotes: prev.quotes.filter(item => item.id !== deleteTarget.item.id),
-              }
+            ? {...prev, company: nextConfig, quotes: prev.quotes.filter(item => item.id !== deleteTarget.item.id)}
             : prev,
         );
         notify('已删除该产品报价');
@@ -573,11 +483,7 @@ export function KnowledgeBasePage() {
         const {company: nextConfig} = await deleteKbAsset(company.id, deleteTarget.item.id);
         setWorkspace(prev =>
           prev
-            ? {
-                ...prev,
-                company: nextConfig,
-                assets: prev.assets.filter(item => item.id !== deleteTarget.item.id),
-              }
+            ? {...prev, company: nextConfig, assets: prev.assets.filter(item => item.id !== deleteTarget.item.id)}
             : prev,
         );
         notify('已删除该素材记录');
@@ -611,6 +517,9 @@ export function KnowledgeBasePage() {
   const prefixModeLabel = workspace?.skill.prefixMode === 'indexed' ? '按主题召回' : '全量常驻';
   const budgetRatio = budgetChars > 0 ? estimatedChars / budgetChars : 0;
 
+  const externalCount = facts.filter(f => f.status === 'active').length + allowAssets.length;
+  const internalCount = rules.filter(r => r.status === 'active').length + quotes.length + forbiddenAssets.length;
+
   return (
     <div className="page kb-page">
       <header className="page-heading kb-heading">
@@ -618,7 +527,7 @@ export function KnowledgeBasePage() {
           <LinearBookIcon size={16} />
           <h1>
             知识库
-            <HelpTip text="按当前公司独立维护业务红线、产品报价、市场问答与外发素材。" />
+            <HelpTip text="按当前公司维护对外业务知识、产品素材、内部报价底线与风控红线。" />
           </h1>
           <span className="kb-company-tag" title={`当前公司：${company.name}`}>
             {company.name}
@@ -636,19 +545,19 @@ export function KnowledgeBasePage() {
             </div>
           )}
           <div className="row-actions">
-            <ModulePendingBadge module="kb" onNotify={notify}/>
+            <ModulePendingBadge module="kb" onNotify={notify} />
             <Btn disabled={loading || exporting || !workspace} onClick={() => void handleExport()}>
               <LinearExportIcon size={14} />
               {exporting ? '导出中…' : '导出资料'}
             </Btn>
             {!canEdit && <span className="muted">仅管理员可修改</span>}
-            {canEdit && tab !== 'assets' && (
+            {canEdit && (
               <Btn primary disabled={loading || !workspace} onClick={() => setImportOpen(true)}>
                 <LinearFolderIcon size={14} />
                 导入本地文件夹
               </Btn>
             )}
-            <ShellRightPanelToggle placement="header"/>
+            <ShellRightPanelToggle placement="header" />
           </div>
         </div>
       </header>
@@ -668,624 +577,116 @@ export function KnowledgeBasePage() {
           <p>正在读取“{company.name}”的知识库…</p>
         </section>
       ) : workspace ? (
-        <section className="kb-surface">
-          <div className="kb-tabbar" role="tablist" aria-label="知识库分类">
-            <button
-              type="button"
-              role="tab"
-              aria-selected={tab === 'rules'}
-              className={`kb-tab${tab === 'rules' ? ' is-active' : ''}`}
-              onClick={() => setTab('rules')}
-            >
-              <span>业务红线</span>
-              <span className="kb-tab-count kb-num">{rules.filter(r => r.status === 'active').length}</span>
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={tab === 'quotes'}
-              className={`kb-tab${tab === 'quotes' ? ' is-active' : ''}`}
-              onClick={() => setTab('quotes')}
-            >
-              <span>产品与报价表</span>
-              <span className="kb-tab-count kb-num">{quotes.length}</span>
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={tab === 'facts'}
-              className={`kb-tab${tab === 'facts' ? ' is-active' : ''}`}
-              onClick={() => setTab('facts')}
-            >
-              <span>市场与问答</span>
-              <span className="kb-tab-count kb-num">{facts.filter(f => f.status === 'active').length}</span>
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={tab === 'assets'}
-              className={`kb-tab${tab === 'assets' ? ' is-active' : ''}`}
-              onClick={() => setTab('assets')}
-            >
-              <span>素材与防误发</span>
-              <span className="kb-tab-count kb-num">{assets.length}</span>
-            </button>
-          </div>
-
-          {tab === 'rules' && configDraft && (
-            <div className="kb-tabpanel" role="tabpanel" aria-label="业务红线">
-              <div className="kb-settings-strip">
-                <button
-                  type="button"
-                  className="kb-settings-toggle"
-                  aria-expanded={settingsOpen}
-                  onClick={() => setSettingsOpen(open => !open)}
-                >
-                  <span className="kb-settings-toggle-left">
-                    {settingsOpen ? <CaretDown size={14} aria-hidden="true" /> : <CaretRight size={14} aria-hidden="true" />}
-                    <strong>报价公式与防撞单设置</strong>
-                    {configDirty && <span className="kb-pill is-warn">有未保存修改</span>}
-                  </span>
-                  <span className="kb-settings-summary kb-num">
-                    汇率 {pricingConfig.fxRate} · 加成 {(pricingConfig.defaultMarkupRate * 100).toFixed(1)}% ·{' '}
-                    {pricingConfig.decimalPlaces} 位小数 · {pricingConfig.defaultIncoterms} · 防撞单{' '}
-                    {guardConfig.colleagueWindowHours}h
-                  </span>
-                </button>
-
-                {settingsOpen && (
-                  <form
-                    className="kb-settings-form"
-                    onKeyDown={preventImeSubmit}
-                    onSubmit={e => {
-                      e.preventDefault();
-                      void handleSaveConfig();
-                    }}
-                  >
-                    {configError && (
-                      <div className="kb-inline-error" role="alert">
-                        <WarningCircle size={15} weight="fill" aria-hidden="true" />
-                        <span>{configError}</span>
-                      </div>
-                    )}
-
-                    <div className="kb-settings-grid">
-                      <label className="form-field">
-                        <span>参考汇率（CNY / USD）</span>
-                        <input
-                          type="text"
-                          inputMode="decimal"
-                          readOnly={!canEdit || savingConfig}
-                          value={configDraft.fxRate}
-                          onChange={e => setConfigDraft({...configDraft, fxRate: e.target.value})}
-                        />
-                      </label>
-                      <label className="form-field">
-                        <span>默认利润率（%）</span>
-                        <input
-                          type="text"
-                          inputMode="decimal"
-                          readOnly={!canEdit || savingConfig}
-                          value={configDraft.markupPercent}
-                          onChange={e => setConfigDraft({...configDraft, markupPercent: e.target.value})}
-                        />
-                      </label>
-                      <label className="form-field">
-                        <span>报价小数位</span>
-                        <input
-                          type="number"
-                          min={0}
-                          max={6}
-                          inputMode="numeric"
-                          readOnly={!canEdit || savingConfig}
-                          value={configDraft.decimalPlaces}
-                          onChange={e => setConfigDraft({...configDraft, decimalPlaces: e.target.value})}
-                        />
-                      </label>
-                      <label className="form-field">
-                        <span>默认贸易条款</span>
-                        <input
-                          readOnly={!canEdit || savingConfig}
-                          value={configDraft.defaultIncoterms}
-                          onChange={e => setConfigDraft({...configDraft, defaultIncoterms: e.target.value})}
-                          placeholder="FOB China"
-                        />
-                      </label>
-                      <label className="form-field">
-                        <span>同事防撞单（小时）</span>
-                        <input
-                          type="number"
-                          min={0}
-                          max={720}
-                          inputMode="numeric"
-                          readOnly={!canEdit || savingConfig}
-                          value={configDraft.colleagueWindowHours}
-                          onChange={e => setConfigDraft({...configDraft, colleagueWindowHours: e.target.value})}
-                        />
-                      </label>
-                      <label className="form-field kb-settings-wide">
-                        <span>同事姓名列表（逗号分隔）</span>
-                        <input
-                          readOnly={!canEdit || savingConfig}
-                          value={configDraft.colleagueNames}
-                          onChange={e => setConfigDraft({...configDraft, colleagueNames: e.target.value})}
-                          placeholder="例如：张伟, 李敏"
-                        />
-                      </label>
-                      <label className="form-field kb-settings-wide">
-                        <span>对外禁用词（逗号分隔）</span>
-                        <input
-                          readOnly={!canEdit || savingConfig}
-                          value={configDraft.banTerms}
-                          onChange={e => setConfigDraft({...configDraft, banTerms: e.target.value})}
-                          placeholder="例如：成本底价, 内部出厂价"
-                        />
-                      </label>
-                    </div>
-
-                    {canEdit && <div className="kb-settings-actions">
-                      {configDirty && savedConfigDraft && (
-                        <Btn
-                          quiet
-                          disabled={savingConfig}
-                          onClick={() => {
-                            setConfigDraft(savedConfigDraft);
-                            setConfigError('');
-                          }}
-                        >
-                          撤销修改
-                        </Btn>
-                      )}
-                      <Btn type="submit" disabled={savingConfig || !configDirty}>
-                        {savingConfig ? '保存中…' : '保存规则设置'}
-                      </Btn>
-                    </div>}
-                  </form>
-                )}
-              </div>
-
-              <div className="kb-toolbar">
-                <div className="kb-toolbar-left">
-                  <label className="library-search kb-search">
-                    <LinearSearchIcon size={14} />
-                    <input
-                      type="search"
-                      value={ruleQuery}
-                      onChange={e => setRuleQuery(e.target.value)}
-                      placeholder="红线标题、主题或正文"
-                      aria-label="搜索业务红线"
-                    />
-                  </label>
-                  <label className="kb-check-inline">
-                    <input
-                      type="checkbox"
-                      checked={showDeprecatedRules}
-                      onChange={e => setShowDeprecatedRules(e.target.checked)}
-                    />
-                    <span>显示已废弃</span>
-                  </label>
-                </div>
-                <div className="kb-toolbar-right">
-                  <span className="kb-count-pill kb-num">{filteredRules.length} 条</span>
-                  {canEdit && <Btn onClick={() => setEditorTarget({type: 'entry', kind: 'rule'})}>
-                    <LinearPlusIcon size={14} />
-                    新增红线
-                  </Btn>}
-                </div>
-              </div>
-
-              {!rules.length ? (
-                <Empty title="还没有录入业务红线">
-                  {canEdit && <div className="row-actions kb-empty-actions">
-                    <Btn onClick={() => setEditorTarget({type: 'entry', kind: 'rule'})}>新增红线</Btn>
-                    <Btn onClick={() => setImportOpen(true)}>导入本地文件夹</Btn>
-                  </div>}
-                </Empty>
-              ) : !filteredRules.length ? (
-                <Empty title="没有符合条件的业务红线">
-                  <Btn
-                    onClick={() => {
-                      setRuleQuery('');
-                      setShowDeprecatedRules(true);
-                    }}
-                  >
-                    重置筛选
-                  </Btn>
-                </Empty>
-              ) : (
-                <ul className="kb-entry-list">
-                  {filteredRules.map(entry => (
-                    <EntryRow
-                      key={entry.id}
-                      entry={entry}
-                      toggling={togglingEntryId === entry.id}
-                      onEdit={() => setEditorTarget({type: 'entry', kind: 'rule', existing: entry})}
-                      onToggleStatus={() => void handleToggleEntryStatus(entry)}
-                      onDelete={() => {
-                        setDeleteError('');
-                        setDeleteTarget({type: 'entry', item: entry});
-                      }}
-                    />
-                  ))}
-                </ul>
-              )}
+        <div className="kb-workbench-grid">
+          <section className="kb-surface">
+            <div className="kb-tabbar" role="tablist" aria-label="知识库分级视图">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={tab === 'external'}
+                className={`kb-tab${tab === 'external' ? ' is-active' : ''}`}
+                onClick={() => {
+                  tabTouchedRef.current = true;
+                  setTab('external');
+                }}
+              >
+                <span className="kb-tab-dot is-ok" aria-hidden="true" />
+                <span>对外业务知识与产品素材</span>
+                <span className="kb-tab-count kb-num">{externalCount}</span>
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={tab === 'internal'}
+                className={`kb-tab${tab === 'internal' ? ' is-active' : ''}`}
+                onClick={() => {
+                  tabTouchedRef.current = true;
+                  setTab('internal');
+                }}
+              >
+                <span className="kb-tab-dot is-danger" aria-hidden="true" />
+                <span>内部报价底线与风控红线</span>
+                <span className="kb-tab-count kb-num">{internalCount}</span>
+              </button>
             </div>
-          )}
 
-          {tab === 'quotes' && (
-            <div className="kb-tabpanel" role="tabpanel" aria-label="产品与报价表">
-              <div className="kb-caution-strip" role="note">
-                <LockSimple size={14} aria-hidden="true" />
-                <span>内部成本仅用于核算报价，绝不直接向客户发送。</span>
-              </div>
+            {tab === 'external' && (
+              <KbExternalTab
+                canEdit={canEdit}
+                pricingConfig={pricingConfig}
+                facts={facts}
+                quotes={quotes}
+                allowAssets={allowAssets}
+                allAssets={assets}
+                syncingProducts={syncingProducts}
+                syncResult={syncResult}
+                togglingEntryId={togglingEntryId}
+                togglingAssetId={togglingAssetId}
+                onSyncProducts={handleSyncProducts}
+                onOpenEditor={setEditorTarget}
+                onOpenImport={() => setImportOpen(true)}
+                onToggleEntryStatus={handleToggleEntryStatus}
+                onToggleAssetPolicy={handleToggleAssetPolicy}
+                onUploadImage={handleUploadImage}
+                onRegisterMetadataAsset={handleRegisterMetadataAsset}
+                onDeleteEntry={entry => {
+                  setDeleteError('');
+                  setDeleteTarget({type: 'entry', item: entry});
+                }}
+                onDeleteAsset={asset => {
+                  setDeleteError('');
+                  setDeleteTarget({type: 'asset', item: asset});
+                }}
+              />
+            )}
 
-              <div className="kb-toolbar">
-                <div className="kb-toolbar-left">
-                  <label className="library-search kb-search">
-                    <LinearSearchIcon size={14} />
-                    <input
-                      type="search"
-                      value={quoteQuery}
-                      onChange={e => setQuoteQuery(e.target.value)}
-                      placeholder="品牌、型号或规格"
-                      aria-label="搜索产品与报价"
-                    />
-                  </label>
-                  <select
-                    className="kb-select-inline"
-                    aria-label="按供应状态筛选"
-                    value={quoteStatusFilter}
-                    onChange={e => setQuoteStatusFilter(e.target.value as 'all' | KbStockStatus)}
-                  >
-                    <option value="all">全部状态</option>
-                    <option value="in_stock">有货</option>
-                    <option value="check_required">需核实</option>
-                    <option value="restricted">禁售 / 限区</option>
-                    <option value="out">缺货</option>
-                  </select>
-                </div>
-                <div className="kb-toolbar-right">
-                  <span className="kb-count-pill kb-num">{filteredQuotes.length} 条</span>
-                  {canEdit && <Btn onClick={() => setEditorTarget({type: 'quote'})}>
-                    <LinearPlusIcon size={14} />
-                    新增报价
-                  </Btn>}
-                </div>
-              </div>
+            {tab === 'internal' && (
+              <KbInternalTab
+                canEdit={canEdit}
+                pricingConfig={pricingConfig}
+                guardConfig={guardConfig}
+                configDraft={configDraft}
+                savedConfigDraft={savedConfigDraft}
+                configDirty={configDirty}
+                settingsOpen={settingsOpen}
+                savingConfig={savingConfig}
+                configError={configError}
+                rules={rules}
+                quotes={quotes}
+                forbiddenAssets={forbiddenAssets}
+                syncingProducts={syncingProducts}
+                togglingEntryId={togglingEntryId}
+                togglingAssetId={togglingAssetId}
+                onToggleSettings={() => setSettingsOpen(open => !open)}
+                onChangeConfigDraft={setConfigDraft}
+                onRevertConfig={() => {
+                  if (savedConfigDraft) setConfigDraft(savedConfigDraft);
+                  setConfigError('');
+                }}
+                onSaveConfig={handleSaveConfig}
+                onSyncProducts={handleSyncProducts}
+                onOpenEditor={setEditorTarget}
+                onOpenImport={() => setImportOpen(true)}
+                onToggleEntryStatus={handleToggleEntryStatus}
+                onToggleAssetPolicy={handleToggleAssetPolicy}
+                onDeleteEntry={entry => {
+                  setDeleteError('');
+                  setDeleteTarget({type: 'entry', item: entry});
+                }}
+                onDeleteQuote={quote => {
+                  setDeleteError('');
+                  setDeleteTarget({type: 'quote', item: quote});
+                }}
+                onDeleteAsset={asset => {
+                  setDeleteError('');
+                  setDeleteTarget({type: 'asset', item: asset});
+                }}
+              />
+            )}
+          </section>
 
-              {!quotes.length ? (
-                <Empty title="还没有产品报价表">
-                  {canEdit && <div className="row-actions kb-empty-actions">
-                    <Btn onClick={() => setEditorTarget({type: 'quote'})}>新增报价</Btn>
-                    <Btn onClick={() => setImportOpen(true)}>导入本地文件夹</Btn>
-                  </div>}
-                </Empty>
-              ) : !filteredQuotes.length ? (
-                <Empty title="没有匹配的产品报价">
-                  <Btn
-                    onClick={() => {
-                      setQuoteQuery('');
-                      setQuoteStatusFilter('all');
-                    }}
-                  >
-                    清除筛选
-                  </Btn>
-                </Empty>
-              ) : (
-                <div className="workbench-table-scroll">
-                  <table className="kb-table kb-quote-table">
-                    <thead>
-                      <tr>
-                        <th scope="col">品牌 / 型号</th>
-                        <th scope="col">规格与限制</th>
-                        <th scope="col">计价方式</th>
-                        <th scope="col" className="kb-col-num">
-                          内部成本
-                        </th>
-                        <th scope="col" className="kb-col-num">
-                          参考美元价（{pricingConfig.defaultIncoterms || 'FOB'}）
-                        </th>
-                        <th scope="col">状态</th>
-                        {canEdit && <th scope="col" className="kb-col-ops">
-                          <span className="visually-hidden">操作</span>
-                        </th>}
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {filteredQuotes.map(row => {
-                        const preview = computeQuotePreviewUsd(row, pricingConfig);
-                        const stock = STOCK_META[row.stockStatus] ?? STOCK_META.check_required;
-                        return (
-                          <tr key={row.id}>
-                            <td>
-                              <div className="kb-cell-primary">
-                                <strong>
-                                  {row.brand} · {row.model}
-                                </strong>
-                                {row.category && <small>{row.category}</small>}
-                              </div>
-                            </td>
-                            <td>
-                              <div className="kb-cell-spec">
-                                <span>{row.spec || '—'}</span>
-                                {row.restrictions && <small className="kb-restriction-note">限制：{row.restrictions}</small>}
-                                {row.sourceRef && <small className="kb-source-note">{row.sourceRef}</small>}
-                              </div>
-                            </td>
-                            <td className="kb-cell-nowrap">{FORMULA_LABELS[row.formulaMode] ?? row.formulaMode}</td>
-                            <td className="kb-col-num">
-                              <div className="kb-num-stack">
-                                <span>{formatCostPrice(row)}</span>
-                                {row.unit && <small>/{row.unit}</small>}
-                              </div>
-                            </td>
-                            <td className="kb-col-num">
-                              <div className="kb-num-stack">
-                                <strong className="kb-usd-price">{preview.formattedUsd}</strong>
-                                <small>{preview.formulaLabel}</small>
-                              </div>
-                            </td>
-                            <td>
-                              <span className={`kb-pill ${stock.tone}`}>{stock.label}</span>
-                            </td>
-                            {canEdit && <td className="kb-col-ops">
-                              <span className="row-actions">
-                                <IconBtn
-                                  label={`编辑 ${row.brand} ${row.model}`}
-                                  onClick={() => setEditorTarget({type: 'quote', existing: row})}
-                                >
-                                  <PencilSimple size={15} aria-hidden="true" />
-                                </IconBtn>
-                                <IconBtn
-                                  label={`删除 ${row.brand} ${row.model}`}
-                                  onClick={() => {
-                                    setDeleteError('');
-                                    setDeleteTarget({type: 'quote', item: row});
-                                  }}
-                                >
-                                  <Trash size={15} aria-hidden="true" />
-                                </IconBtn>
-                              </span>
-                            </td>}
-                          </tr>
-                        );
-                      })}
-                    </tbody>
-                  </table>
-                </div>
-              )}
-            </div>
-          )}
-
-          {tab === 'facts' && (
-            <div className="kb-tabpanel" role="tabpanel" aria-label="市场与问答">
-              <div className="kb-toolbar">
-                <div className="kb-toolbar-left">
-                  <select
-                    className="kb-select-inline"
-                    aria-label="按主题筛选"
-                    value={factTopicFilter}
-                    onChange={e => setFactTopicFilter(e.target.value)}
-                  >
-                    <option value="all">全部主题（{factTopics.length}）</option>
-                    {factTopics.map(topic => (
-                      <option key={topic} value={topic}>
-                        {topic}
-                      </option>
-                    ))}
-                  </select>
-                  <label className="library-search kb-search">
-                    <LinearSearchIcon size={14} />
-                    <input
-                      type="search"
-                      value={factQuery}
-                      onChange={e => setFactQuery(e.target.value)}
-                      placeholder="问答标题、正文或关键词"
-                      aria-label="搜索市场与问答"
-                    />
-                  </label>
-                  <label className="kb-check-inline">
-                    <input
-                      type="checkbox"
-                      checked={showDeprecatedFacts}
-                      onChange={e => setShowDeprecatedFacts(e.target.checked)}
-                    />
-                    <span>显示已废弃</span>
-                  </label>
-                </div>
-                <div className="kb-toolbar-right">
-                  <span className="kb-count-pill kb-num">{filteredFacts.length} 条</span>
-                  {canEdit && <Btn onClick={() => setEditorTarget({type: 'entry', kind: 'fact'})}>
-                    <LinearPlusIcon size={14} />
-                    新增问答
-                  </Btn>}
-                </div>
-              </div>
-
-              {!facts.length ? (
-                <Empty title="还没有市场与常见问答">
-                  {canEdit && <div className="row-actions kb-empty-actions">
-                    <Btn onClick={() => setEditorTarget({type: 'entry', kind: 'fact'})}>新增问答</Btn>
-                    <Btn onClick={() => setImportOpen(true)}>导入本地文件夹</Btn>
-                  </div>}
-                </Empty>
-              ) : !filteredFacts.length ? (
-                <Empty title="没有符合条件的市场与问答">
-                  <Btn
-                    onClick={() => {
-                      setFactQuery('');
-                      setFactTopicFilter('all');
-                      setShowDeprecatedFacts(true);
-                    }}
-                  >
-                    重置筛选
-                  </Btn>
-                </Empty>
-              ) : (
-                <div className="kb-topic-groups">
-                  {groupedFacts.map(([topic, items]) => (
-                    <section key={topic} className="kb-topic-group">
-                      <header className="kb-topic-head">
-                        <h3>{topic}</h3>
-                        <span className="kb-num">{items.length} 条</span>
-                      </header>
-                      <ul className="kb-entry-list">
-                        {items.map(entry => (
-                          <EntryRow
-                            key={entry.id}
-                            entry={entry}
-                            hideTopic
-                            toggling={togglingEntryId === entry.id}
-                            onEdit={() => setEditorTarget({type: 'entry', kind: 'fact', existing: entry})}
-                            onToggleStatus={() => void handleToggleEntryStatus(entry)}
-                            onDelete={() => {
-                              setDeleteError('');
-                              setDeleteTarget({type: 'entry', item: entry});
-                            }}
-                          />
-                        ))}
-                      </ul>
-                    </section>
-                  ))}
-                </div>
-              )}
-            </div>
-          )}
-
-          {tab === 'assets' && (
-            <div className="kb-tabpanel" role="tabpanel" aria-label="素材与防误发">
-              <div className="kb-toolbar">
-                <div className="kb-toolbar-left">
-                  <select
-                    className="kb-select-inline"
-                    aria-label="按外发权限筛选"
-                    value={assetPolicyFilter}
-                    onChange={e => setAssetPolicyFilter(e.target.value as 'all' | KbAssetPolicy)}
-                  >
-                    <option value="all">全部权限</option>
-                    <option value="allow">允许外发</option>
-                    <option value="forbidden">禁止外发</option>
-                  </select>
-                  <label className="library-search kb-search">
-                    <LinearSearchIcon size={14} />
-                    <input
-                      type="search"
-                      value={assetQuery}
-                      onChange={e => setAssetQuery(e.target.value)}
-                      placeholder="文件名、路径或用途"
-                      aria-label="搜索素材"
-                    />
-                  </label>
-                </div>
-                <div className="kb-toolbar-right">
-                  <span className="kb-count-pill kb-num">{filteredAssets.length} 份</span>
-                  {canEdit && assets.length > 0 && (
-                    <Btn primary onClick={() => setEditorTarget({type: 'asset'})}>
-                      <LinearPlusIcon size={14} />
-                      登记素材
-                    </Btn>
-                  )}
-                </div>
-              </div>
-
-              {!assets.length ? (
-                <Empty title="还没有登记素材">
-                  {canEdit && <div className="row-actions kb-empty-actions">
-                    <Btn primary onClick={() => setEditorTarget({type: 'asset'})}>
-                      <LinearPlusIcon size={14} />
-                      登记素材
-                    </Btn>
-                  </div>}
-                </Empty>
-              ) : !filteredAssets.length ? (
-                <Empty title="没有匹配的素材记录">
-                  <Btn
-                    onClick={() => {
-                      setAssetQuery('');
-                      setAssetPolicyFilter('all');
-                    }}
-                  >
-                    清除筛选
-                  </Btn>
-                </Empty>
-              ) : (
-                <div className="workbench-table-scroll">
-                  <table className="kb-table kb-asset-table">
-                    <thead>
-                      <tr>
-                        <th scope="col">文件名与路径</th>
-                        <th scope="col">用途说明</th>
-                        <th scope="col">外发权限</th>
-                        <th scope="col">备注</th>
-                        {canEdit && <th scope="col" className="kb-col-ops">
-                          <span className="visually-hidden">操作</span>
-                        </th>}
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {filteredAssets.map(asset => {
-                        const policy = POLICY_META[asset.sendPolicy] ?? POLICY_META.forbidden;
-                        return (
-                          <tr key={asset.id} className={asset.sendPolicy === 'forbidden' ? 'is-forbidden-row' : ''}>
-                            <td>
-                              <div className="kb-cell-primary">
-                                <strong>{asset.title || asset.filename}</strong>
-                                <span className="kb-path-mono" title={asset.relativePath || asset.filename}>
-                                  {asset.relativePath || asset.filename}
-                                </span>
-                              </div>
-                            </td>
-                            <td>{asset.useCase || <span className="muted">—</span>}</td>
-                            <td>
-                              <button
-                                type="button"
-                                disabled={!canEdit || togglingAssetId === asset.id}
-                                className={`kb-pill kb-pill-toggle ${policy.tone}`}
-                                title={canEdit ? "点击切换允许 / 禁止外发" : policy.label}
-                                onClick={() => void handleToggleAssetPolicy(asset)}
-                              >
-                                {asset.sendPolicy === 'forbidden' && <Prohibit size={12} aria-hidden="true" />}
-                                {policy.label}
-                              </button>
-                            </td>
-                            <td>
-                              {asset.cautionNote ? (
-                                <span className={asset.sendPolicy === 'forbidden' ? 'kb-caution-danger' : ''}>
-                                  {asset.cautionNote}
-                                </span>
-                              ) : (
-                                <span className="muted">—</span>
-                              )}
-                            </td>
-                            {canEdit && <td className="kb-col-ops">
-                              <span className="row-actions">
-                                <IconBtn
-                                  label={`编辑 ${asset.filename}`}
-                                  onClick={() => setEditorTarget({type: 'asset', existing: asset})}
-                                >
-                                  <PencilSimple size={15} aria-hidden="true" />
-                                </IconBtn>
-                                <IconBtn
-                                  label={`删除 ${asset.filename}`}
-                                  onClick={() => {
-                                    setDeleteError('');
-                                    setDeleteTarget({type: 'asset', item: asset});
-                                  }}
-                                >
-                                  <Trash size={15} aria-hidden="true" />
-                                </IconBtn>
-                              </span>
-                            </td>}
-                          </tr>
-                        );
-                      })}
-                    </tbody>
-                  </table>
-                </div>
-              )}
-            </div>
-          )}
-        </section>
+          <KbRecallTestPanel companyId={company.id} canEdit={canEdit} />
+        </div>
       ) : null}
 
       {editorTarget && (
@@ -1349,64 +750,5 @@ export function KnowledgeBasePage() {
         </Modal>
       )}
     </div>
-  );
-}
-
-function EntryRow({
-  entry,
-  hideTopic = false,
-  toggling,
-  onEdit,
-  onToggleStatus,
-  onDelete,
-}: {
-  entry: KbEntry;
-  hideTopic?: boolean;
-  toggling: boolean;
-  onEdit: () => void;
-  onToggleStatus: () => void;
-  onDelete: () => void;
-}) {
-  const canEdit = useSession().user.role === 'admin';
-  const isDeprecated = entry.status === 'deprecated';
-  return (
-    <li className={`kb-entry-row${isDeprecated ? ' is-deprecated' : ''}`}>
-      <div className="kb-entry-main">
-        <div className="kb-entry-head">
-          <strong>{entry.title}</strong>
-          {!hideTopic && entry.topic && <span className="kb-pill is-neutral">{entry.topic}</span>}
-          <span className="kb-priority-tag kb-num" title="优先级，数值越高越优先">
-            P{entry.priority}
-          </span>
-          {isDeprecated && <span className="kb-pill is-muted">已废弃</span>}
-        </div>
-        <p className="kb-entry-content">{entry.content}</p>
-        {(entry.sourceRef || entry.searchAliases) && (
-          <div className="kb-entry-meta">
-            {entry.sourceRef && <span>来源：{entry.sourceRef}</span>}
-            {entry.searchAliases && <span>关键词：{entry.searchAliases}</span>}
-          </div>
-        )}
-      </div>
-
-      {canEdit && <div className="kb-entry-actions">
-        <Btn quiet onClick={onEdit}>
-          编辑
-        </Btn>
-        <Btn quiet disabled={toggling} onClick={onToggleStatus}>
-          {isDeprecated ? (
-            <>
-              <ArrowCounterClockwise size={14} aria-hidden="true" />
-              恢复
-            </>
-          ) : (
-            '废弃'
-          )}
-        </Btn>
-        <IconBtn label={`删除 ${entry.title}`} onClick={onDelete}>
-          <Trash size={15} aria-hidden="true" />
-        </IconBtn>
-      </div>}
-    </li>
   );
 }
