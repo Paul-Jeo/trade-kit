@@ -7050,22 +7050,34 @@ test('TradeGuide static docs workbench: sidebar tree, copy script, script-only m
     return route.fulfill({status: 404, json: {error: 'unexpected'}});
   });
 
-  // 1. Verify mixed-case /trade-guide/SaLeS canonicalizes cleanly and loads bundled image asset
+  // 1. Verify mixed-case /trade-guide/SaLeS canonicalizes cleanly to chat-sop-overview and loads bundled image asset
   await page.goto('https://trade-kit.test/trade-guide/SaLeS');
-  await page.waitForURL(/\/trade-guide\/sales\/facebook-chat-playbook/);
+  await page.waitForURL(/\/trade-guide\/sales\/chat-sop-overview/);
   const sidebar = page.locator('#app-sidebar');
   await sidebar.locator('.sb-nav').waitFor();
 
-  const figureImgLoaded = await page.locator('.tg-figure-img').evaluate(async img => {
-    if (!img.complete) {
-      await new Promise(resolve => {
-        img.addEventListener('load', resolve, {once: true});
-        img.addEventListener('error', resolve, {once: true});
+  const waitForAllFigureImages = async label => {
+    const imgs = page.locator('.tg-figure-img');
+    const count = await imgs.count();
+    assert.ok(count > 0, `${label}: expected at least 1 rendered figure image`);
+    for (let i = 0; i < count; i++) {
+      const img = imgs.nth(i);
+      await img.scrollIntoViewIfNeeded();
+      const loaded = await img.evaluate(async el => {
+        if (!el.complete) {
+          await new Promise(resolve => {
+            el.addEventListener('load', resolve, {once: true});
+            el.addEventListener('error', resolve, {once: true});
+          });
+        }
+        return el.complete && el.naturalWidth > 0;
       });
+      assert.equal(loaded, true, `${label}: bundled local image #${i + 1} must load via Vite glob`);
     }
-    return img.complete && img.naturalWidth > 0;
-  });
-  assert.equal(figureImgLoaded, true, 'Bundled local diagram asset must load via Vite glob');
+    return count;
+  };
+
+  await waitForAllFigureImages('外贸销售 · 客户聊天 SOP');
 
   const navOrder = await page.evaluate(() =>
     Array.from(document.querySelectorAll('#app-sidebar .sb-nav .sb-row .sb-row-label')).map(el => el.textContent?.trim()),
@@ -7078,25 +7090,35 @@ test('TradeGuide static docs workbench: sidebar tree, copy script, script-only m
   await enterpriseKbLink.waitFor();
   assert.equal(await enterpriseKbLink.getAttribute('href'), '/knowledge');
 
-  // Verify 4 exclusive sections under 外贸知识库
+  // Verify all 4 exclusive sections under 外贸知识库 have real articles and zero 待补 tags
   for (const label of ['外贸入门', '外贸流程', '外贸营销', '外贸销售']) {
-    await sidebar.getByRole('link', {name: new RegExp(label)}).waitFor();
+    const link = sidebar.getByRole('link', {name: new RegExp(label)});
+    await link.waitFor();
+    assert.equal(await link.locator('.sb-leaf-tag').count(), 0, `${label} must not show 待补 tag`);
   }
   await sidebar.getByRole('link', {name: /外贸入门/}).click();
-  await page.waitForURL(/\/trade-guide\/intro/);
-  await page.getByRole('heading', {name: '「外贸入门」板块内容整理中'}).waitFor();
+  await page.waitForURL(/\/trade-guide\/intro(?:\/|$)/);
+  await page.getByRole('heading', {name: '外贸常识总览', level: 1}).waitFor();
+
+  // Switch to 贸易术语 inside 外贸入门 and verify all 3 localized images load cleanly
+  await page.locator('.tg-doc-list-col').getByRole('button', {name: /贸易术语 EXW \/ FOB \/ CIF \/ DDP/}).click();
+  await page.waitForURL(/\/trade-guide\/intro\/incoterms-guide/);
+  await page.getByRole('heading', {name: '贸易术语 EXW / FOB / CIF / DDP', level: 1}).waitFor();
+  assert.equal(await waitForAllFigureImages('外贸入门 · 贸易术语'), 3);
 
   await sidebar.getByRole('link', {name: /外贸流程/}).click();
-  await page.waitForURL(/\/trade-guide\/workflow/);
-  await page.getByRole('heading', {name: '「外贸流程」板块内容整理中'}).waitFor();
+  await page.waitForURL(/\/trade-guide\/workflow(?:\/|$)/);
+  await page.getByRole('heading', {name: '一单生意的全貌', level: 1}).waitFor();
+  assert.equal(await waitForAllFigureImages('外贸流程 · 一单生意的全貌'), 2);
 
   await sidebar.getByRole('link', {name: /外贸营销/}).click();
-  await page.waitForURL(/\/trade-guide\/marketing/);
-  await page.getByRole('heading', {name: '「外贸营销」板块内容整理中'}).waitFor();
+  await page.waitForURL(/\/trade-guide\/marketing(?:\/|$)/);
+  await page.getByRole('heading', {name: '市场分析与调研', level: 1}).waitFor();
 
-  await page.getByRole('button', {name: /先看已上线的「外贸销售」实战手册/}).click();
-  await page.waitForURL(/\/trade-guide\/sales\/facebook-chat-playbook/);
-  await page.getByRole('heading', {name: /Facebook 外贸聊天用户培训知识库/}).waitFor();
+  await sidebar.getByRole('link', {name: /外贸销售/}).click();
+  await page.waitForURL(/\/trade-guide\/sales(?:\/|$)/);
+  await page.getByRole('heading', {name: '客户聊天 SOP', level: 1}).waitFor();
+  await waitForAllFigureImages('外贸销售 · 客户聊天 SOP（切回）');
 
   // 2. Verify script copy (success & honest failure), script-only filter, lightbox, and search empty state
   const firstCopyBtn = page.locator('[data-tg-copy-script]').first();
@@ -7117,14 +7139,14 @@ test('TradeGuide static docs workbench: sidebar tree, copy script, script-only m
   await page.locator('[data-tg-script-only-toggle="true"]').click();
   await page.locator('[data-tg-script-banner="true"]').waitFor();
   assert.equal(await page.locator('.tg-toc-col').count(), 0);
-  assert.equal(await page.locator('.tg-script-card').count(), 4);
+  assert.equal(await page.locator('.tg-script-card').count(), 8);
   assert.equal(await page.locator('.tg-table-wrap').count(), 0);
   await page.getByRole('button', {name: '返回全文阅读'}).click();
   await page.locator('.tg-toc-col').waitFor();
-  assert.equal(await page.locator('.tg-table-wrap').count(), 1);
+  assert.ok((await page.locator('.tg-table-wrap').count()) >= 3);
 
   // Lightbox opens on figure click, closes on Escape, and restores focus to the trigger button
-  const lightboxTrigger = page.locator('[data-tg-open-lightbox="true"]');
+  const lightboxTrigger = page.locator('[data-tg-open-lightbox="true"]').first();
   await lightboxTrigger.click();
   await page.getByRole('dialog').waitFor();
   await page.keyboard.press('Escape');
@@ -7169,8 +7191,8 @@ test('TradeGuide static docs workbench: sidebar tree, copy script, script-only m
   await page.locator('.global-bot-sidebar').waitFor({state: 'detached'});
 
   // Return to sales doc for dark/light & mobile geometry verification
-  await page.goto('https://trade-kit.test/trade-guide/sales/facebook-chat-playbook');
-  await page.getByRole('heading', {name: /Facebook 外贸聊天用户培训知识库/}).waitFor();
+  await page.goto('https://trade-kit.test/trade-guide/sales/chat-sop-overview');
+  await page.getByRole('heading', {name: '客户聊天 SOP', level: 1}).waitFor();
 
   // 5. Dark & Light mode check (verify real theme token & root color-scheme flip across modes)
   const themeMetrics = {};
