@@ -17,11 +17,29 @@ function safeStyle(css: string) {
 
 const tags = new Set('html head title body style main header footer section article aside div p span strong b em i u small br hr h1 h2 h3 h4 h5 h6 table caption colgroup col thead tbody tfoot tr th td ul ol li dl dt dd img'.split(' '));
 const attrs = new Set('id class style src alt title width height align valign rowspan colspan span scope lang dir border cellpadding cellspacing bgcolor'.split(' '));
+const benignStyleTag = /<style\b((?:\s+(?:type\s*=\s*(?:"text\/css"|'text\/css'|text\/css)|media\s*=\s*(?:"(?:print|screen|all)"|'(?:print|screen|all)'|(?:print|screen|all))))*)\s*>/gi;
+const benignViewportMeta = /<meta\s+(?=[^>]*\bname\s*=\s*(?:"viewport"|'viewport'|viewport(?=[\s/>])))(?:[^<>{}"']|"[^<>"{}]*"|'[^<>'{}]*')*\/?>/gi;
+
+function safeClassAttr(value: string) {
+  if (/[<>]/.test(value)) return false;
+  if (!/[{}]/.test(value)) return true;
+  const stripped = value.replace(/\{\{\s*(?:#(?:if|unless)\s+[a-zA-Z_][a-zA-Z0-9_.]*|\/(?:if|unless)|else|[a-zA-Z_][a-zA-Z0-9_.]*)\s*\}\}/g, ' ');
+  return !/[{}<>]/.test(stripped) && /^[a-zA-Z0-9_.\-\s]*$/.test(stripped);
+}
+
+export function normalizeCustomHtml(html: string) {
+  const cleaned = html.trim()
+    .replace(/<!--[^]*?-->/g, '')
+    .replace(benignViewportMeta, '')
+    .replace(benignStyleTag, '<style>');
+  return cleaned.replace(/<style\s*>([^]*?)<\/style\s*>/gi, (_full, css: string) =>
+    `<style>${css.replace(/\/\*[\s\S]*?\*\//g, '')}</style>`);
+}
 
 export function sanitizeCustomHtml(html: string) {
   const invalid = () => { throw new Error('模板含有不能使用的网页内容，请换一份文件。'); };
   if (!html.trim() || Buffer.byteLength(html) > customHtmlLimit || /javascript\s*:|<[\s/]*(?:script|iframe|object|embed)\b/i.test(html)) invalid();
-  const source = html.trim().replace(/<!--[^]*?-->/g, '');
+  const source = normalizeCustomHtml(html);
   const markup = source.replace(/<style\s*>([^]*?)<\/style\s*>/gi, (_, css: string) => {
     if (!safeStyle(css)) invalid();
     return '';
@@ -42,7 +60,12 @@ export function sanitizeCustomHtml(html: string) {
         if (!match) return invalid();
         end = attribute.lastIndex;
         const key = match[1].toLowerCase(), value = match[2] ?? match[3] ?? match[4];
-        if ((!attrs.has(key) && !/^aria-[a-z-]+$/.test(key)) || /[<>{}]/.test(value)) invalid();
+        if (!attrs.has(key) && !/^aria-[a-z-]+$/.test(key)) invalid();
+        if (key === 'class') {
+          if (!safeClassAttr(value)) invalid();
+        } else if (/[<>{}]/.test(value)) {
+          invalid();
+        }
         if (key === 'src' && (name !== 'img' || !rasterImage.test(value))) invalid();
         if (key === 'style' && !safeStyle(value)) invalid();
       }
@@ -66,12 +89,19 @@ function record(value: unknown, keys: string[]): value is Record<string, unknown
 const boundedText = (value: unknown, length: number) => typeof value === 'string' && value.length <= length;
 
 export function validCustomTemplate(custom: unknown): custom is CustomTemplateConfig {
-  if (!record(custom, ['engine', 'sourceKind', 'sourceFilename', 'docTypes', 'html', 'xlsxBase64', 'xlsxAssetId', 'coverImageId', 'fieldMappings', 'builtinId', 'bilingualLabels'])) return false;
-  const {engine, sourceKind, sourceFilename, docTypes: types, html, xlsxBase64, xlsxAssetId, coverImageId, fieldMappings, builtinId, bilingualLabels} = custom;
+  if (!record(custom, ['engine', 'sourceKind', 'sourceFilename', 'docTypes', 'html', 'xlsxBase64', 'xlsxAssetId', 'coverImageId', 'fieldMappings', 'builtinId', 'bilingualLabels', 'showBankOnQuotation', 'staticLabels'])) return false;
+  const {engine, sourceKind, sourceFilename, docTypes: types, html, xlsxBase64, xlsxAssetId, coverImageId, fieldMappings, builtinId, bilingualLabels, showBankOnQuotation, staticLabels} = custom;
   if (typeof sourceKind !== 'string') return false;
   if (sourceFilename !== undefined && !boundedText(sourceFilename, 255)) return false;
   if (coverImageId !== undefined && (typeof coverImageId !== 'string' || !templateXlsxId.test(coverImageId))) return false;
   if (bilingualLabels !== undefined && typeof bilingualLabels !== 'boolean') return false;
+  if (showBankOnQuotation !== undefined && typeof showBankOnQuotation !== 'boolean') return false;
+  if (staticLabels !== undefined) {
+    if (!staticLabels || typeof staticLabels !== 'object' || Array.isArray(staticLabels)) return false;
+    const entries = Object.entries(staticLabels as Record<string, unknown>);
+    if (entries.length > 100 || entries.some(([key, value]) =>
+      !/^[a-zA-Z_][a-zA-Z0-9_.-]{0,79}$/.test(key) || !boundedText(value, 500))) return false;
+  }
   if (types !== undefined && (!Array.isArray(types) || !types.length || types.length > docTypes.length || new Set(types).size !== types.length ||
     !types.every(isDocType))) return false;
   if (fieldMappings !== undefined && (!Array.isArray(fieldMappings) || fieldMappings.length > 2000 || fieldMappings.some(entry =>

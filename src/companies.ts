@@ -7,7 +7,8 @@ export const languageNames: Record<Language, string> = {zh: '中文', vi: '越�
 export const languages = Object.keys(languageNames) as Language[];
 // The classic layout prints Chinese and Vietnamese only.
 export const layoutLanguages = (layout: CompanyProfile['layout']): Language[] => layout === 'dongming' ? [...dongmingLanguages] : languages;
-const bank = (b?: BankInfo): BankInfo => ({beneficiary: b?.beneficiary ?? '', account: b?.account ?? '', bank: b?.bank ?? '', swift: b?.swift ?? '', bankAddress: b?.bankAddress ?? ''});
+const bank = (b?: BankInfo): BankInfo => ({beneficiary: b?.beneficiary ?? '', account: b?.account ?? '', bank: b?.bank ?? '', swift: b?.swift ?? '', bankAddress: b?.bankAddress ?? '',
+  ...(b?.beneficiaryAddress !== undefined ? {beneficiaryAddress: b.beneficiaryAddress} : {})});
 export function newCompany(): CompanyProfile {
   return {id: `company-${uid()}`, name: '', address: '', nameEn: '', addressEn: '', nameVi: '', addressVi: '', contact: '', phone: '', zalo: '', email: '', registration: '',
     bank: bank(), partner: '', partnerAddress: '', defaults: defaultCompanyDefaults(), logo: '', seal: '', layout: 'formal', accent: '#194D85', language: 'zh', disabled: false};

@@ -81,6 +81,15 @@ export function SellerStep({q, edit, editDoc}: StepProps) {
           value={d.bank?.bankAddress ?? ''}
           onChange={v => editDoc(x => { if (x.bank || v.trim()) (x.bank ??= emptyBank()).bankAddress = v; })}
         />
+        <Input
+          className="span-2"
+          label="收款人地址（选填）"
+          value={d.bank?.beneficiaryAddress ?? ''}
+          onChange={v => editDoc(x => {
+            if (v) (x.bank ??= emptyBank()).beneficiaryAddress = v;
+            else if (x.bank) delete x.bank.beneficiaryAddress;
+          })}
+        />
       </div>
     </>
   );
@@ -105,6 +114,11 @@ export function SellerStep({q, edit, editDoc}: StepProps) {
               onChange={v => edit(x => { x.company[k] = v; })}
             />
           ))}
+          <Input
+            label="WhatsApp"
+            value={q.company.whatsapp ?? ''}
+            onChange={v => edit(x => { if (v) x.company.whatsapp = v; else delete x.company.whatsapp; })}
+          />
           {foreignLabels.map(([k, label]) => (
             <Input
               key={k}
@@ -154,6 +168,7 @@ export function BuyerStep({q, edit, editDoc}: StepProps) {
           <Input label="买方名称" required value={q.customer} onChange={v => edit(x => (x.customer = v))}/>
           <Input label="联系人" value={q.customerContact} onChange={v => edit(x => (x.customerContact = v))}/>
           <Input label="电话" value={q.phone} onChange={v => edit(x => (x.phone = v))}/>
+          <Input label="邮箱" type="email" value={d.buyerEmail ?? ''} onChange={v => editDoc(x => { if (v) x.buyerEmail = v; else delete x.buyerEmail; })}/>
           {!later && registration}
           {!later && address}
         </div>

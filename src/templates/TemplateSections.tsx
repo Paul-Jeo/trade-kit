@@ -58,6 +58,10 @@ export function TemplateBranding({draft, edit, locked, busy, company, onCompanyD
         <input type="checkbox" checked={!!custom?.bilingualLabels} onChange={e => { const value = e.target.checked; edit(t => { if (t.customTemplate) t.customTemplate.bilingualLabels = value; }); }}/>
         <span><strong>中外文双语标签</strong></span>
       </label>}
+      {custom && <label className="tpl-toggle-row">
+        <input type="checkbox" checked={!!custom.showBankOnQuotation} onChange={e => { const value = e.target.checked; edit(t => { if (t.customTemplate) { if (value) t.customTemplate.showBankOnQuotation = true; else delete t.customTemplate.showBankOnQuotation; } }); }}/>
+        <span><strong>报价单显示收款银行信息</strong></span>
+      </label>}
       {templateAccentApplicable(draft) && <AccentPicker draft={draft} edit={edit}/>}
       <div className="tpl-logo-block">
         <div className="tpl-logo-picker-col">

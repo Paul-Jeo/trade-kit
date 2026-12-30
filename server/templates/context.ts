@@ -1,5 +1,5 @@
 import Decimal from 'decimal.js';
-import {digits, formatQuantity, lineAmount, money, totals, validDecimal, type CompanyTemplate, type DocType, type Language} from '../../src/domain.ts';
+import {digits, fieldDisplayValue, formatQuantity, lineAmount, money, totals, validDecimal, type CompanyTemplate, type DocType, type Language} from '../../src/domain.ts';
 import {emptyBank, packingSummary} from '../../src/documents.ts';
 import type {buildRenderInput} from '../render-input.ts';
 import {rasterImage} from './validation.ts';
@@ -19,10 +19,18 @@ const captions: Record<string, [string, string, string, string, string, string]>
   number: ['编号','NO.','SỐ','N.º','NR.','N°'],
   contact: ['联系人','Contact','Liên hệ','Contacto','Kontakt','Contact'],
   phone: ['电话','Tel.','Điện thoại','Tel.','Tel.','Tél.'],
+  mobile: ['手机','Mobile','Di động','Móvil','Mobil','Mobile'],
+  whatsapp: ['WhatsApp','WhatsApp','WhatsApp','WhatsApp','WhatsApp','WhatsApp'],
+  zalo: ['Zalo','Zalo','Zalo','Zalo','Zalo','Zalo'],
+  partner: ['当地联系方','LOCAL PARTNER','ĐỐI TÁC ĐỊA PHƯƠNG','SOCIO LOCAL','LOKALER PARTNER','PARTENAIRE LOCAL'],
   email: ['邮箱','Email','Email','Correo','E-Mail','Courriel'],
+  buyerEmail: ['买方邮箱','Email','Email','Correo','E-Mail','Courriel'],
+  registration: ['税号 / 注册号','TAX / REG. NO.','MÃ SỐ THUẾ','NIF / REGISTRO','STEUER-NR.','N° FISCAL'],
   incoterm: ['价格条款','PRICE TERM','ĐIỀU KIỆN GIÁ','INCOTERM','INCOTERM','INCOTERM'],
   currency: ['币种','CURRENCY','TIỀN TỆ','MONEDA','WÄHRUNG','DEVISE'],
   payment: ['付款方式','PAYMENT TERM','THANH TOÁN','PAGO','ZAHLUNG','PAIEMENT'],
+  paymentMethods: ['付款渠道','Payment methods','Phương thức thanh toán','Métodos de pago','Zahlungsarten','Modes de paiement'],
+  declaration: ['交易声明','DECLARATION','TUYÊN BỐ','DECLARACIÓN','ERKLÄRUNG','DÉCLARATION'],
   index: ['序号','NO.','STT','N.º','POS.','N°'],
   name: ['品名','DESCRIPTION','TÊN HÀNG','DESCRIPCIÓN','BEZEICHNUNG','DÉSIGNATION'],
   model: ['型号','MODEL','MẪU','MODELO','MODELL','MODÈLE'],
@@ -47,7 +55,10 @@ const captions: Record<string, [string, string, string, string, string, string]>
   contractNumber: ['合同号','CONTRACT NO.','SỐ HỢP ĐỒNG','N.º DE CONTRATO','VERTRAGSNR.','N° DE CONTRAT'],
   ciNumber: ['商业发票号','CI NO.','SỐ CI','N.º CI','CI-NR.','N° CI'],
   leadTime: ['交货期','LEAD TIME','THỜI GIAN GIAO','PLAZO DE ENTREGA','LIEFERZEIT','DÉLAI DE LIVRAISON'],
+  productionTime: ['生产周期','Production time','Thời gian sản xuất','Tiempo de producción','Produktionszeit','Délai de production'],
   packaging: ['包装','PACKING','ĐÓNG GÓI','EMBALAJE','VERPACKUNG','EMBALLAGE'],
+  perCarton: ['每箱数量','PCS/CTN','SL/THÙNG','UDS/CAJA','STK/KARTON','PCS/CARTON'],
+  cartonSize: ['纸箱尺寸','CARTON SIZE','KÍCH THƯỚC THÙNG','MEDIDA CAJA','KARTONGRÖSSE','DIMENSIONS'],
   cartons: ['箱数','CARTONS','SỐ THÙNG','CAJAS','KARTONS','CARTONS'],
   netWeight: ['净重（kg）','NET WT (kg)','TỊNH (kg)','PESO NETO (kg)','NETTO (kg)','POIDS NET (kg)'],
   grossWeight: ['毛重（kg）','GROSS WT (kg)','CẢ BÌ (kg)','PESO BRUTO (kg)','BRUTTO (kg)','POIDS BRUT (kg)'],
@@ -63,6 +74,7 @@ const captions: Record<string, [string, string, string, string, string, string]>
   bankName: ['开户银行','BANK NAME','TÊN NGÂN HÀNG','BANCO','BANK','BANQUE'],
   swift: ['SWIFT','SWIFT','SWIFT','SWIFT','SWIFT','SWIFT'],
   bankAddress: ['银行地址','BANK ADDRESS','ĐỊA CHỈ NGÂN HÀNG','DIRECCIÓN DEL BANCO','BANKADRESSE','ADRESSE DE LA BANQUE'],
+  beneficiaryAddress: ['收款人地址','BENEFICIARY ADDRESS','ĐỊA CHỈ NGƯỜI THỤ HƯỞNG','DIRECCIÓN DEL BENEFICIARIO','ADRESSE DES BEGÜNSTIGTEN','ADRESSE DU BÉNÉFICIAIRE'],
   forSeller: ['卖方签章','For Seller','Đại diện bên bán','Por el vendedor','Für den Verkäufer','Pour le vendeur'],
   forBuyer: ['买方签章','For Buyer','Đại diện bên mua','Por el comprador','Für den Käufer','Pour l’acheteur'],
   authorized: ['授权签署','AUTHORIZED SIGNATURE','KÝ XÁC NHẬN','FIRMA AUTORIZADA','UNTERSCHRIFT','SIGNATURE AUTORISÉE'],
@@ -95,6 +107,36 @@ const labelPairs = (language: Language, template: CompanyTemplate) => Object.fro
   return [key, template.customTemplate?.bilingualLabels && primary !== words[0] ? primary + ' / ' + words[0] : primary];
 }));
 
+const columnCaptionKey: Record<string, string> = {
+  index: 'index', name: 'name', model: 'model', spec: 'spec', hs: 'hsCode', quantity: 'quantity',
+  price: 'price', amount: 'amount', pack: 'packaging', perCarton: 'perCarton', size: 'cartonSize',
+  cartons: 'cartons', volume: 'volume', grossWeight: 'grossWeight', netWeight: 'netWeight',
+};
+const originEnglish: Record<string, string> = {
+  '中国': 'China', 'Trung Quốc': 'China', '越南': 'Vietnam', 'Việt Nam': 'Vietnam',
+};
+const originLocalTemplate: Record<Language, (origin: string) => string> = {
+  zh: origin => `兹证明上述货物原产于${origin}，发票内容真实无误。`,
+  en: origin => `We hereby certify that the goods described above originate in ${origin} and that this invoice is true and correct.`,
+  vi: origin => `Chúng tôi xác nhận hàng hóa nêu trên có xuất xứ từ ${origin} và nội dung hóa đơn là đúng sự thật.`,
+  es: origin => `Certificamos que la mercancía arriba descrita es originaria de ${origin} y que esta factura es veraz y correcta.`,
+  de: origin => `Wir bestätigen, dass die oben beschriebenen Waren ihren Ursprung in ${origin} haben und diese Rechnung wahr und richtig ist.`,
+  fr: origin => `Nous certifions que les marchandises décrites ci-dessus sont originaires de ${origin} et que la présente facture est sincère et exacte.`,
+};
+function formatOriginStatement(origin: string | undefined, language: Language): string {
+  const clean = origin?.trim();
+  if (!clean) return '';
+  const enOrigin = originEnglish[clean] ?? clean;
+  const english = originLocalTemplate.en(enOrigin);
+  if (language === 'en') return english;
+  return `${originLocalTemplate[language](clean)}\n${english}`;
+}
+function formatCartonSize(packing?: {length?: string; width?: string; height?: string}): string {
+  if (!packing) return '';
+  const dims = [packing.length, packing.width, packing.height].map(v => v?.trim() ?? '');
+  return dims.every(Boolean) ? dims.join('×') : '';
+}
+
 type RenderInput = ReturnType<typeof buildRenderInput> & {seal?: string};
 
 export function buildCustomTemplateContext(input: RenderInput, view: DocType, template: CompanyTemplate) {
@@ -107,9 +149,22 @@ export function buildCustomTemplateContext(input: RenderInput, view: DocType, te
   const formatted = (value: Parameters<typeof money>[0]) => money(value, input.currency);
   const packing = packingSummary(input);
   const isPacking = view === 'packing', isShipment = isPacking || view === 'commercial';
-  const showBank = (view === 'proforma' || view === 'commercial') && Object.values(d.bank ?? {}).some(Boolean);
+  const hasBankValue = Object.values(d.bank ?? {}).some(v => typeof v === 'string' && v.trim() !== '');
+  const showBank = ((view === 'proforma' || view === 'commercial') ||
+    (view === 'quotation' && Boolean(template.customTemplate?.showBankOnQuotation))) && hasBankValue;
   const bank = showBank ? d.bank! : emptyBank();
-  const seller = {...input.company, nameZh: zh.name, nameEn: zh.nameEn ?? '', registration: d.sellerRegistration};
+  const seller = {
+    ...input.company,
+    contact: input.company.contact ?? '',
+    phone: input.company.phone ?? '',
+    whatsapp: input.company.whatsapp ?? '',
+    zalo: input.company.zalo ?? '',
+    partner: view === 'quotation' ? input.company.partner ?? '' : '',
+    partnerAddress: view === 'quotation' ? input.company.partnerAddress ?? '' : '',
+    nameZh: zh.name,
+    nameEn: zh.nameEn ?? '',
+    registration: d.sellerRegistration,
+  };
   const parties = {seller: labels[isShipment ? 'shipper' : 'seller'], buyer: labels[isShipment ? 'consignee' : 'buyer']};
   const title = d.title || labels[view];
   const [titlePrimary, titleSecondary] = d.title ? [title, ''] : title.split(' / ');
@@ -126,11 +181,25 @@ export function buildCustomTemplateContext(input: RenderInput, view: DocType, te
   }
   const quantitySummary = [...quantityByUnit].map(([unit, count]) =>
     [formatQuantity(count), unit].filter(Boolean).join(' ')).join(' / ');
+  const productColumnLabels = new Map((s.productColumns ?? []).map(col => [col.key, col.label]));
   const items = s.products.map((item, index) => {
     const images = d.showImages === false ? [] : (item.printImages ?? []).map(dataImage).filter(Boolean);
     const fallback = d.showImages === false || (item.block?.id && s.products[index - 1]?.block?.id === item.block.id) ? '' : dataImage(item.image);
     const imageTag = images.length ? images : fallback ? [fallback] : [];
     const watt = item.extras.find(extra => /^(?:wattPrice|watt price|每瓦单价|瓦价)$/i.test(extra.columnKey || extra.label));
+    const extras = item.extras
+      .filter(extra => extra.showInPdf !== false)
+      .map(extra => ({
+        key: extra.columnKey || extra.id,
+        label: (extra.columnKey ? productColumnLabels.get(extra.columnKey) : undefined) || extra.label,
+        value: fieldDisplayValue(extra).trim(),
+      }))
+      .filter(extra => extra.value !== '');
+    const extrasMap: Record<string, string> = Object.create(null);
+    for (const extra of extras) {
+      if (extra.key && extra.key !== '__proto__' && extra.key !== 'constructor' && extra.key !== 'prototype')
+        extrasMap[extra.key] = extra.value;
+    }
     const extraParams = (item.params ?? []).filter(row => row.value?.trim());
     const hasParam = (pattern: RegExp) => extraParams.some(row => pattern.test(row.name.trim()));
     const params = [
@@ -142,21 +211,46 @@ export function buildCustomTemplateContext(input: RenderInput, view: DocType, te
     const amount = lineAmount(item, input.currency);
     return {index: index + 1, name: item.name, model: item.model, spec: item.spec, hsCode: item.hsCode,
       quantity: item.quantity, unit: item.unit, price: isPacking ? '' : (validDecimal(item.price) ? formatted(item.price) : ''),
-      amount: isPacking || !amount ? '' : formatted(amount), imageTag, params, packing: {...item.packing, ...packing.rows[index]},
+      amount: isPacking || !amount ? '' : formatted(amount), imageTag, params,
+      extras, extrasMap,
+      packing: {...item.packing, ...packing.rows[index], perCarton: item.packing?.perCarton ?? '', size: formatCartonSize(item.packing)},
       wattPrice: isPacking ? '' : watt?.value ?? ''};
   });
+  const feeItems = isPacking ? [] : s.fees
+    .filter(fee => fee.name.trim() || validDecimal(fee.amount))
+    .map(fee => ({name: fee.name.trim(), amount: validDecimal(fee.amount) ? formatted(fee.amount) : ''}));
+  const columns = (template.docs[view]?.columns ?? []).map(column => {
+    const mappedKey = columnCaptionKey[column.key];
+    const customLabel = language !== 'zh' ? template.labels[column.label]?.[language]?.text : undefined;
+    const localized = customLabel
+      ? (template.customTemplate?.bilingualLabels && customLabel !== column.label ? `${customLabel} / ${column.label}` : customLabel)
+      : mappedKey && captions[mappedKey] && column.label.trim() === captions[mappedKey][0]
+        ? labels[mappedKey]
+        : column.label;
+    return {key: column.key, label: localized, visible: column.visible};
+  });
+  const visibleColumns: Record<string, boolean> = Object.fromEntries(columns.map(column => [column.key, column.visible]));
+  const declaration = d.declaration?.trim() || template.docs[view]?.declaration?.trim() || template.trade.declaration?.trim() || '';
+  const paymentMethods = d.paymentMethods?.trim() || template.trade.paymentMethods?.trim() || '';
+  const originStatement = view === 'commercial' ? formatOriginStatement(d.origin, language) : '';
   return {
-    seller, buyer: {name: input.customer, address: d.buyerAddress, contact: input.customerContact, phone: input.phone, registration: d.buyerRegistration},
-    doc: {title, titlePrimary, titleSecondary, number: input.number, date: input.date, type: view, isPacking, isShipment, showBank, showStampDesign: d.stamp !== false,
+    seller, buyer: {name: input.customer, address: d.buyerAddress, contact: input.customerContact, phone: input.phone,
+      email: d.buyerEmail ?? '', registration: d.buyerRegistration},
+    doc: {title, titlePrimary, titleSecondary, number: input.number, date: input.date, type: view, isPacking, isShipment, showBank,
+      showStampDesign: d.stamp !== false, hideTotal: Boolean(s.hideTotal), declaration,
       isQuotation: view === 'quotation', isProforma: view === 'proforma', isCommercial: view === 'commercial', reference: d.reference, ...d.refs},
-    parties, trade: {incoterm: d.incoterm, currency: input.currency, payment: d.payment, leadTime: d.leadTime,
+    parties, trade: {incoterm: d.incoterm, currency: input.currency, payment: d.payment, paymentMethods, leadTime: d.leadTime,
       validUntil: d.validUntil, packaging: [...new Set(s.products.map(p => p.packing?.packing).filter(Boolean))].join(' / '), origin: d.origin},
-    shipping: {loadingPlace: d.loadingPlace, destination: d.destination, transport: d.transport, vehicle: d.vehicle, shipDate: d.shipDate, marks: d.marks},
-    bank: {...bank, bankName: bank.bank}, items,
+    shipping: {loadingPlace: d.loadingPlace, destination: d.destination, transport: d.transport, vehicle: d.vehicle, shipDate: d.shipDate,
+      marks: d.marks, originStatement},
+    bank: {...bank, bankName: bank.bank, bankAddress: bank.bankAddress, beneficiaryAddress: bank.beneficiaryAddress ?? ''},
+    items, columns, visibleColumns,
+    staticLabels: template.customTemplate?.staticLabels ?? {},
     totals: {subtotal: isPacking ? '' : formatted(calculated.subtotal), discount: isPacking || calculated.discount.isZero() ? '' : formatted(calculated.discount),
       freight: isPacking || calculated.freight.isZero() ? '' : formatted(calculated.freight),
       insurance: isPacking || calculated.insurance.isZero() ? '' : formatted(calculated.insurance),
       fees: isPacking || calculated.fees.isZero() ? '' : formatted(calculated.fees),
+      feeItems,
       total: isPacking ? '' : total, currency: input.currency, quantitySummary, amountInWords: isPacking ? '' : amountInWords(total, input.currency)},
     packing: {totalCartons: packing.totals.cartons, totalNetWeight: packing.totals.netWeight, totalGrossWeight: packing.totals.grossWeight,
       totalVolume: packing.totals.volume, quantity: quantitySummary},

@@ -20,7 +20,7 @@ const own = (value: unknown, key: string): unknown =>
 const escapeHtml = (text: string) => text.replace(/[&<>"']/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'})[c]!);
 const pathValue = (scope: unknown, parts: string[]) => parts.reduce(own, scope);
 const hasValue = (value: unknown) => Array.isArray(value) ? value.length > 0 : Boolean(value);
-const itemAliases: Record<string, string> = {items: 'item', terms: 'term', params: 'param'};
+const itemAliases: Record<string, string> = {items: 'item', terms: 'term', params: 'param', extras: 'extra', feeItems: 'fee', columns: 'column'};
 const syntaxError = () => new Error('模板里的替换标记不完整，请重新导入。');
 
 export function compileCustomHtml(source: string) {
@@ -248,7 +248,7 @@ export function customTemplateHtml(input: Parameters<typeof buildCustomTemplateC
   const csp = "default-src 'none'; img-src data:; style-src 'unsafe-inline'; form-action 'none'; base-uri 'none'";
   return '<!doctype html><meta charset="utf-8">' +
     `<meta http-equiv="Content-Security-Policy" content="${csp}">` +
-    `<style>:root{--accent:${accent}}body{font-family:Arial,"Microsoft YaHei","PingFang SC","Noto Sans CJK SC",sans-serif;font-size:${font}pt}</style>` +
+    `<style>:root{--accent:${accent}}html,body{-webkit-print-color-adjust:exact;print-color-adjust:exact}body{font-family:Arial,"Microsoft YaHei","PingFang SC","Noto Sans CJK SC",sans-serif;font-size:${font}pt}.logo{max-width:180px;max-height:56px;object-fit:contain}.seal{max-width:180px;max-height:80px;object-fit:contain}.product-image{max-width:72px;max-height:72px;object-fit:contain}</style>` +
     compiled.replace(/^\s*<!doctype html\s*>/i, '') +
     `<style>@page{size:A4 ${direction} !important;margin:${margin}mm !important}` +
     (config.html && accent.toUpperCase() !== '#194D85' ? `h1{color:${accent} !important}` : '') + '</style>';

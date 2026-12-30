@@ -72,6 +72,8 @@ export function TermsStep({q, edit, editDoc}: StepProps) {
             </div>}
         <Input label="付款方式" placeholder="例如 T/T，30% 预付" value={d.payment ?? ''} onChange={v => editDoc(x => (x.payment = v))}/>
         <Input label="交货期" placeholder="例如 收到预付款后 25 天" value={d.leadTime ?? ''} onChange={v => editDoc(x => (x.leadTime = v))}/>
+        <Input label="付款渠道（选填）" placeholder="例如 Bank transfer." value={d.paymentMethods ?? ''} onChange={v => editDoc(x => { if (v) x.paymentMethods = v; else delete x.paymentMethods; })}/>
+        <Input className="span-2" label="交易声明（选填）" placeholder="例如 Buyer And Seller Agree On The Terms Below..." value={d.declaration ?? ''} onChange={v => editDoc(x => { if (v) x.declaration = v; else delete x.declaration; })}/>
       </div>
     </OrderDisclosure>
     <Panel title="折扣与另收费用">

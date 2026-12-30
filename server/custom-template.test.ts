@@ -635,3 +635,190 @@ book.save(sys.argv[1])
     assert.match(text, /128/);
   }
 });
+
+const foodlineCleanHtml = `<!-- docType: proforma -->
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style type="text/css">
+/* Foodline PI non-overlapping grid layout */
+* { box-sizing: border-box; }
+body { margin: 0; font-family: Arial, "Microsoft YaHei", sans-serif; color: #111; font-size: 9pt; line-height: 1.3; }
+.sheet { border: 1px solid #000; }
+.hdr { display: flex; align-items: center; gap: 12px; padding: 8px 10px; border-bottom: 1px solid #000; }
+.hdr-logo { flex: 0 0 110px; }
+.hdr-info { flex: 1; text-align: center; }
+.hdr-info h2 { margin: 0 0 2px; font-size: 13pt; }
+.hdr-info p { margin: 1px 0; font-size: 8.5pt; }
+.title-row { text-align: center; padding: 6px; border-bottom: 1px solid #000; }
+.title-row h1 { display: inline-block; margin: 0; font-size: 13pt; border-bottom: 2px solid #000; }
+table { width: 100%; border-collapse: collapse; table-layout: fixed; }
+th, td { border: 1px solid #000; padding: 4px 6px; vertical-align: top; overflow-wrap: anywhere; }
+.meta-table td { border-top: 0; }
+.motto { text-align: center; font-style: italic; padding: 4px 8px; border-bottom: 1px solid #000; }
+.green { color: #008040; font-weight: bold; }
+.num { text-align: right; }
+.discount-row { color: #d00; font-weight: bold; }
+.term-section { padding: 6px 8px; border-top: 1px solid #000; }
+.term-line { margin: 2px 0; }
+.term-line.important { color: #d00; font-weight: bold; }
+.bank-row { display: flex; justify-content: space-between; align-items: flex-end; gap: 12px; padding: 6px 8px; border-top: 1px solid #000; }
+.bank-info { flex: 1; }
+.bank-seal { flex: 0 0 170px; text-align: right; }
+</style>
+<main class="sheet">
+  <header class="hdr">
+    <div class="hdr-logo">{{{logoImg}}}</div>
+    <div class="hdr-info">
+      <h2>{{seller.name}}</h2>
+      <p>{{seller.address}}</p>
+      <p>{{labels.contact}}: {{seller.contact}} &nbsp; {{labels.email}}: {{seller.email}} &nbsp; {{labels.mobile}}: {{seller.phone}}</p>
+    </div>
+  </header>
+  <div class="title-row"><h1>{{doc.title}}</h1></div>
+  <table class="meta-table">
+    <colgroup><col style="width:16%"><col style="width:48%"><col style="width:12%"><col style="width:24%"></colgroup>
+    <tr><td>{{labels.to}}:</td><td>{{buyer.name}}</td><td>{{labels.number}}:</td><td>{{doc.number}}</td></tr>
+    <tr><td>{{labels.contact}}:</td><td>{{buyer.contact}}<br><span class="green">{{labels.phone}}:</span> {{buyer.phone}}<br><span class="green">{{labels.buyerEmail}}:</span> {{buyer.email}}</td><td>{{labels.date}}:</td><td>{{doc.date}}</td></tr>
+    <tr><td>{{labels.incoterm}}:</td><td colspan="3">{{trade.incoterm}}</td></tr>
+    <tr><td>{{labels.productionTime}}:</td><td colspan="3">{{trade.leadTime}}</td></tr>
+  </table>
+  {{#if doc.declaration}}<div class="motto">{{doc.declaration}}</div>{{/if}}
+  <table>
+    <colgroup><col style="width:8%"><col style="width:44%"><col style="width:16%"><col style="width:14%"><col style="width:18%"></colgroup>
+    <thead><tr><th>{{labels.index}}</th><th>{{labels.name}}</th><th class="num">{{labels.price}}</th><th class="num">{{labels.quantity}}</th><th class="num">{{labels.amount}} ({{totals.currency}})</th></tr></thead>
+    <tbody>{{#each items}}<tr><td>{{item.index}}</td><td>{{item.name}}</td><td class="num">{{item.price}}</td><td class="num">{{item.quantity}} {{item.unit}}</td><td class="num">{{item.amount}}</td></tr>{{/each}}</tbody>
+    {{#if totals.discount}}<tr class="discount-row"><td colspan="4" class="num">{{labels.discount}}</td><td class="num">-{{totals.discount}}</td></tr>{{/if}}
+    <tr><th colspan="4" class="num">{{labels.total}} ({{trade.incoterm}}{{#if trade.validUntil}}, {{labels.validUntil}} {{trade.validUntil}}{{/if}})</th><th class="num">{{totals.currency}} {{totals.total}}</th></tr>
+  </table>
+  <section class="term-section">
+    <div><strong>{{labels.payment}}:</strong> {{trade.payment}}</div>
+    {{#each terms}}<div class="term-line {{#if term.important}}important{{/if}}">{{term.text}}</div>{{/each}}
+  </section>
+  {{#if doc.showBank}}<section class="bank-row">
+    <div class="bank-info">
+      <div><strong>{{labels.bank}}:</strong></div>
+      <div>{{labels.beneficiary}}: {{bank.beneficiary}}</div>
+      <div>{{labels.bankName}}: {{bank.bankName}}</div>
+      <div>{{labels.account}}: {{bank.account}}</div>
+      {{#if bank.beneficiaryAddress}}<div>{{labels.beneficiaryAddress}}: {{bank.beneficiaryAddress}}</div>{{/if}}
+      {{#if bank.bankAddress}}<div>{{labels.bankAddress}}: {{bank.bankAddress}}</div>{{/if}}
+      <div>{{labels.swift}}: {{bank.swift}}</div>
+      {{#if trade.paymentMethods}}<div><strong>{{labels.paymentMethods}}:</strong> {{trade.paymentMethods}}</div>{{/if}}
+    </div>
+    <div class="bank-seal">{{{sealImg}}}</div>
+  </section>{{/if}}
+</main>`;
+
+test('PAUL-29: 1-step self-repair recovers from PII leak and renders 1-page Henan Foodline PI cleanly', async t => {
+  const dir = await testDir(t);
+  const data = {
+    filename: 'enterprise-quote-sample.png',
+    mimeType: 'image/png',
+    docType: 'auto',
+    dataBase64: (await readFile('server/pdf/template-preview-product.png')).toString('base64'),
+  };
+  const calls: string[] = [];
+  const imported = await importCompanyTemplate(data, signal(), async (_prompt, parts) => {
+    const joined = parts.filter((p): p is {text: string} => 'text' in p).map(p => p.text).join('\n');
+    calls.push(joined);
+    if (calls.length === 1) {
+      // Attempt 1 leaks old PII (email + invoice number) -> must trigger 1-step self-repair with exact error reason
+      return foodlineCleanHtml.replace('{{seller.email}}', 'evelyn.ding@foodlinecn.com').replace('{{doc.number}}', 'FL20261021EVE');
+    }
+    return foodlineCleanHtml;
+  });
+
+  assert.equal(calls.length, 2, 'expected exactly 1 self-repair attempt after PII leak');
+  assert.match(calls[1], /邮箱|单号/, 'repair prompt must carry the exact validation rejection reason');
+  assert.equal(imported.detectedDocType, 'proforma');
+  assert.deepEqual(imported.template.customTemplate?.docTypes, ['proforma']);
+  assert.ok(imported.template.customTemplate?.html, imported.warnings.join(' | '));
+  assert.equal(imported.template.customTemplate?.builtinId, undefined);
+  assert.equal(imported.previewPages.length, 1);
+  assert.match(imported.previewPages[0].src, /^data:image\/png;base64,/);
+  assert.ok(imported.fieldMappings.some(m => m.placeholder === 'bank.bankName' && m.label === '开户银行'));
+  assert.ok(imported.fieldMappings.some(m => m.placeholder === 'totals.currency' && m.label === '币种'));
+  assert.ok(imported.fieldMappings.some(m => m.placeholder === 'buyer.email' && m.label === '买方邮箱'));
+  assert.ok(imported.fieldMappings.some(m => m.placeholder === 'bank.beneficiaryAddress' && m.label === '收款人地址'));
+
+  // Full realistic Henan Foodline PI render via Chrome headless
+  const template = imported.template;
+  const order = await sampleOrder(template, {richPreview: true, docType: 'proforma'});
+  order.company.name = 'Henan Foodline Machinery Co., Ltd.';
+  order.company.address = 'Room 2702, South Tower, Block B, Jingsha Plaza, No. 8, South Jingguang Road, Erqi District, Zhengzhou, Henan';
+  order.company.contact = 'Evelyn.Ding';
+  order.company.email = 'evelyn.ding@foodlinecn.com';
+  order.company.phone = '0086-13838598509';
+  order.customer = 'Global Food Corp.';
+  order.customerContact = 'John Smith';
+  order.phone = '+1-555-0199';
+  order.doc!.buyerEmail = 'john@globalfood.example';
+  order.doc!.incoterm = 'CIF';
+  order.doc!.leadTime = '20 working days for production, 45-60 working days for delivery to door';
+  order.doc!.payment = '50% down payment; the remaining 50% balance is due prior to shipment.';
+  order.doc!.paymentMethods = 'Bank transfer.';
+  order.doc!.declaration = 'Buyer And Seller Agree On The Terms Below In Line With The Principle Of Honesty And Trust.';
+  order.doc!.bank = {
+    beneficiary: 'Henan FoodLine Machinery Co., Ltd.',
+    bank: 'Bank of China Limited, Zhengzhou Zhongyuan Branch',
+    account: '253398449268',
+    bankAddress: 'No. 8 South Jingguang Road, Zhengzhou, China',
+    beneficiaryAddress: 'Room 1001, Block A, Jingsha Plaza, No. 8, South Jingguang Road, Zhengzhou, China',
+    swift: 'BKCHCNBJ530',
+  };
+  order.doc!.docs!.proforma.number = 'FL20261021EVE';
+  order.doc!.docs!.proforma.validUntil = '2026-10-23';
+  order.doc!.docs!.proforma.terms = [
+    {id: 'ins', text: '! The company promises to purchase transportation insurance for customers.'},
+  ];
+  order.schemes[0].products = [{
+    ...structuredClone(order.schemes[0].products[0]),
+    name: 'Commercial Dough Mixer FL-500', quantity: '1', unit: 'Set', price: '8500.00',
+  }];
+  order.schemes[0].discount = '500.00';
+
+  const sealImg = 'data:image/png;base64,' + (await readFile('server/pdf/template-preview-product.png')).toString('base64');
+  const templateWithLogo = {...template, logo: sealImg};
+  const input = {...buildRenderInput(order, template.layout, undefined, 'proforma', undefined, true), seal: sealImg};
+  const pdfFile = join(dir, 'foodline-pi.pdf');
+  const rendered = await renderCustomTemplate(input, 'proforma', templateWithLogo, pdfFile, signal(), '1');
+  assert.equal(rendered.pageCount, 1, 'Henan Foodline PI must fit on 1 A4 page');
+  const text = (await extract(pdfFile)).replace(/\s+/g, ' ');
+  for (const expected of [
+    'Henan Foodline Machinery Co., Ltd.',
+    'FL20261021EVE',
+    'john@globalfood.example',
+    'Buyer And Seller Agree On The Terms Below',
+    'Commercial Dough Mixer FL-500',
+    '500.00',
+    '8,000.00',
+    'transportation insurance for customers',
+    '253398449268',
+    'Room 1001, Block A, Jingsha Plaza',
+    'BKCHCNBJ530',
+    'Bank transfer.',
+  ]) {
+    assert.ok(text.includes(expected), `missing expected Foodline PI text: ${expected}\nactual: ${text}`);
+  }
+});
+
+test('PAUL-29: 1-step self-repair recovers when initial preview hides amounts from checkVisualPreview', async () => {
+  const data = {
+    filename: 'pi-hidden.png',
+    mimeType: 'image/png',
+    docType: 'proforma',
+    dataBase64: (await readFile('server/pdf/template-preview-product.png')).toString('base64'),
+  };
+  let calls = 0;
+  const imported = await importCompanyTemplate(data, signal(), async (_prompt, parts) => {
+    calls++;
+    if (calls === 1) {
+      return '<style>.hide{display:none}</style><h1>{{doc.title}}</h1>{{#each items}}<p>{{item.name}} <span class="hide">{{item.price}} {{item.amount}}</span></p>{{/each}}<p class="hide">{{totals.total}}</p>';
+    }
+    const promptText = parts.filter((p): p is {text: string} => 'text' in p).map(p => p.text).join('\n');
+    assert.match(promptText, /预览缺少商品资料/);
+    return foodlineCleanHtml;
+  });
+  assert.equal(calls, 2);
+  assert.ok(imported.template.customTemplate?.html);
+  assert.equal(imported.template.customTemplate?.builtinId, undefined);
+});

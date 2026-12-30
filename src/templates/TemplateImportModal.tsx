@@ -29,7 +29,7 @@ export function TemplateImportModal({companyId, onClose, onSave}: {
 }) {
   const [file, setFile] = useState<File>();
   const [name, setName] = useState('');
-  const [docType, setDocType] = useState<DocType>('quotation');
+  const [docType, setDocType] = useState<DocType | 'auto'>('auto');
   const [bilingual, setBilingual] = useState(true);
   const [dragging, setDragging] = useState(false);
   const [progress, setProgress] = useState('');
@@ -62,7 +62,7 @@ export function TemplateImportModal({companyId, onClose, onSave}: {
     try {
       const dataBase64 = await readUpload(file, controller.signal);
       controller.signal.throwIfAborted();
-      setProgress('正在整理旧内容并生成预览…');
+      setProgress('正在识别版式并生成示例预览，可能需要 10–30 秒…');
       const response = await fetch('/api/template-import', {
         method: 'POST', headers: {'Content-Type': 'application/json'}, signal: controller.signal,
         body: JSON.stringify({filename: file.name, mimeType: file.type, dataBase64, name: name.trim() || undefined, docType,
@@ -125,7 +125,8 @@ export function TemplateImportModal({companyId, onClose, onSave}: {
       </div>
       <fieldset className="template-fields template-import-fields" disabled={!!progress}>
         <Input label="模板名称" value={name} onChange={setName}/>
-        <Select label="适用单据" value={docType} onChange={v => setDocType(v as DocType)}>
+        <Select label="适用单据" value={docType} onChange={v => setDocType(v as DocType | 'auto')}>
+          <option value="auto">自动识别（推荐）</option>
           {nonContractDocTypes.map(type => <option key={type} value={type}>{docTypeNames[type]}</option>)}
         </Select>
         <label className="check-field"><input type="checkbox" checked={bilingual} onChange={e => setBilingual(e.target.checked)}/> 中外文标签</label>
@@ -150,7 +151,8 @@ export function TemplateImportModal({companyId, onClose, onSave}: {
           <Btn quiet disabled={page + 1 >= result.previewPages.length} onClick={() => setPage(page + 1)}>下一页</Btn>
         </div>}</div>
         {result.previewPages[page] && <img src={result.previewPages[page].src}
-          width={result.previewPages[page].width} height={result.previewPages[page].height} alt={docTypeNames[docType] + '示例预览'}/>}
+          width={result.previewPages[page].width} height={result.previewPages[page].height}
+          alt={docTypeNames[result.detectedDocType ?? result.template.customTemplate?.docTypes?.[0] ?? (docType === 'auto' ? 'quotation' : docType)] + '示例预览'}/>}
       </div>
     </div>}
     {error && <p className="validation" role="alert">{error}</p>}
