@@ -8,6 +8,11 @@ import {
   findMetaLayoutTargets,
   createMetaLayoutController,
 } from './meta-layout.mjs';
+import {
+  metaTranslateKey,
+  selectViewportTranslateCandidates,
+  createMetaTranslateQueue,
+} from './meta-translate-queue.mjs';
 
 function stateForPage() {
   return window[Symbol.for('TradeKit.meta.v1')];
@@ -559,11 +564,139 @@ export function renderMetaBubbleTranslations(entries, enabled = true, peerJid = 
     tr.dataset.externalMsgId = entry.externalMsgId;
     tr.hidden = false;
     keep.add(tr);
+    const tq = stateForPage()?.translateQueue;
+    if (tq && peerJid) {
+      if (entry.externalMsgId) tq.markTranslated(peerJid, entry.externalMsgId);
+      tq.markTranslated(peerJid, (isOutbound ? 'out' : 'in') + ':' + text);
+    }
   }
   for (const node of document.querySelectorAll(root + ' .tk-inline-tr')) {
     if (!keep.has(node)) node.hidden = true;
   }
   if (pinned) scroll.scrollTop = scroll.scrollHeight;
+}
+
+export function findMetaScrollContainer(detail, bubbles = []) {
+  let scroll = bubbles[0]?.parentElement || detail;
+  while (scroll && !(scroll.scrollHeight > scroll.clientHeight && /auto|scroll/.test(window.getComputedStyle(scroll).overflowY))) {
+    scroll = scroll.parentElement;
+  }
+  return scroll || null;
+}
+
+export function scanMetaViewportBubbles(detail, peerJid) {
+  const bubbles = detail?.querySelectorAll ? Array.from(detail.querySelectorAll('div[dir="auto"]')) : [];
+  const scrollEl = findMetaScrollContainer(detail, bubbles);
+  let viewport = null;
+  if (scrollEl && typeof scrollEl.getBoundingClientRect === 'function') {
+    const r = scrollEl.getBoundingClientRect();
+    const top = Number.isFinite(r?.top) ? r.top : NaN;
+    const bottom = Number.isFinite(r?.bottom) ? r.bottom : (Number.isFinite(top) && Number.isFinite(r?.height) ? top + r.height : NaN);
+    if (Number.isFinite(top) && Number.isFinite(bottom) && bottom > top) viewport = {top, bottom};
+  }
+  if (!viewport && detail && typeof detail.getBoundingClientRect === 'function') {
+    const r = detail.getBoundingClientRect();
+    const top = Number.isFinite(r?.top) ? r.top : NaN;
+    const bottom = Number.isFinite(r?.bottom) ? r.bottom : (Number.isFinite(top) && Number.isFinite(r?.height) ? top + r.height : NaN);
+    if (Number.isFinite(top) && Number.isFinite(bottom) && bottom > top) viewport = {top, bottom};
+  }
+  const items = [];
+  for (let i = 0; i < bubbles.length; i++) {
+    const el = bubbles[i];
+    if (el.closest?.('.tk-inline-tr') || el.closest?.('[role="textbox"]')) continue;
+    const self = isSelfBubble(el);
+    let tr = self ? el.lastElementChild : el.nextElementSibling;
+    if (!tr?.classList?.contains('tk-inline-tr')) tr = null;
+    const bodyText = readBubbleOriginalText(el, tr);
+    if (!bodyText) continue;
+    const darkText = Boolean(isDarkBubble(el));
+    const dir = (darkText || rightAligned(el)) ? 'out' : 'in';
+    const externalMsgId = el.closest?.('[data-message-id]')?.getAttribute?.('data-message-id') || '';
+    const key = externalMsgId || (dir + ':' + bodyText);
+    const translated = Boolean(tr && !tr.hidden && tr.firstElementChild?.textContent?.trim());
+    const rect = typeof el.getBoundingClientRect === 'function' ? el.getBoundingClientRect() : null;
+    const top = Number.isFinite(rect?.top) ? rect.top : NaN;
+    const bottom = Number.isFinite(rect?.bottom) ? rect.bottom : (Number.isFinite(top) && Number.isFinite(rect?.height) ? top + rect.height : NaN);
+    items.push({key, externalMsgId, threadKey: peerJid || '', dir, bodyText, translated, top, bottom, orderIndex: i});
+  }
+  return {scrollEl, viewport, items};
+}
+
+export function ensureMetaTranslateQueue(state) {
+  if (!state.translateQueue) {
+    state.translateQueue = createMetaTranslateQueue({
+      setTimeout: state.setTimeout,
+      clearTimeout: state.clearTimeout,
+      executor: async () => {
+        state.syncRevision++;
+        return {ok: true};
+      },
+    });
+  }
+  return state.translateQueue;
+}
+
+export function syncMetaViewportTranslation(state, peerJid, options = {}) {
+  const fromScroll = Boolean(options?.fromScroll);
+  const queue = ensureMetaTranslateQueue(state);
+  const nextPeer = String(peerJid || '');
+  if (nextPeer !== state.activeTranslatePeer) {
+    state.activeTranslatePeer = nextPeer;
+    queue.switchThread(nextPeer);
+  }
+  if (!nextPeer) {
+    if (state.translateScrollEl && state.translateScrollHandler) {
+      state.translateScrollEl.removeEventListener?.('scroll', state.translateScrollHandler);
+      state.translateScrollEl = null;
+      state.translateScrollHandler = null;
+    }
+    return {liveCount: 0, historyCount: 0};
+  }
+  const detail = document.querySelector?.('[data-pagelet="BizInboxDetailSectionWrapper"]');
+  if (!detail) return {liveCount: 0, historyCount: 0};
+  const {scrollEl, viewport, items} = scanMetaViewportBubbles(detail, nextPeer);
+  if (scrollEl !== state.translateScrollEl) {
+    if (state.translateScrollEl && state.translateScrollHandler) {
+      state.translateScrollEl.removeEventListener?.('scroll', state.translateScrollHandler);
+    }
+    state.translateScrollEl = scrollEl || null;
+    state.translateScrollHandler = null;
+    if (scrollEl && typeof scrollEl.addEventListener === 'function') {
+      state.translateScrollHandler = () => {
+        queue.scheduleScrollRescan(() => {
+          const activePeer = readActiveChat()?.peerJid || '';
+          if (activePeer) syncMetaViewportTranslation(state, activePeer, {fromScroll: true});
+        });
+      };
+      scrollEl.addEventListener('scroll', state.translateScrollHandler, {passive: true});
+    }
+  }
+  for (const item of items) {
+    if (item.translated) queue.markTranslated(nextPeer, item.key);
+  }
+  const scrollable = Boolean(scrollEl && scrollEl.scrollHeight > scrollEl.clientHeight);
+  const nearBottom = !scrollable || (scrollEl.scrollHeight - scrollEl.scrollTop - scrollEl.clientHeight <= 160);
+  if (!queue.isThreadHydrated(nextPeer) || fromScroll || !nearBottom) {
+    const res = queue.enqueueViewportBatch(nextPeer, items, viewport, {priority: 'history'});
+    return {liveCount: 0, historyCount: res.enqueued.length};
+  }
+  let liveCount = 0;
+  const historyCandidates = [];
+  for (const item of items) {
+    if (item.translated) continue;
+    const priority = queue.classifyPriority(nextPeer, item.key);
+    if (priority === 'live') {
+      const res = queue.enqueue({...item, threadKey: nextPeer, priority: 'live'});
+      if (res.enqueued) liveCount++;
+    } else {
+      historyCandidates.push(item);
+    }
+  }
+  const historyRes = queue.enqueueViewportBatch(nextPeer, historyCandidates, viewport, {
+    priority: 'history',
+    markSeenHistory: false,
+  });
+  return {liveCount, historyCount: historyRes.enqueued.length};
 }
 
 function openSuggestions(box) {
@@ -783,13 +916,17 @@ function peekMeta(state, options) {
     state.detail = detail;
     if (detail) {
       state.observer = new MutationObserver(records => {
-        if (records.some(r => !r.target.parentElement?.closest('[role="textbox"], .tk-inline-tr')
+        if (!records.some(r => !r.target.parentElement?.closest('[role="textbox"], .tk-inline-tr')
           && !r.target.closest?.('[role="textbox"], .tk-inline-tr')
-          && !r.addedNodes[0]?.classList?.contains('tk-inline-tr'))) state.syncRevision++;
+          && !r.addedNodes[0]?.classList?.contains('tk-inline-tr'))) return;
+        const peer = readActiveChat()?.peerJid || '';
+        if (peer) syncMetaViewportTranslation(state, peer);
+        else state.syncRevision++;
       });
       state.observer.observe(detail, {childList: true, subtree: true, characterData: true});
     }
   }
+  if (ctx.waState === 'ready') syncMetaViewportTranslation(state, activeChat?.peerJid || '');
   return {...ctx, activeChat, composerText, isComposing: !!state.composing, bypassed: !!state.bypassed,
     draftRevision: state.draftRevision, inputAge: Date.now() - (state.lastInput || Date.now()), retryNonce: state.retryNonce,
     syncRevision: state.syncRevision, outgoing: state.outbox?.peek(ctx.waJid) || [], retranslateRequests: state.retranslateQueue.splice(0),
@@ -833,6 +970,10 @@ function runAction(action, data) {
     case 'floatingBar': return renderPreview(state, data);
     case 'outgoingResult': return state.outbox?.result(data);
     case 'hasOutgoing': return state.outbox?.hasOutgoing() || false;
+    case 'translateQueueStats': return state.translateQueue?.getStats() ?? null;
+    case 'translateRateLimited':
+      ensureMetaTranslateQueue(state).notifyRateLimited(data || {});
+      return state.translateQueue.getStats();
     default: throw new Error('操作无效');
   }
 }
@@ -842,7 +983,9 @@ const helpers = [stateForPage, redirectMetaBusinessHome, bootMetaPage, reactProp
   moduleReady, i64ToString, i64ToFloat, currentPageDb, threadTitles, readActiveChat, sameChat, queryRows, firstRow, imageUrl,
   readImage, archiveMessage, readMeta, ancestor, buttonsNear, buttonName, isMetaCommentBox, findMetaComposer, findMetaSendButton,
   findMetaSendButtonByPosition, readMetaComposerText, writeMetaComposer, writeVerified, verifyFillComposer, fillMetaComposer, checkMetaTransport,
-  isSelfBubble, isDarkBubble, rightAligned, readBubbleOriginalText, renderMetaBubbleTranslations, metaComposerState,
+  isSelfBubble, isDarkBubble, rightAligned, readBubbleOriginalText, renderMetaBubbleTranslations,
+  findMetaScrollContainer, scanMetaViewportBubbles, ensureMetaTranslateQueue, syncMetaViewportTranslation,
+  metaTranslateKey, selectViewportTranslateCandidates, createMetaTranslateQueue, metaComposerState,
   canDirectSendMeta, createMetaOutbox, clampMetaListWidthInPage, isMetaInboxPage, scoreMetaRightSidebar,
   scoreMetaConversationList, findMetaLayoutTargets, createMetaLayoutController, openSuggestions, positionPreview, dismissPreview,
   renderPreview, installMetaWatcher, peekMeta, runAction].join('\n');
