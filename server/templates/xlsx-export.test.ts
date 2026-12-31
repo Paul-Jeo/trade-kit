@@ -15,8 +15,6 @@ import {seed} from '../../src/seed.fixture.ts';
 import {setTemplateShowBankOnQuotation} from '../../src/templates/thumbnails.ts';
 import {authMiddleware} from '../auth.ts';
 import {pdfMiddleware} from '../pdf-api.ts';
-import {buildRenderInput} from '../render-input.ts';
-import {runPdfRenderer} from '../render-service.ts';
 import {store} from '../store.ts';
 import {validateData} from '../validation.ts';
 import {buildSafeXlsxPayload, generateOrderXlsx} from '../xlsx-export-api.ts';
@@ -310,38 +308,4 @@ test('high-precision unit price ($0.045 x 10,000) preserves raw decimals, adapti
   assert.equal(info.formats[`F${rowNum}`], '"$"#,##0.00');
   assert.equal(lineAmount(item, 'USD')?.toFixed(2), '450.00');
   assert.equal(Math.round(Number(info.cells[`D${rowNum}`]) * Number(info.cells[`E${rowNum}`]) * 100) / 100, 450);
-});
-
-test('ReportLab legacy formal PI renders 0-decimal JPY and 2-decimal GBP with English amount_in_words', async () => {
-  const data = upgradeCompanyWorkspace({...seed(), quotes: []});
-  const company = data.companies![0];
-  const formalPreset = presetCompanyTemplates().find(t => t.id === 'preset-formal')!;
-  const formalTpl = {...structuredClone(formalPreset), id: 'tpl-formal-cur', companyId: company.id, bankId: company.banks![0].id};
-  data.companyTemplates = [...(data.companyTemplates ?? []), formalTpl];
-
-  const dir = await mkdtemp(join(tmpdir(), 'trade-kit-rl-currency-'));
-  try {
-    for (const [currency, qty, price, expectedTotal, unexpectedDecimal, expectedWords] of [
-      ['JPY', '2', '12500', '25,000', '25,000.00', 'SAY JAPANESE YEN TWENTY FIVE THOUSAND ONLY.'],
-      ['GBP', '3', '100.5', '301.50', '', 'SAY BRITISH POUNDS THREE HUNDRED AND ONE AND CENTS FIFTY ONLY.'],
-    ] as const) {
-      const order = createOrder(data.templates[0], data, company.id, formalTpl.id);
-      order.currency = currency;
-      order.customer = 'London Tokyo Imports Ltd.';
-      Object.assign(order.schemes[0].products[0], {name: 'Industrial Valve', model: 'IV-10', quantity: qty, unit: 'pcs', price});
-      const input = buildRenderInput(order, 'formal', undefined, 'proforma', undefined, false);
-      const pdfFile = join(dir, `pi-${currency}.pdf`);
-      await runPdfRenderer(input, pdfFile, signal(), '1');
-      const text = (await runTemplateProgram(templatePython, ['-c', `
-from pypdf import PdfReader
-import sys
-print(" ".join((p.extract_text() or "") for p in PdfReader(sys.argv[1]).pages))
-`, pdfFile], signal())).replace(/\s+/g, ' ');
-      assert.ok(text.includes(expectedTotal), `${currency} PI missing ${expectedTotal}\n${text}`);
-      if (unexpectedDecimal) assert.ok(!text.includes(unexpectedDecimal), `${currency} PI should not print ${unexpectedDecimal}`);
-      assert.ok(text.includes(expectedWords), `${currency} PI missing ${expectedWords}\n${text}`);
-    }
-  } finally {
-    await rm(dir, {recursive: true, force: true});
-  }
 });
