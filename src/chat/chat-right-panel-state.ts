@@ -284,13 +284,18 @@ export function finishSuggestionGenerationSuccess(
   store: SuggestionDraftStore,
   params: {
     threadId: string;
-    activeThreadId: string | null;
+    activeThreadId?: string | null;
     requestVersion: number;
     suggestion: ChatSuggestionRecord;
   },
 ): SuggestionDraftStore {
   const {threadId, activeThreadId, requestVersion, suggestion} = params;
-  if (threadId !== activeThreadId || suggestion.threadId !== threadId) return store;
+  if (
+    (activeThreadId !== undefined && threadId !== activeThreadId) ||
+    suggestion.threadId !== threadId
+  ) {
+    return store;
+  }
   const prev = store[threadId];
   if (
     !prev ||
@@ -321,14 +326,14 @@ export function finishSuggestionGenerationError(
   store: SuggestionDraftStore,
   params: {
     threadId: string;
-    activeThreadId: string | null;
+    activeThreadId?: string | null;
     requestVersion: number;
     error: string;
     errorStatus?: number | null;
   },
 ): SuggestionDraftStore {
   const {threadId, activeThreadId, requestVersion, error, errorStatus = null} = params;
-  if (threadId !== activeThreadId) return store;
+  if (activeThreadId !== undefined && threadId !== activeThreadId) return store;
   const prev = store[threadId];
   if (
     !prev ||
