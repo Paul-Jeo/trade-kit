@@ -4,7 +4,7 @@ import {join, resolve} from 'node:path';
 import type {Connect} from 'vite';
 import {presetCompanyTemplates} from '../src/company-templates.ts';
 import {documentTemplate, documentView} from '../src/documents.ts';
-import {docTypeNames, isDocType, quoteErrors, type CompanyTemplate, type DocType, type Quote} from '../src/domain.ts';
+import {docTypeNames, isDocType, quoteErrors, validDecimal, type CompanyTemplate, type DocType, type Quote} from '../src/domain.ts';
 import {isTranslationLanguage, type Localization, type TranslationLanguage} from '../src/localization.ts';
 import {buildCustomTemplateContext} from '../src/template-context.ts';
 import {ApiError} from './api-error.ts';
@@ -69,19 +69,22 @@ export function buildSafeXlsxPayload(
     bank: context.bank,
     totals: context.totals,
     packing: context.packing,
-    items: context.items.map(item => ({
-      index: item.index,
-      name: item.name,
-      model: item.model,
-      spec: item.spec,
-      hsCode: item.hsCode,
-      quantity: item.quantity,
-      unit: item.unit,
-      price: item.price,
-      amount: item.amount,
-      extras: item.extras,
-      packing: item.packing,
-    })),
+    items: context.items.map((item, idx) => {
+      const rawPrice = input.schemes[0]?.products[idx]?.price?.trim() ?? '';
+      return {
+        index: item.index,
+        name: item.name,
+        model: item.model,
+        spec: item.spec,
+        hsCode: item.hsCode,
+        quantity: item.quantity,
+        unit: item.unit,
+        price: view === 'packing' ? '' : (validDecimal(rawPrice) ? rawPrice : item.price),
+        amount: item.amount,
+        extras: item.extras,
+        packing: item.packing,
+      };
+    }),
     terms: context.terms,
     logoImg: context.logoImg,
     accentColor: context.accentColor,

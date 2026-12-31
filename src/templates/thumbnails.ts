@@ -59,6 +59,17 @@ export function supportsTemplateThemeCustomizer(template: CompanyTemplate): bool
   return Boolean(template.customTemplate && template.customTemplate.engine !== 'xlsx');
 }
 
+export function setTemplateShowBankOnQuotation(template: CompanyTemplate, enabled: boolean): void {
+  const theme = (template.themeConfig ??= {});
+  if (enabled) {
+    theme.showBank = true;
+    if (template.customTemplate) template.customTemplate.showBankOnQuotation = true;
+  } else {
+    delete theme.showBank;
+    if (template.customTemplate) delete template.customTemplate.showBankOnQuotation;
+  }
+}
+
 export function templateHasFallbackDocs(template: CompanyTemplate): boolean {
   if (!template.customTemplate) return true;
   return docTypes.some(type => !customTemplateFor(template, type));

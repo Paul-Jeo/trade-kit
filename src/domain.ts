@@ -197,7 +197,9 @@ export const currencySymbol = (currency: string): string =>
 export const currencyNames: Record<string, string> = Object.fromEntries(
   CURRENCY_CATALOG.map(entry => [entry.code, entry.name]),
 );
-export const CUSTOMER_CURRENCIES = ['USD', 'CNY', 'VND', 'EUR'] as const;
+export const CUSTOMER_CURRENCIES = [
+  'USD', 'EUR', 'GBP', 'CNY', 'JPY', 'VND', 'AED', 'SAR', 'BRL', 'MXN', 'AUD', 'CAD', 'THB',
+] as const;
 export type CustomerCurrency = (typeof CUSTOMER_CURRENCIES)[number];
 export const isCustomerCurrency = (value: unknown): value is CustomerCurrency =>
   typeof value === 'string' && (CUSTOMER_CURRENCIES as readonly string[]).includes(value);

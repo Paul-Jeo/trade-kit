@@ -30,7 +30,7 @@ import {buildBrowserOrderPreviewInput, buildBrowserTemplatePreviewHtml, canRende
 import {amountInWords, buildCustomTemplateContext} from '../template-context.ts';
 import {customTemplateHtml} from '../template-engine.ts';
 import {customHtmlLimit, sanitizeCustomHtml, utf8ByteLength, validCustomTemplate, validThemeConfig} from '../template-validation.ts';
-import {supportsTemplateThemeCustomizer} from './thumbnails.ts';
+import {setTemplateShowBankOnQuotation, supportsTemplateThemeCustomizer} from './thumbnails.ts';
 
 const modernIds = Object.keys(modernTemplates) as ModernTemplateId[];
 
@@ -333,10 +333,41 @@ test('theme customizer is hidden on legacy ReportLab and xlsx templates, and qui
     QUICK_CUSTOMER_CURRENCY_OPTIONS.map(o => o.code),
     [...CUSTOMER_CURRENCIES],
   );
+  assert.equal(CUSTOMER_CURRENCIES.length, 13);
   for (const option of QUICK_CUSTOMER_CURRENCY_OPTIONS) {
     assert.equal(isCustomerCurrency(option.code), true);
   }
-  assert.equal(isCustomerCurrency('GBP'), false);
+  assert.equal(isCustomerCurrency('GBP'), true);
+  assert.equal(isCustomerCurrency('KWD'), false);
+});
+
+test('toggling showBankOnQuotation on and off never hides PI or CI bank details', () => {
+  const {order} = buildRichOrder('modern-linear', 'USD');
+  const template = order.companyTemplate!;
+
+  // Checked: Quote, PI, and CI all show bank details.
+  setTemplateShowBankOnQuotation(template, true);
+  for (const view of ['quotation', 'proforma', 'commercial'] as const) {
+    const ctx = buildCustomTemplateContext(buildBrowserOrderPreviewInput(order, view, 'en'), view, template);
+    assert.equal(ctx.doc.showBank, true, `checked should show bank on ${view}`);
+    assert.equal(buildPublicOrderShare(order, view).bank?.swift, 'BKCHCNBJ530', `checked share should show bank on ${view}`);
+  }
+
+  // Unchecked: Quote hides bank details while PI and CI still show bank details by default.
+  setTemplateShowBankOnQuotation(template, false);
+  assert.equal(template.themeConfig?.showBank, undefined);
+  assert.equal(template.customTemplate?.showBankOnQuotation, undefined);
+
+  const quoteCtx = buildCustomTemplateContext(buildBrowserOrderPreviewInput(order, 'quotation', 'en'), 'quotation', template);
+  assert.equal(quoteCtx.doc.showBank, false);
+  assert.equal(buildPublicOrderShare(order, 'quotation').bank, undefined);
+
+  for (const view of ['proforma', 'commercial'] as const) {
+    const ctx = buildCustomTemplateContext(buildBrowserOrderPreviewInput(order, view, 'en'), view, template);
+    assert.equal(ctx.doc.showBank, true, `unchecked must keep bank visible on ${view}`);
+    assert.equal(ctx.bank.swift, 'BKCHCNBJ530');
+    assert.equal(buildPublicOrderShare(order, view).bank?.swift, 'BKCHCNBJ530', `unchecked share must keep bank visible on ${view}`);
+  }
 });
 
 test('xlsx download filename prefers Content-Disposition UTF-8 filename* with language-aware fallback', () => {

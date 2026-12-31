@@ -1,6 +1,6 @@
 import {isModernTemplateId, modernTemplates, type ModernTemplateId} from '../company-templates';
 import type {CompanyTemplate, TemplateDensity, TemplateThemeConfig} from '../domain';
-import {supportsTemplateThemeCustomizer} from './thumbnails';
+import {setTemplateShowBankOnQuotation, supportsTemplateThemeCustomizer} from './thumbnails';
 
 const modernChoices: {id: ModernTemplateId; label: string}[] = [
   {id: 'modern-linear', label: 'Linear'},
@@ -41,7 +41,7 @@ export function TemplateThemeCustomizer({
   const fontSize = theme.fontSize ?? draft.layoutOptions.fontSize ?? 'standard';
   const showLogo = theme.showLogo !== false;
   const showSeal = theme.showSeal !== false;
-  const showBank = theme.showBank ?? Boolean(custom?.showBankOnQuotation);
+  const showBank = theme.showBank === true || Boolean(custom?.showBankOnQuotation);
   const showDeclaration = theme.showDeclaration !== false;
   const highlightWarningTerms = theme.highlightWarningTerms !== false;
 
@@ -146,13 +146,7 @@ export function TemplateThemeCustomizer({
             checked={showBank}
             onChange={e => {
               const value = e.target.checked;
-              edit(t => {
-                ensureTheme(t).showBank = value;
-                if (t.customTemplate) {
-                  if (value) t.customTemplate.showBankOnQuotation = true;
-                  else delete t.customTemplate.showBankOnQuotation;
-                }
-              });
+              edit(t => setTemplateShowBankOnQuotation(t, value));
             }}
           />
           <span>显示收款银行（含报价单）</span>

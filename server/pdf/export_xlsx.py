@@ -11,20 +11,20 @@ from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
 from PIL import Image as PillowImage
 
-CURRENCY_FORMATS = {
-    "USD": '"$"#,##0.00',
-    "EUR": '"€"#,##0.00',
-    "GBP": '"£"#,##0.00',
-    "CNY": '"¥"#,##0.00',
-    "JPY": '"¥"#,##0',
-    "VND": '"₫"#,##0',
-    "AED": '"AED "#,##0.00',
-    "SAR": '"SAR "#,##0.00',
-    "BRL": '"R$"#,##0.00',
-    "MXN": '"MX$"#,##0.00',
-    "AUD": '"A$"#,##0.00',
-    "CAD": '"C$"#,##0.00',
-    "THB": '"฿"#,##0.00',
+CURRENCY_PREFIXES = {
+    "USD": '"$"',
+    "EUR": '"€"',
+    "GBP": '"£"',
+    "CNY": '"¥"',
+    "JPY": '"¥"',
+    "VND": '"₫"',
+    "AED": '"AED "',
+    "SAR": '"SAR "',
+    "BRL": '"R$"',
+    "MXN": '"MX$"',
+    "AUD": '"A$"',
+    "CAD": '"C$"',
+    "THB": '"฿"',
 }
 
 DATA_IMAGE_RE = re.compile(r"^data:image/(?:png|jpe?g|webp|gif);base64,([A-Za-z0-9+/=]+)$", re.I)
@@ -58,11 +58,22 @@ def hex_rgb(value, fallback="194D85"):
     return match.group(1).upper() if match else fallback
 
 
+def significant_decimals(value):
+    if value is None or value == "":
+        return 0
+    cleaned = str(value).replace(",", "").strip()
+    if "." not in cleaned:
+        return 0
+    frac = cleaned.split(".", 1)[1].rstrip("0")
+    return min(len(frac), 6)
+
+
 def money_format(currency, decimals=2):
     code = str(currency or "USD").upper()
-    if code in CURRENCY_FORMATS:
-        return CURRENCY_FORMATS[code]
-    return f'"{code} "#,##0' if decimals == 0 else f'"{code} "#,##0.00'
+    prefix = CURRENCY_PREFIXES.get(code, f'"{code} "')
+    if decimals <= 0:
+        return f"{prefix}#,##0"
+    return f"{prefix}#,##0.{'0' * decimals}"
 
 
 def decode_logo(data_url):
@@ -329,14 +340,16 @@ def build_workbook(payload):
                     c.number_format = "#,##0.000"
         else:
             model_parts = [p for p in [item.get("model"), item.get("hsCode"), item.get("unit")] if p]
+            raw_price = item.get("price")
             qty_num = parse_number(item.get("quantity"))
-            price_num = parse_number(item.get("price"))
+            price_num = parse_number(raw_price)
+            price_decimals = max(decimals, significant_decimals(raw_price))
             c1 = ws.cell(row, 1, idx)
             c2 = ws.cell(row, 2, desc_text)
             c3 = ws.cell(row, 3, safe_text(" / ".join(str(p) for p in model_parts)))
             c4 = ws.cell(row, 4, qty_num if qty_num is not None else 0)
             c5 = ws.cell(row, 5, price_num if price_num is not None else 0)
-            c6 = ws.cell(row, 6, f"=D{row}*E{row}")
+            c6 = ws.cell(row, 6, f"=ROUND(D{row}*E{row},{decimals})")
 
             for col_idx, c in enumerate((c1, c2, c3, c4, c5, c6), start=1):
                 c.font = f_bold if col_idx == 6 else f_body
@@ -347,7 +360,7 @@ def build_workbook(payload):
                     wrap_text=True,
                 )
             c4.number_format = "#,##0.##"
-            c5.number_format = cur_fmt
+            c5.number_format = money_format(currency, price_decimals)
             c6.number_format = cur_fmt
 
         line_count = max(1, desc_text.count("\n") + 1)
