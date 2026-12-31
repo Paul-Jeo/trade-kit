@@ -35,7 +35,6 @@ import {ShellRightPanelToggle} from '../shared/ShellRightPanelToggle';
 import {Btn, Empty, IconBtn, Modal} from '../shared/ui';
 import {readableError} from '../shared/ui-errors';
 import {ChatLeftRail} from './ChatLeftRail';
-import {ChatMetaLayoutControls} from './ChatMetaLayoutControls';
 import {ChatZaloRecoveryControls} from './ChatZaloRecoveryControls';
 import {slotCompositeKey} from './chat-orbit-rail';
 import {useOrbitRailState} from './useOrbitRailState';
@@ -3461,10 +3460,9 @@ export function ChatPage() {
               )}
             </div>
 
-            {(isNarrowViewport || (platform === 'meta' && !platformUnsupportedInLive && typeof desktopBridge?.setMetaLayoutPrefs === 'function') || (platform === 'zalo' && !platformUnsupportedInLive)) && (
+            {(isNarrowViewport || (platform === 'zalo' && !platformUnsupportedInLive)) && (
               <div className="chat-live-topbar-right">
                 {platform === 'zalo' && !platformUnsupportedInLive && <ChatZaloRecoveryControls bridge={desktopBridge} busyAction={desktopBusyAction} onReload={() => void runReloadDesktopSlot(slotActionEnv(), desktopStatusView.slot, 'zalo')} onReset={() => void runResetDesktopSlot(slotActionEnv(), desktopStatusView.slot, 'zalo')}/>}
-                {platform === 'meta' && !platformUnsupportedInLive && <ChatMetaLayoutControls bridge={desktopBridge}/>}
                 {isNarrowViewport && (
                   <div className="chat-narrow-segmented" role="tablist" aria-label="视图切换">
                     <button

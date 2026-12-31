@@ -197,7 +197,7 @@ test('preload exposes exactly the bridge, never forwards events and every invoca
   const shell = {mainFrame: frame, isDestroyed: () => false};
   const event = {sender: shell, senderFrame: frame};
   const names = ['setWindowTheme', 'getAppInfo', 'getDesktopPrefs', 'saveDesktopPrefs', 'syncSlotMetadata', 'setWhatsAppLayout', 'getStatus', 'refreshSync', 'switchPlatform', 'switchSlot', 'addSlot', 'removeSlot', 'resetSlot', 'reloadSlot', 'fillComposer', 'setAutoTranslate',
-    'setWhatsAppZoom', 'setSendTranslateConfig', 'navigateHistory', 'getMetaLayoutPrefs', 'setMetaLayoutPrefs'];
+    'setWhatsAppZoom', 'setSendTranslateConfig', 'navigateHistory'];
   registerHandlers({handle: (key, fn) => handlers[key] = fn}, shell, origin,
     Object.fromEntries(names.map(name => [name, () => name])));
   let bridge;
@@ -206,7 +206,7 @@ test('preload exposes exactly the bridge, never forwards events and every invoca
   runInNewContext(source('preload.cjs'), {process: {isMainFrame: false}, require: () => ({ipcRenderer, contextBridge})});
   assert.equal(bridge, undefined);
   runInNewContext(source('preload.cjs'), {process: {isMainFrame: true}, require: () => ({ipcRenderer, contextBridge})});
-  assert.deepEqual(Object.keys(bridge), ['platform', ...names, 'onStatus', 'onActiveChat', 'onSyncNotice', 'onTrayNavigateSlot', 'onMetaLayoutPrefs', 'bot']);
+  assert.deepEqual(Object.keys(bridge), ['platform', ...names, 'onStatus', 'onActiveChat', 'onSyncNotice', 'onTrayNavigateSlot', 'bot']);
   const botMethods = ['getStatus', 'checkCli', 'setDefaultEffort', 'startSmokeTest', 'cancelRun', 'revokeDevice',
     'bindServerDevice', 'savePolicyWithDevice', 'saveGrantsWithDevice', 'saveTakeoverWithDevice', 'triggerOwnRun', 'getSchedulerStatus', 'setSchedulerPaused',
     'getProviderAccounts', 'refreshProviderAccounts', 'setAutoSwitchEnabled', 'selectProviderAccount',
@@ -272,7 +272,7 @@ test('preload exposes exactly the bridge, never forwards events and every invoca
   window.dispatchEvent(new Event('trade-kit-session-expired'));
   window.dispatchEvent(new Event('trade-kit-session-changed'));
   assert.deepEqual(resets, ['tk:resetSession', 'tk:resetSession']);
-  assert.deepEqual(Object.keys(bridge), ['platform', ...names, 'onStatus', 'onActiveChat', 'onSyncNotice', 'onTrayNavigateSlot', 'onMetaLayoutPrefs', 'bot']);
+  assert.deepEqual(Object.keys(bridge), ['platform', ...names, 'onStatus', 'onActiveChat', 'onSyncNotice', 'onTrayNavigateSlot', 'bot']);
 });
 
 const message = {externalMsgId: 'M1', peerJid, dir: 'in', bodyText: 'hello', sentAt: '2026-01-01T00:00:00Z'};
