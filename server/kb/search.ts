@@ -30,35 +30,70 @@ const sources = {
 const scope = "workspace_id=$1 AND company_id=$2";
 
 const sensitive = [
+  ["内部红线", /内部(?:红线|禁用|专用)|仅供内部|禁止披露|禁用词/],
   ["内部成本/底价", /(?:内部|核心|出厂|采购|生产)?(?:成本|底价|出厂价|进货价|核价|公式)|\b(?:cost(?:s|price)?|bottom price|floor price|factory price|formula)\b/i],
   ["利润/加价公式", /毛利|利润|加价率?|\b(?:profit|margin|markup)\b/i],
   ["银行/收款账户", /收款|账[户号]|帐[户号]|银行|汇款|卡号|水单|\b(?:bank|beneficiary|swift|iban|routing|account(?:\s*(?:no|number))?|a\/c|payment account)\b/i],
   ["内部换算公式", /(?<![\d.,])(?:[¥￥]\s*\d[\d,.]{0,24}|(?:[¥￥]\s*)?\d[\d,.]{0,24}\s*[×x*]\s*\(?\s*1\s*(?:\+\s*)?[\d.]+%?\s*\)?)\s*[÷/]\s*\d+/i],
 ] as const;
 
+const publicTerms = /\b(?:shipping|freight|delivery)\s+costs?\b(?!\s+price)|\bcost-effective\b|(?:\bbank\s+transfer\b|银行电汇)(?!\s*(?:to\s+)?[:#]?\s*\d(?:[ -]?\d){9})/gi;
+const amountOrAccount = /^(?:\p{Sc}|(?:USD|CNY|RMB|EUR|GBP|HKD)\s*[\p{Sc}\d]|\d[\d., -]*(?:%|元|[A-Z]{3})?(?:\/\w+)?$|(?!SKU\b)[A-Z]{2,6}\s+\d(?:[ -]?\d){9})/iu;
+const bankCode = /^(?:[A-Z]{2}\d{2}[A-Z0-9 -]{10,}|[A-Z]{6}[A-Z0-9]{2}(?:[A-Z0-9]{3})?)$/i;
+const mask = "[已脱敏]";
+const hasVisibleText = (text: string) => /[\p{L}\p{N}]/u.test(text.replaceAll(mask, ""));
+
 function redactor(banTerms: string[], labels: Set<string>) {
   const terms = banTerms.map(t => t.normalize("NFKC").trim()).filter(Boolean)
+    .sort((a, b) => b.length - a.length)
     .map(t => new RegExp(t.replace(/[.*+?^$(){}|[\]\\]/g, "\\$&"), "gi"));
-  return (text = "") => {
-    let out = text.normalize("NFKC").replace(/[^。；;\n!?！？]+/g, part => {
-      let first = part.length;
-      for (const [label, pattern] of sensitive) {
-        const at = part.search(pattern);
-        if (at >= 0) {
-          first = Math.min(first, at);
-          labels.add(label);
+  return (text?: string | null) => {
+    let afterLabel = false;
+    return (text ?? "").split(/\r\n?|\n/).map(line => {
+      if (!line.trim()) return line;
+      let hidden = false;
+      // Keep decimal points, grouped amounts and the abbreviation in "Account No. 123" together.
+      let out = line.split(/([。；;!?！？]|(?<!\bno)\.(?=\s|$)|(?<!\d)[，,]|[，,](?!\d{3}\b))/i).map((part, i) => {
+        if (i % 2 || !part.trim()) return part;
+        const value = part.normalize("NFKC").trim();
+        const probe = value.replace(publicTerms, " ");
+        let redact = afterLabel && (amountOrAccount.test(value) || bankCode.test(value));
+        for (const [label, pattern] of sensitive) {
+          if (pattern.test(probe)) {
+            labels.add(label);
+            redact = true;
+          }
+        }
+        if (redact) {
+          hidden = true;
+          return mask;
+        }
+        return part;
+      }).join("");
+      if (terms.length) {
+        const normalized = out.normalize("NFKC");
+        const clean = terms.reduce((value, term) => value.replace(term, mask), normalized);
+        if (clean !== normalized) {
+          labels.add("禁用词");
+          hidden = true;
+          out = clean;
         }
       }
-      return first === part.length ? part : part.slice(0, first) + "[已脱敏]";
-    });
-    for (const term of terms) {
-      out = out.replace(term, () => {
-        labels.add("禁用词");
-        return "[已脱敏]";
-      });
-    }
-    return out;
+      afterLabel = hidden && !hasVisibleText(out);
+      return out;
+    }).join("\n");
   };
+}
+
+const stopWords = new Set("in is on to or hi of at by as an it we be do if so no".split(" "));
+
+function queryPatterns(query: string) {
+  if (!query) return [];
+  const lower = query.toLowerCase();
+  const priority = (term: string) => /\d/.test(term) ? 2 : lower.includes(term.toLowerCase()) ? 0 : 1;
+  const terms = [...aliases(query)].filter(term => term.length >= 2 && !stopWords.has(term))
+    .sort((a, b) => priority(b) - priority(a)).slice(0, 16);
+  return [query, ...terms].map(t => "%" + t.replace(/[\\_%]/g, "\\$&") + "%");
 }
 
 function matches(doc: string) {
@@ -83,12 +118,12 @@ type Options = { only?: Kind; assetRefs?: string[]; diagnostic?: boolean };
 async function retrieve<T>(input: KbRecallTestRequest, db: Db, options: Options,
   quoteView: (quote: ExternalQuote, formula: string, pricing: KbCompanyConfig["pricingConfig"]) => T) {
   const { companyId } = input;
-  const query = input.queryText.normalize("NFKC").trim().slice(0, 1024).replace(/[\ud800-\udbff]$/, "");
-  const limit = Math.max(1, Math.min(20, Math.round(input.limit ?? 5)));
+  const normalized = input.queryText.normalize("NFKC").trim().slice(0, 1024).replace(/[\ud800-\udbff]$/, "");
+  const query = /[\p{L}\p{N}]/u.test(normalized) ? normalized : "";
+  const requested = input.limit ?? 5;
+  const limit = Number.isFinite(requested) ? Math.max(1, Math.min(20, Math.round(requested))) : 5;
   const tags = (input.tags ?? []).map(t => t.trim()).filter(Boolean);
-  const terms = [...aliases(query)].filter(term => term.length >= 2).slice(0, 16);
-  const patterns = [query, ...terms].map(t => "%" + t.replace(/[\\_%]/g, "\\$&") + "%");
-  const params = [workspaceId, companyId, query, patterns];
+  const params = [workspaceId, companyId, query, queryPatterns(query)];
   type Config = Pick<KbCompanyConfig, "pricingConfig" | "guardConfig" | "revision"> & { hasQuotes: boolean };
   const { rows: [config] } = await db.query<Config>(
     `SELECT revision, pricing_config AS "pricingConfig", guard_config AS "guardConfig",
@@ -129,14 +164,22 @@ async function retrieve<T>(input: KbRecallTestRequest, db: Db, options: Options,
   const facts: KbEntry[] = [];
   for (const row of await ranked("fact")) {
     labels.clear();
+    const topic = clean(row.topic);
+    const title = clean(row.title);
+    if (KB_FORBIDDEN_PATH_PATTERN.test(topic + " " + title)) labels.add("内部红线");
+    if (labels.size) {
+      diagnostics.redactedFactCount++;
+      diagnostics.redactedTerms.push(...labels);
+      continue;
+    }
     const fact: KbEntry = {
-      ...metadata(row), kind: "fact", status: "active", priority: row.priority, topic: clean(row.topic),
-      title: clean(row.title), content: clean(row.content), sourceRef: clean(row.sourceRef), searchAliases: clean(row.searchAliases),
+      ...metadata(row), kind: "fact", status: "active", priority: row.priority, topic, title,
+      content: clean(row.content), sourceRef: clean(row.sourceRef), searchAliases: clean(row.searchAliases),
     };
     if (labels.size) {
       diagnostics.redactedFactCount++;
       diagnostics.redactedTerms.push(...labels);
-      if (!/[\p{L}\p{N}]/u.test(fact.content.replaceAll("[已脱敏]", ""))) continue;
+      if (!hasVisibleText(fact.content)) continue;
     }
     facts.push(fact);
   }

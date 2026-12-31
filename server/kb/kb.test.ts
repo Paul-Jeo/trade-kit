@@ -387,3 +387,85 @@ test("Office parser rejects empty and corrupt files, skips empty cells and keeps
   assert.ok(result.conflicts.some(c => c.message.includes("12,000")));
   assert.equal(result.sourceFiles[2].status, "failed");
 });
+
+test("KB recall boundaries without PostgreSQL", async t => {
+  const { searchKb } = await import("./search.ts");
+  const { store } = await import("../store.ts");
+  const calls: unknown[][] = [];
+  let records: object[] = [];
+  t.mock.method(store.pool, "query", async (sql: string, params: unknown[]) => {
+    if (sql.includes("FROM kb_companies")) return { rows: [{ guardConfig: { banTerms: ["特定渠道"] } }] };
+    calls.push(params);
+    return { rows: records.map(record => ({ record })) };
+  });
+  const search = (queryText = "catalog", limit?: number) => searchKb({ companyId: "test", queryText, limit }, store.pool, "fact");
+
+  await t.test("sensitive heading blocks a bare body and counts each fact once", async () => {
+    records = [
+      { title: "公司银行账号", content: "ICBC 622202001234567890" },
+      { topic: "内部底价", content: "590W: ¥500/pcs" },
+      { title: "内部红线", content: "internal details" },
+      { topic: "特定渠道", content: "wholesale" },
+      { title: "Gross margin", content: "15%" },
+    ];
+    const hits = await search();
+    assert.deepEqual(hits.facts, []);
+    assert.equal(hits.diagnostics.redactedFactCount, records.length);
+  });
+
+  await t.test("whole clauses and bare values following private labels are redacted", async () => {
+    const privateText = [
+      "¥500 是我们的底价。622202001234567890 为公司银行账号。15% markup on FOB.",
+      "银行账号：\n622202001234567890", "底价：\n¥500/pcs", "毛利率：\n15%",
+      "SWIFT:\nICBKCNBJXXX", "IBAN:\nGB82 WEST 1234 5698 7654 32", "Account No. 622202001234567890",
+      "bank account:\n6222 0200 1234 5678", "T/T bank transfer to 622202001234567890", "¥1,500 为内部成本",
+      "cost price $500, unit cost $500, factory cost $500, 出厂价¥500，内部成本500，加价15%，利润率15%",
+    ];
+    records = privateText.map(content => ({ content: content + "\nFOB China $101/pcs." }));
+    const hits = await search("prices", 20);
+    assert.equal(hits.facts.length, records.length);
+    assert.equal(hits.diagnostics.redactedFactCount, records.length);
+    for (const fact of hits.facts) {
+      assert.doesNotMatch(fact.content, /500|6222|15%|ICBK|GB82|WEST|¥1,/);
+      assert.match(fact.content, /\[已脱敏\]/);
+      assert.match(fact.content, /FOB China \$101\/pcs/);
+    }
+  });
+
+  await t.test("public trade terms, sentences, decimals, links and long SKUs survive", async () => {
+    const text = "Lead time is 15 days. Shipping cost depends on destination port. Warranty is 25 years. FOB China $101.5/pcs.\n"
+      + "T/T bank transfer, bank transfer, freight cost, delivery cost, cost-effective.\n"
+      + "支持T/T银行电汇，常规交期15天，FOB报价$101/片。https://example.test/a.b?sku=1234567890123 SKU 1234567890123";
+    records = [{ title: "Shipping cost", content: text },
+      { content: "Lead time 15 days. Unit cost $30. Warranty 25 years, margin 12%, FOB $101.5/pcs." }];
+    const hits = await search();
+    assert.equal(hits.facts[0].content, text);
+    assert.equal(hits.facts[0].title, "Shipping cost");
+    assert.match(hits.facts[1].content, /Lead time 15 days.*已脱敏.*Warranty 25 years.*已脱敏.*FOB \$101\.5\/pcs/);
+    assert.doesNotMatch(hits.facts[1].content, /30|12%/);
+  });
+
+  await t.test("punctuation never reaches a matching query, single characters do", async () => {
+    records = [{ content: "test" }];
+    calls.length = 0;
+    for (const q of [".", "。", "-", "/", "?", "  %_?! "]) assert.deepEqual((await search(q)).facts, []);
+    assert.equal(calls.length, 0);
+    for (const q of ["瓶", "X", "7"]) assert.equal((await search(q)).facts.length, 1);
+    assert.equal(calls.length, 3);
+  });
+
+  await t.test("late models and translated aliases outrank stop words, legacy nulls and invalid limits are safe", async () => {
+    records = [{ title: null, topic: null, sourceRef: null, searchAliases: null, content: "catalog" }];
+    const query = "hi is it in stock please share your current catalog including technical data sheets and other available options for solar panels JAM66-590";
+    assert.equal((await search(query, NaN)).facts[0].title, "");
+    const params = calls.at(-1)!;
+    const patterns = params[3];
+    assert.ok(Array.isArray(patterns) && patterns.includes("%jam66-590%") && patterns.includes("%组件%"));
+    assert.ok(!patterns.includes("%hi%") && !patterns.includes("%in%"));
+    assert.equal(params[5], 5);
+    for (const [input, expected] of [[Infinity, 5], [0, 1], [100, 20]]) {
+      await search(query, input);
+      assert.equal(calls.at(-1)![5], expected);
+    }
+  });
+});
