@@ -2,7 +2,8 @@
 import {existsSync, globSync, readFileSync} from 'node:fs';
 import {basename, resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
-import {parseSync} from 'vite';
+import {measureDesign} from './design-metrics.mjs';
+import {ALLOWED_CSS_FILES, DESIGN_CEILINGS} from './design-baseline.mjs';
 
 export const AGENTS_MAX_BYTES = 4096;
 export const DEFAULT_MAX_FILE_LINES = 1000;
@@ -22,22 +23,18 @@ export const JUNK_DRAWER_FILENAMES = new Set([
 // Decorative AI emojis prohibited in product UI sources per DESIGN.md section 5.
 export const DECORATIVE_EMOJI_RE = /[✦✨🚀🤖🔥💡🎉⚡🎯📌🛠🧠💪👏🙌🌟⭐🔮🎨🥳]/gu;
 
-// Narrow sidebar fixed intent pills & fake auto-outreach patterns prohibited per DESIGN.md section 5 items 8 & 9.
+// Narrow sidebar fixed intent pills & fake auto-outreach patterns prohibited per DESIGN.md section 5 items 6 & 7.
 export const FORBIDDEN_NARROW_PILL_RE = /\b(?:COPILOT_QUICK_INTENTS|chat-rp-intent-pills?)\b/;
 export const FORBIDDEN_AUTO_OUTREACH_RE = /一键自动发信|自动发送开发信|批量自动群发|自动群发开发信/;
 
 // Legacy per-file ceilings (ratchet: only decrease over time, never increase; unlisted/new files default to 0).
 export const LEGACY_CSS_HEX_CEILING = {
-  'src/styles/base.css': 400,
-  'src/styles/chat.css': 75,
-  'src/styles/library.css': 41,
+  'src/styles/base.css': 399,
   'src/styles/theme/bots.css': 1,
-  'src/styles/theme/controls.css': 2,
   'src/styles/theme/preview.css': 4,
   'src/styles/theme/share.css': 26,
-  'src/styles/theme/shell.css': 2,
-  'src/styles/theme/templates.css': 12,
-  'src/styles/workbench.css': 263,
+  'src/styles/theme/templates.css': 11,
+  'src/styles/workbench.css': 179,
 };
 
 export const LEGACY_UNUSED_CSS_CLASS_CEILING = {
@@ -70,11 +67,6 @@ export const LEGACY_FILE_LINE_CEILING = {
   'src/kb/KnowledgeBasePage.tsx': 1500,
   'src/shared/bot-desktop-client.ts': 2150,
   'src/shared/bots-client.ts': 1350,
-  'src/styles/chat.css': 5100,
-  'src/styles/kb.css': 1450,
-  'src/styles/theme/bots.css': 5650,
-  'src/styles/theme/shell.css': 1550,
-  'src/styles/theme/templates.css': 1150,
 };
 
 const isTestOrFixture = file => /\.(?:test|fixture)\.tsx?$/.test(file);
@@ -94,15 +86,15 @@ function listCssFiles(overrides) {
   return [...set].sort();
 }
 
-function listSrcCodeFiles(overrides) {
+function listSrcCodeFiles(overrides, includeFixtures = false) {
   const set = new Set(
     globSync('src/**/*.{ts,tsx}')
       .map(f => f.replaceAll('\\', '/'))
-      .filter(f => !isTestOrFixture(f)),
+      .filter(f => includeFixtures || !isTestOrFixture(f)),
   );
   if (overrides) {
     for (const f of overrides.keys()) {
-      if (f.startsWith('src/') && /\.(?:ts|tsx)$/.test(f) && !isTestOrFixture(f)) set.add(f);
+      if (f.startsWith('src/') && /\.(?:ts|tsx)$/.test(f) && (includeFixtures || !isTestOrFixture(f))) set.add(f);
     }
   }
   return [...set].sort();
@@ -122,6 +114,11 @@ export function parseCssStructure(css) {
   const declarations = [];
   const stack = [];
   let buf = '';
+  const flush = () => {
+    const rule = stack.findLast(item => item.selector !== undefined);
+    if (rule && buf.trim()) declarations.push({selector: rule.selector, text: buf.trim()});
+    buf = '';
+  };
   let i = 0;
 
   while (i < css.length) {
@@ -156,54 +153,27 @@ export function parseCssStructure(css) {
 
     if (ch === '{') {
       const header = buf.trim();
-      const inRule = stack.includes('rule');
-      const inSkip = stack.includes('skip');
-      if (/^@(?:media|supports|container|layer|document)\b/i.test(header)) {
+      if (/^@(?:media|supports|container|layer|document|scope)\b/i.test(header)) {
         stack.push('group');
       } else if (/^@keyframes\b/i.test(header)) {
         stack.push('skip');
       } else {
-        if (inRule) {
-          // Flush any preceding declarations before entering a nested rule
-          const cut = buf.lastIndexOf(';');
-          if (cut >= 0) {
-            declarations.push(buf.slice(0, cut + 1));
-            const nestedHeader = buf.slice(cut + 1).trim();
-            if (!inSkip && nestedHeader) selectors.push(nestedHeader);
-          } else if (!inSkip && header) {
-            selectors.push(header);
-          }
-        } else if (!inSkip && header) {
-          selectors.push(header);
-        }
-        stack.push('rule');
+        if (!stack.includes('skip') && header) selectors.push(header);
+        stack.push({selector: header.replace(/\s+/g, ' ')});
       }
       buf = '';
-      i++;
-      continue;
+    } else if (ch === ';') {
+      flush();
+    } else if (ch === '}') {
+      flush();
+      stack.pop();
+    } else {
+      buf += ch;
     }
-
-    if (ch === '}') {
-      const kind = stack.pop();
-      if ((kind === 'rule' || (kind === 'group' && stack.includes('rule'))) && buf.trim()) {
-        declarations.push(buf);
-      }
-      buf = '';
-      i++;
-      continue;
-    }
-
-    if (ch === ';' && !stack.includes('rule')) {
-      buf = '';
-      i++;
-      continue;
-    }
-
-    buf += ch;
     i++;
   }
 
-  return {selectors, declarationText: declarations.join('\n')};
+  return {selectors, declarations, declarationText: declarations.map(d => d.text).join(';\n')};
 }
 
 export function extractSelectorClasses(css) {
@@ -246,74 +216,55 @@ export function auditAgentsDocSize(overrides = new Map()) {
   return [];
 }
 
-function collectAssignedCssVarsFromAst(file, src, defined) {
-  if (!src.includes('--')) return;
-  const {program, errors} = parseSync(file, src);
-  if (errors.length) return;
-  const stack = [program];
-  while (stack.length) {
-    const node = stack.pop();
-    if (!node || typeof node !== 'object') continue;
-    if (Array.isArray(node)) {
-      for (const item of node) stack.push(item);
-      continue;
-    }
-    if (
-      node.type === 'Property' &&
-      !node.computed &&
-      node.key?.type === 'Literal' &&
-      typeof node.key.value === 'string' &&
-      /^--[a-zA-Z0-9_-]+$/.test(node.key.value)
-    ) {
-      defined.add(node.key.value);
-    } else if (
-      node.type === 'CallExpression' &&
-      node.callee?.type === 'MemberExpression' &&
-      !node.callee.computed &&
-      node.callee.property?.name === 'setProperty' &&
-      node.arguments?.[0]?.type === 'Literal' &&
-      typeof node.arguments[0].value === 'string' &&
-      /^--[a-zA-Z0-9_-]+$/.test(node.arguments[0].value)
-    ) {
-      defined.add(node.arguments[0].value);
-    }
-    for (const val of Object.values(node)) {
-      if (val && typeof val === 'object') stack.push(val);
-    }
-  }
-}
+const ADVICE = {
+  R2: 'use a declared v1.2.0 CSS token, even with a fallback',
+  R3: 'use semantic colors and --shadow-pop or --shadow-paper',
+  R4: 'use --fs-12/14/16/20 and weight 400/500/600',
+  R5: 'use --sp-1 through --sp-4 or 8px multiples',
+  R6: 'reserve the semantic palette for CRM, kanban and chat customer context',
+  R7: 'reuse controls and Modal from src/shared/ui.tsx',
+  R8: 'use LinearIcons (src/shared/LinearIcons.tsx, 1.5px stroke) per DESIGN.md',
+  R9: 'keep narrow sidebars free of fixed prompts and use plain customer-facing copy',
+  R10: 'use --t-press, --t-quick, --t-base or --t-panel',
+};
 
-export function auditUndefinedCssVars(overrides = new Map()) {
-  const cssFiles = listCssFiles(overrides);
-  const srcFiles = listSrcCodeFiles(overrides);
+function auditMetrics(overrides, onlyRule) {
+  const files = [...listCssFiles(overrides), ...listSrcCodeFiles(overrides, true).filter(f => f.endsWith('.tsx'))];
   const defined = new Set();
-  const parsedByFile = new Map();
-
-  for (const file of cssFiles) {
-    const parsed = parseCssStructure(readFile(file, overrides));
-    parsedByFile.set(file, parsed);
-    for (const m of parsed.declarationText.matchAll(/(?:^|[;\s])(--[a-zA-Z0-9_-]+)\s*:/gm)) {
-      defined.add(m[1]);
+  const metrics = new Map();
+  for (const file of files) {
+    const source = readFile(file, overrides);
+    const css = file.endsWith('.css') ? parseCssStructure(source) : null;
+    const result = measureDesign(file, source, css);
+    metrics.set(file, result);
+    for (const key of Object.keys(result.counts)) {
+      if (key.startsWith('R2 property ') && DESIGN_CEILINGS[file]?.[key]) {
+        defined.add(key.slice('R2 property '.length));
+      }
     }
-  }
-  for (const file of srcFiles) {
-    collectAssignedCssVarsFromAst(file, readFile(file, overrides), defined);
   }
 
   const violations = [];
-  for (const file of cssFiles) {
-    const {declarationText} = parsedByFile.get(file);
-    const seen = new Set();
-    for (const m of declarationText.matchAll(/var\(\s*(--[a-zA-Z0-9_-]+)\s*(,|\))/g)) {
-      const name = m[1];
-      const hasFallback = m[2] === ',';
-      if (!hasFallback && !defined.has(name) && !seen.has(name)) {
-        seen.add(name);
-        violations.push(`Undefined CSS token without fallback in ${file}: var(${name}) (define in tokens.css or use an existing token)`);
+  for (const [file, {counts, references}] of metrics) {
+    for (const name of references) {
+      if (defined.has(name)) continue;
+      const key = 'R2 undefined ' + name;
+      counts[key] = (counts[key] ?? 0) + 1;
+    }
+    for (const [key, count] of Object.entries(counts)) {
+      const rule = key.split(' ')[0];
+      if (onlyRule && rule !== onlyRule) continue;
+      const limit = DESIGN_CEILINGS[file]?.[key] ?? 0;
+      if (count > limit) {
+        violations.push(`[${rule}] ${file}: ${key.slice(rule.length + 1)} ${count} > ceiling ${limit} (${ADVICE[rule]})`);
       }
     }
   }
   return violations.sort();
+}
+
+export function auditUndefinedCssVars(overrides = new Map()) {
+  return auditMetrics(overrides, 'R2');
 }
 
 export function auditDecorativeEmojis(overrides = new Map()) {
@@ -324,7 +275,7 @@ export function auditDecorativeEmojis(overrides = new Map()) {
     for (let i = 0; i < lines.length; i++) {
       const matches = lines[i].match(DECORATIVE_EMOJI_RE);
       if (matches) {
-        violations.push(`Forbidden decorative emoji in ${file}:${i + 1} (${[...new Set(matches)].join(' ')}); use Phosphor Icons per DESIGN.md`);
+        violations.push(`Forbidden decorative emoji in ${file}:${i + 1} (${[...new Set(matches)].join(' ')}); use LinearIcons (src/shared/LinearIcons.tsx, 1.5px stroke) per DESIGN.md`);
       }
     }
   }
@@ -396,6 +347,14 @@ export function auditFileHealthRatchet(overrides = new Map()) {
       violations.push(`Forbidden vague module name ${file}; use a domain-specific filename`);
     }
     const lines = countLines(readFile(file, overrides));
+    if (file.endsWith('.css')) {
+      const limit = ALLOWED_CSS_FILES[file];
+      if (limit === undefined || lines > limit) {
+        const problem = limit === undefined ? 'unlisted stylesheet' : `${lines} lines > ceiling ${limit}`;
+        violations.push(`[R1] ${file}: ${problem} (reuse src/shared/ui.tsx and existing theme stylesheets)`);
+      }
+      continue;
+    }
     const limit = LEGACY_FILE_LINE_CEILING[file] ?? DEFAULT_MAX_FILE_LINES;
     if (lines > limit) {
       violations.push(
@@ -407,15 +366,20 @@ export function auditFileHealthRatchet(overrides = new Map()) {
 }
 
 export function auditDesignAntiPatterns(overrides = new Map()) {
+  return [...auditLegacyAntiPatterns(overrides), ...auditMetrics(overrides, 'R9')];
+}
+
+function auditLegacyAntiPatterns(overrides) {
   const srcFiles = listSrcCodeFiles(overrides);
   const violations = [];
   for (const file of srcFiles) {
     const content = readFile(file, overrides);
-    if ((file.startsWith('src/chat/') || file.startsWith('src/bots/') || file.startsWith('src/shared/')) && FORBIDDEN_NARROW_PILL_RE.test(content)) {
-      violations.push(`Forbidden narrow-sidebar fixed intent pills in ${file} (DESIGN.md section 5 item 8)`);
+    const sidebar = file === 'src/app/GlobalBotSidebar.tsx' || /^src\/(chat|bots|shared)\//.test(file);
+    if (sidebar && FORBIDDEN_NARROW_PILL_RE.test(content)) {
+      violations.push(`Forbidden narrow-sidebar fixed intent pills in ${file} (DESIGN.md section 5 item 6)`);
     }
     if (file.startsWith('src/prospecting/') && FORBIDDEN_AUTO_OUTREACH_RE.test(content)) {
-      violations.push(`Forbidden fake auto-outreach action copy in ${file} (DESIGN.md section 5 item 9)`);
+      violations.push(`Forbidden fake auto-outreach action copy in ${file} (DESIGN.md section 5 item 7)`);
     }
   }
   return violations.sort();
@@ -439,9 +403,9 @@ export function auditDesignRatchet(overrides = new Map()) {
   return [
     ...auditAgentsDocSize(overrides),
     ...auditBrowserExpiry(overrides),
-    ...auditUndefinedCssVars(overrides),
+    ...auditMetrics(overrides),
     ...auditDecorativeEmojis(overrides),
-    ...auditDesignAntiPatterns(overrides),
+    ...auditLegacyAntiPatterns(overrides),
     ...auditCssHexRatchet(overrides),
     ...auditUnusedCssClasses(overrides),
     ...auditFileHealthRatchet(overrides),
@@ -458,6 +422,6 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   const cssCount = listCssFiles().length;
   const srcCount = listSrcCodeFiles().length;
   console.log(
-    `OK design ratchet clean (${cssCount} CSS + ${srcCount} TS/TSX files checked; AGENTS <= 4KB, defined CSS vars, 0 decorative emojis, hex/unused-CSS/file-size ceilings held)`,
+    `OK design ratchet clean (${cssCount} CSS + ${srcCount} TS/TSX files checked; v1.2.0 R1–R10 and legacy ceilings held)`,
   );
 }
