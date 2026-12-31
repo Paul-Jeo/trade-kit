@@ -1101,6 +1101,47 @@ test('company settings keep validation alerts above the fold and wrap long bank 
   assert.equal(await page.locator('.st-subnav').count(), 0);
   await sidebar.locator('.sb-nav').getByRole('link', {name: '公司资料'}).click();
   await page.waitForURL(/\/settings\?section=companies/);
+
+  // Settings center uses max-width: 980px centered alignment at 1440px and stays centered with 312px Global Bot sidebar
+  const settingsCenterDesktop = await page.evaluate(() => {
+    const main = document.querySelector('.main-shell').getBoundingClientRect();
+    const el = document.querySelector('.settings-page').getBoundingClientRect();
+    const style = getComputedStyle(document.querySelector('.settings-page'));
+    return {
+      maxWidth: style.maxWidth,
+      width: Math.round(el.width),
+      leftGap: Math.round(el.left - main.left),
+      rightGap: Math.round(main.right - el.right),
+      overflowX: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+    };
+  });
+  assert.equal(settingsCenterDesktop.maxWidth, '980px');
+  assert.ok(settingsCenterDesktop.width <= 980, `expected settings-page <= 980px, got ${settingsCenterDesktop.width}`);
+  assert.ok(
+    Math.abs(settingsCenterDesktop.leftGap - settingsCenterDesktop.rightGap) <= 2,
+    `expected centered settings-page: leftGap=${settingsCenterDesktop.leftGap}, rightGap=${settingsCenterDesktop.rightGap}`,
+  );
+  assert.equal(settingsCenterDesktop.overflowX, 0);
+
+  await page.keyboard.press('Control+.');
+  await page.locator('.global-bot-sidebar').waitFor();
+  const settingsWithBot = await page.evaluate(() => {
+    const main = document.querySelector('.main-shell').getBoundingClientRect();
+    const el = document.querySelector('.settings-page').getBoundingClientRect();
+    return {
+      leftGap: Math.round(el.left - main.left),
+      rightGap: Math.round(main.right - el.right),
+      overflowX: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+    };
+  });
+  assert.ok(
+    Math.abs(settingsWithBot.leftGap - settingsWithBot.rightGap) <= 2,
+    `expected centered settings-page with Bot sidebar: ${JSON.stringify(settingsWithBot)}`,
+  );
+  assert.equal(settingsWithBot.overflowX, 0);
+  await page.keyboard.press('Control+.');
+  await page.locator('.global-bot-sidebar').waitFor({state: 'detached'});
+
   await page.getByRole('button', {name: '新建公司资料'}).click();
   await page.getByLabel('中文地址').fill('河北省沙河市开发区');
   await page.getByRole('button', {name: '保存公司资料'}).first().click();
@@ -3075,6 +3116,7 @@ test('M2 global right Bot sidebar, navigation convergence, fused chat Bot panel,
   assert.equal(await openAccessPage.locator('#app-sidebar').getByRole('button', {name: /对外展示/}).count(), 0);
   assert.equal(await openAccessPage.locator('#app-sidebar').getByRole('link', {name: '获客'}).count(), 0);
   assert.equal(await openAccessPage.locator('#app-sidebar').getByRole('link', {name: 'Bots'}).count(), 0);
+  assert.equal(await openAccessPage.locator('#app-sidebar').getByRole('link', {name: '外贸知识库'}).count(), 0);
   assert.equal(await openAccessPage.locator('#app-sidebar').getByRole('button', {name: '外贸知识库'}).count(), 0);
   assert.equal(await countVisibleRightToggles(openAccessPage), 0);
   await openAccessPage.goto('https://vela.test/trade-guide');
@@ -7089,10 +7131,74 @@ test('TradeGuide static docs workbench: sidebar tree, copy script, script-only m
 
   await waitForAllFigureImages('外贸销售 · 客户聊天 SOP');
 
-  const navOrder = await page.evaluate(() =>
-    Array.from(document.querySelectorAll('#app-sidebar .sb-nav .sb-row .sb-row-label')).map(el => el.textContent?.trim()),
-  );
-  assert.deepEqual(navOrder, ['概览', '聊天', '获客', '客户', '订单', 'Bots', '资料库', '外贸知识库', '设置']);
+  // 1a. Entering /trade-guide auto-collapses primary sidebar to 54px rail without overwriting SIDEBAR_COLLAPSED_KEY,
+  //     and exposes persistent 256px full-tree secondary directory + 900px centered pure-white paper sheet on --bg stage.
+  const initialLayout = await page.evaluate(() => {
+    const sb = document.querySelector('#app-sidebar');
+    const sbRect = sb.getBoundingClientRect();
+    const dir = document.querySelector('[data-tg-directory="true"]');
+    const dirRect = dir.getBoundingClientRect();
+    const main = document.querySelector('.tg-main').getBoundingClientRect();
+    const sheet = document.querySelector('[data-tg-page-sheet="true"]');
+    const sheetRect = sheet.getBoundingClientRect();
+    const roadmap = document.querySelector('[data-tg-roadmap="true"]')?.getBoundingClientRect();
+    const scrollEl = document.querySelector('.tg-reader-scroll');
+    return {
+      sbCollapsed: sb.classList.contains('is-collapsed'),
+      sbWidth: Math.round(sbRect.width),
+      persistedPref: localStorage.getItem('trade-kit-sidebar-collapsed-v1'),
+      dirWidth: Math.round(dirRect.width),
+      mainWidth: Math.round(main.width),
+      sheetMaxWidth: getComputedStyle(sheet).maxWidth,
+      sheetWidth: Math.round(sheetRect.width),
+      roadmapInsideSheet: Boolean(roadmap && roadmap.left >= sheetRect.left - 1 && roadmap.right <= sheetRect.right + 1),
+      stageBg: getComputedStyle(scrollEl).backgroundColor,
+      sheetBg: getComputedStyle(sheet).backgroundColor,
+      hasExpandableTradeGuideBtn: Boolean(sb.querySelector('[data-sb-group-trigger="trade-guide"]')),
+    };
+  });
+  assert.equal(initialLayout.sbCollapsed, true, 'entering /trade-guide must auto-collapse main sidebar to 54px rail');
+  assert.equal(initialLayout.sbWidth, 54);
+  assert.equal(initialLayout.persistedPref, null, 'auto-collapse must not write SIDEBAR_COLLAPSED_KEY');
+  assert.equal(initialLayout.dirWidth, 256, 'persistent Feishu directory must be 256px wide');
+  assert.equal(initialLayout.sheetMaxWidth, '900px');
+  assert.ok(initialLayout.sheetWidth <= 900, `sheet width must not exceed 900px, got ${initialLayout.sheetWidth}`);
+  assert.equal(initialLayout.roadmapInsideSheet, true, '8-step roadmap must align 100% inside 900px paper sheet');
+  assert.notEqual(initialLayout.stageBg, initialLayout.sheetBg, 'outer --bg gray stage must contrast against --surface white sheet');
+  assert.equal(initialLayout.hasExpandableTradeGuideBtn, false, '外贸知识库 must be a single direct entry without sub-popover');
+
+  // Verify 256px directory shows all 4 sections + 23 articles and switches across all 4 sections cleanly
+  const dir = page.locator('[data-tg-directory="true"]');
+  await dir.getByText('23 篇').waitFor();
+  for (const secLabel of ['外贸入门', '外贸流程', '外贸营销', '外贸销售']) {
+    await dir.getByRole('button', {name: new RegExp(secLabel)}).waitFor();
+  }
+  for (const groupLabel of ['八步 SOP', '实战专项', '主动开发']) {
+    await dir.getByText(groupLabel).first().waitFor();
+  }
+
+  // 外贸入门 is expanded by default -> click 外贸常识总览 then 贸易术语 (3 localized images)
+  await dir.getByRole('button', {name: /外贸常识总览/}).click();
+  await page.waitForURL(/\/trade-guide\/intro\/trade-basics-overview/);
+  await page.getByRole('heading', {name: '外贸常识总览', level: 1}).waitFor();
+
+  await dir.getByRole('button', {name: /贸易术语/}).click();
+  await page.waitForURL(/\/trade-guide\/intro\/incoterms-guide/);
+  await page.getByRole('heading', {name: '贸易术语 EXW / FOB / CIF / DDP', level: 1}).waitFor();
+  assert.equal(await waitForAllFigureImages('外贸入门 · 贸易术语'), 3);
+
+  // Leave /trade-guide (to /overview) -> main sidebar auto-restores to 216px expanded; click 外贸知识库 single link -> remembers last read article!
+  await sidebar.getByRole('link', {name: '概览'}).click();
+  await page.waitForURL(/\/$/);
+  await page.waitForFunction(() => Math.round(document.querySelector('#app-sidebar').getBoundingClientRect().width) === 216);
+  const restoredOnLeave = await page.evaluate(() => ({
+    sbCollapsed: document.querySelector('#app-sidebar').classList.contains('is-collapsed'),
+    sbWidth: Math.round(document.querySelector('#app-sidebar').getBoundingClientRect().width),
+    navOrder: Array.from(document.querySelectorAll('#app-sidebar .sb-nav .sb-row .sb-row-label')).map(el => el.textContent?.trim()),
+  }));
+  assert.equal(restoredOnLeave.sbCollapsed, false, 'leaving /trade-guide must auto-restore expanded sidebar');
+  assert.equal(restoredOnLeave.sbWidth, 216);
+  assert.deepEqual(restoredOnLeave.navOrder, ['概览', '聊天', '获客', '客户', '订单', 'Bots', '资料库', '外贸知识库', '设置']);
 
   // Expand 资料库 and verify 企业知识库 keeps /knowledge route
   await sidebar.getByRole('button', {name: '资料库'}).click();
@@ -7100,37 +7206,36 @@ test('TradeGuide static docs workbench: sidebar tree, copy script, script-only m
   await enterpriseKbLink.waitFor();
   assert.equal(await enterpriseKbLink.getAttribute('href'), '/knowledge');
 
-  // Verify all 4 exclusive sections under 外贸知识库 have real articles and zero 待补 tags
-  for (const label of ['外贸入门', '外贸流程', '外贸营销', '外贸销售']) {
-    const link = sidebar.getByRole('link', {name: new RegExp(label)});
-    await link.waitFor();
-    assert.equal(await link.locator('.sb-leaf-tag').count(), 0, `${label} must not show 待补 tag`);
-  }
-  await sidebar.getByRole('link', {name: /外贸入门/}).click();
-  await page.waitForURL(/\/trade-guide\/intro(?:\/|$)/);
-  await page.getByRole('heading', {name: '外贸常识总览', level: 1}).waitFor();
-
-  // Switch to 贸易术语 inside 外贸入门 via floating grouped drawer and verify all 3 localized images load cleanly
-  await page.locator('[data-tg-dropdown-trigger="docs"]').click();
-  await page.locator('#tg-directory-drawer.is-open').waitFor();
-  await page.locator('#tg-directory-drawer').getByRole('button', {name: /贸易术语/}).click();
+  // Re-enter 外贸知识库 via single sidebar link -> jumps directly back to remembered incoterms-guide & auto-collapses to 54px!
+  await sidebar.getByRole('link', {name: '外贸知识库'}).click();
   await page.waitForURL(/\/trade-guide\/intro\/incoterms-guide/);
-  await page.getByRole('heading', {name: '贸易术语 EXW / FOB / CIF / DDP', level: 1}).waitFor();
-  assert.equal(await waitForAllFigureImages('外贸入门 · 贸易术语'), 3);
+  assert.equal(await sidebar.evaluate(el => el.classList.contains('is-collapsed')), true);
 
-  await sidebar.getByRole('link', {name: /外贸流程/}).click();
-  await page.waitForURL(/\/trade-guide\/workflow(?:\/|$)/);
+  // Expand 外贸流程 and 外贸营销 in-place inside 256px tree and switch articles
+  await dir.locator('[data-tg-tree-section="workflow"] .tg-sec-btn').click();
+  await dir.getByRole('button', {name: /一单生意的全貌/}).click();
+  await page.waitForURL(/\/trade-guide\/workflow\/deal-lifecycle/);
   await page.getByRole('heading', {name: '一单生意的全貌', level: 1}).waitFor();
   assert.equal(await waitForAllFigureImages('外贸流程 · 一单生意的全貌'), 2);
 
-  await sidebar.getByRole('link', {name: /外贸营销/}).click();
-  await page.waitForURL(/\/trade-guide\/marketing(?:\/|$)/);
+  await dir.locator('[data-tg-tree-section="marketing"] .tg-sec-btn').click();
+  await dir.getByRole('button', {name: /目标市场分析与调研框架/}).click();
+  await page.waitForURL(/\/trade-guide\/marketing\/market-analysis-and-research/);
   await page.getByRole('heading', {name: '市场分析与调研', level: 1}).waitFor();
 
-  await sidebar.getByRole('link', {name: /外贸销售/}).click();
-  await page.waitForURL(/\/trade-guide\/sales(?:\/|$)/);
+  await dir.getByRole('button', {name: /客户聊天 SOP/}).click();
+  await page.waitForURL(/\/trade-guide\/sales\/chat-sop-overview/);
   await page.getByRole('heading', {name: '客户聊天 SOP', level: 1}).waitFor();
   await waitForAllFigureImages('外贸销售 · 客户聊天 SOP（切回）');
+
+  // Collapse 256px directory via ‹ button -> topbar 「目录」 button appears -> click 「目录」 restores 256px tree
+  assert.equal(await page.locator('[data-tg-dropdown-trigger="docs"]').count(), 0, 'topbar 目录 button stays hidden while desktop 256px tree is open');
+  await page.locator('[data-tg-dir-collapse="true"]').click();
+  await page.locator('[data-tg-dropdown-trigger="docs"]').waitFor({state: 'visible'});
+  assert.equal(await dir.evaluate(el => getComputedStyle(el).display), 'none');
+  await page.locator('[data-tg-dropdown-trigger="docs"]').click();
+  assert.equal(await page.locator('[data-tg-dropdown-trigger="docs"]').count(), 0);
+  assert.equal(Math.round((await dir.boundingBox()).width), 256);
 
   // Verify cropped whiteboard diagram renders with true landscape aspect (>1.8) instead of 2560x2560 square
   const overviewImgMetrics = await page.locator('.tg-figure-img').first().evaluate(el => ({
@@ -7152,7 +7257,7 @@ test('TradeGuide static docs workbench: sidebar tree, copy script, script-only m
   await page.locator('[data-tg-pager="next"]').click();
   await page.waitForURL(/\/trade-guide\/sales\/step-3-verify-sample/);
 
-  // Return to overview for script copy, script-only, zoom/pan lightbox, and drawer search
+  // Return to overview for script copy, script-only, zoom/pan lightbox, and persistent directory search
   await page.goto('https://trade-kit.test/trade-guide/sales/chat-sop-overview');
   await page.getByRole('heading', {name: '客户聊天 SOP', level: 1}).waitFor();
 
@@ -7221,29 +7326,42 @@ test('TradeGuide static docs workbench: sidebar tree, copy script, script-only m
   await page.mouse.click(stageCorner.x + 8, stageCorner.y + 8);
   await page.locator('[data-tg-lightbox="true"]').waitFor({state: 'detached'});
 
-  // Floating grouped drawer: verify 3 sales groups + full-text search empty state + quick search recovery
-  await page.locator('[data-tg-dropdown-trigger="docs"]').click();
-  await page.locator('#tg-directory-drawer.is-open').waitFor();
-  for (const groupLabel of ['八步 SOP', '实战专项', '主动开发']) {
-    await page.locator('#tg-directory-drawer').getByText(groupLabel).first().waitFor();
-  }
+  // Persistent 256px tree live full-text search: empty state + quick search recovery + clear
   const searchInput = page.getByLabel('搜索外贸知识库');
   await searchInput.fill('不存在的测试检索词');
-  await page.locator('#tg-directory-drawer').getByText(/未找到包含“不存在的测试检索词”的文档/).waitFor();
-  await page.locator('#tg-directory-drawer').getByRole('button', {name: '试搜“MOQ”'}).click();
-  await page.locator('#tg-directory-drawer .tg-hl', {hasText: /MOQ/i}).first().waitFor();
-  await page.locator('#tg-directory-drawer').getByRole('button', {name: '清空搜索'}).click();
-  await page.keyboard.press('Escape');
-  await page.locator('#tg-directory-drawer.is-open').waitFor({state: 'detached'});
+  await dir.getByText(/未找到包含“不存在的测试检索词”的文档/).waitFor();
+  await dir.getByRole('button', {name: '试搜“MOQ”'}).click();
+  await dir.locator('.tg-hl', {hasText: /MOQ/i}).first().waitFor();
+  await dir.getByRole('button', {name: '清空搜索'}).click();
+  await dir.locator('[data-tg-tree-section="sales"]').waitFor();
 
-  // 3. 1440px and 1280px + 312px Global Bot sidebar concurrent -> pinned TOC popover & 0 horizontal overflow
+  // 3. 1440px (and 1920px / 1280px) + 312px Global Bot sidebar concurrent -> 54+256+312=622px leaves 818px main pane with 0 overflow
   await page.keyboard.press('Control+.');
   await page.locator('.global-bot-sidebar').waitFor();
+  const concurrent1440 = await page.evaluate(() => ({
+    sbW: Math.round(document.querySelector('#app-sidebar').getBoundingClientRect().width),
+    dirW: Math.round(document.querySelector('[data-tg-directory="true"]').getBoundingClientRect().width),
+    mainW: Math.round(document.querySelector('.tg-main').getBoundingClientRect().width),
+    botW: Math.round(document.querySelector('.global-bot-sidebar').getBoundingClientRect().width),
+    overflowX: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+    readerOverflowX: Math.max(
+      0,
+      (document.querySelector('.tg-reader-scroll')?.scrollWidth ?? 0) -
+        (document.querySelector('.tg-reader-scroll')?.clientWidth ?? 0),
+    ),
+  }));
+  assert.equal(concurrent1440.sbW, 54);
+  assert.equal(concurrent1440.dirW, 256);
+  assert.equal(concurrent1440.botW, 312);
+  assert.equal(concurrent1440.mainW, 818);
+  assert.equal(concurrent1440.overflowX, 0);
+  assert.equal(concurrent1440.readerOverflowX, 0);
+
   await page.locator('[data-tg-dropdown-trigger="toc"]').click();
   await page.getByRole('dialog', {name: '本页大纲'}).waitFor();
   await page.keyboard.press('Escape');
   await page.getByRole('dialog', {name: '本页大纲'}).waitFor({state: 'detached'});
-  for (const vp of [{width: 1440, height: 900}, {width: 1280, height: 800}]) {
+  for (const vp of [{width: 1920, height: 1080}, {width: 1440, height: 900}, {width: 1280, height: 800}]) {
     await page.setViewportSize(vp);
     assert.equal(
       await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth),
@@ -7252,23 +7370,27 @@ test('TradeGuide static docs workbench: sidebar tree, copy script, script-only m
     );
   }
   await page.setViewportSize({width: 1440, height: 900});
-
-  // 4. 54px collapsed rail popover for 外贸知识库
-  await sidebar.getByRole('button', {name: '收起侧边栏'}).click();
-  await sidebar.locator('[data-sb-group-trigger="trade-guide"]').click();
-  const railPopover = sidebar.locator('.sb-popover');
-  await railPopover.waitFor();
-  await railPopover.getByRole('link', {name: /外贸入门/}).click();
-  await page.waitForURL(/\/trade-guide\/intro/);
-  await sidebar.getByRole('button', {name: '展开侧边栏'}).click();
   await page.keyboard.press('Control+.');
   await page.locator('.global-bot-sidebar').waitFor({state: 'detached'});
+
+  // 4. Manual collapsed preference preserved: manually collapse outside trade-guide -> enter -> leave -> stays collapsed
+  await sidebar.getByRole('link', {name: '概览'}).click();
+  await page.waitForURL(/\/$/);
+  await sidebar.getByRole('button', {name: '收起侧边栏'}).click();
+  assert.equal(await page.evaluate(() => localStorage.getItem('trade-kit-sidebar-collapsed-v1')), '1');
+  await sidebar.getByRole('link', {name: '外贸知识库'}).click();
+  await page.waitForURL(/\/trade-guide\/sales\/chat-sop-overview/);
+  assert.equal(await sidebar.evaluate(el => el.classList.contains('is-collapsed')), true);
+  await sidebar.getByRole('link', {name: '概览'}).click();
+  await page.waitForURL(/\/$/);
+  assert.equal(await sidebar.evaluate(el => el.classList.contains('is-collapsed')), true, 'manually collapsed preference must stay collapsed after leaving /trade-guide');
+  await sidebar.getByRole('button', {name: '展开侧边栏'}).click();
 
   // Return to sales doc for dark/light & mobile geometry verification
   await page.goto('https://trade-kit.test/trade-guide/sales/chat-sop-overview');
   await page.getByRole('heading', {name: '客户聊天 SOP', level: 1}).waitFor();
 
-  // 5. Dark & Light mode check (verify real theme token & root color-scheme flip across modes)
+  // 5. Dark & Light mode check (verify real theme token & root color-scheme flip + gray stage vs paper sheet contrast)
   const themeMetrics = {};
   for (const scheme of ['dark', 'light']) {
     await page.emulateMedia({colorScheme: scheme});
@@ -7280,27 +7402,36 @@ test('TradeGuide static docs workbench: sidebar tree, copy script, script-only m
           (document.querySelector('.tg-reader-scroll')?.clientWidth ?? 0),
       ),
       rootColorScheme: getComputedStyle(document.documentElement).colorScheme,
-      surfaceBg: getComputedStyle(document.querySelector('.tg-reader-scroll')).backgroundColor,
+      stageBg: getComputedStyle(document.querySelector('.tg-reader-scroll')).backgroundColor,
+      sheetBg: getComputedStyle(document.querySelector('[data-tg-page-sheet="true"]')).backgroundColor,
       inkColor: getComputedStyle(document.querySelector('.tg-art-head h1')).color,
     }));
     assert.equal(metrics.overflowX, 0, `${scheme} mode must have 0 document overflow`);
     assert.equal(metrics.readerOverflowX, 0, `${scheme} mode reader must have 0 horizontal overflow`);
     assert.equal(metrics.rootColorScheme, scheme, `root color-scheme must switch to ${scheme}`);
-    assert.notEqual(metrics.surfaceBg, metrics.inkColor, `${scheme} mode text must contrast against surface`);
+    assert.notEqual(metrics.stageBg, metrics.sheetBg, `${scheme} mode gray stage must contrast against sheet`);
+    assert.notEqual(metrics.sheetBg, metrics.inkColor, `${scheme} mode text must contrast against sheet`);
     themeMetrics[scheme] = metrics;
   }
-  assert.notEqual(themeMetrics.dark.surfaceBg, themeMetrics.light.surfaceBg, 'dark and light surface backgrounds must differ');
+  assert.notEqual(themeMetrics.dark.sheetBg, themeMetrics.light.sheetBg, 'dark and light sheet backgrounds must differ');
   assert.notEqual(themeMetrics.dark.inkColor, themeMetrics.light.inkColor, 'dark and light ink colors must differ');
 
-  // 6. 390px mobile viewport: 0 horizontal overflow + floating directory drawer closes cleanly on Escape
+  // 6. Narrow (<=1024px) & 390px mobile viewport: directory downgrades to slide-out drawer, sheet goes full-width white, 0 overflow
   await page.setViewportSize({width: 390, height: 844});
   const docsTrigger = page.locator('[data-tg-dropdown-trigger="docs"]');
   await docsTrigger.waitFor();
-  assert.equal(
-    await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth),
-    0,
-    '390px mobile TradeGuide must have 0 horizontal overflow',
-  );
+  const mobileSheet = await page.evaluate(() => {
+    const scrollStyle = getComputedStyle(document.querySelector('.tg-reader-scroll'));
+    const sheetStyle = getComputedStyle(document.querySelector('[data-tg-page-sheet="true"]'));
+    return {
+      overflowX: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+      borderRadius: sheetStyle.borderRadius,
+      scrollPaddingLeft: scrollStyle.paddingLeft,
+    };
+  });
+  assert.equal(mobileSheet.overflowX, 0, '390px mobile TradeGuide must have 0 horizontal overflow');
+  assert.equal(mobileSheet.borderRadius, '0px', '390px mobile sheet must drop rounded corners');
+  assert.equal(mobileSheet.scrollPaddingLeft, '0px', '390px mobile reader must drop outer gray padding');
   await docsTrigger.click();
   await page.locator('#tg-directory-drawer.is-open').waitFor();
   await page.keyboard.press('Escape');

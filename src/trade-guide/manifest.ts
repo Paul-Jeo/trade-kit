@@ -511,8 +511,46 @@ export const TRADE_GUIDE_ARTICLES: readonly TradeGuideArticleMeta[] = [
 ];
 
 export const DEFAULT_TRADE_GUIDE_SECTION: TradeGuideSectionId = 'sales';
+export const TRADE_GUIDE_LAST_ARTICLE_KEY = 'trade-kit-trade-guide-last-v1';
+
+export interface TradeGuideArticleRef {
+  section: TradeGuideSectionId;
+  slug: string;
+}
 
 const SECTION_ID_SET = new Set<string>(TRADE_GUIDE_SECTIONS.map(section => section.id));
+
+export function readLastTradeGuideArticle(
+  storage?: Pick<Storage, 'getItem'> | null,
+): TradeGuideArticleRef | null {
+  try {
+    const target = storage === undefined ? globalThis.localStorage : storage;
+    const raw = target?.getItem(TRADE_GUIDE_LAST_ARTICLE_KEY)?.trim();
+    if (!raw) return null;
+    const slash = raw.indexOf('/');
+    if (slash <= 0 || slash >= raw.length - 1) return null;
+    const section = normalizeTradeGuideSectionParam(raw.slice(0, slash));
+    const slug = raw.slice(slash + 1).trim().toLowerCase();
+    if (!section || !slug) return null;
+    const matched = getArticlesBySection(section).find(article => article.slug.toLowerCase() === slug);
+    return matched ? {section, slug: matched.slug} : null;
+  } catch {
+    return null;
+  }
+}
+
+export function saveLastTradeGuideArticle(
+  section: TradeGuideSectionId,
+  slug: string,
+  storage?: Pick<Storage, 'setItem'> | null,
+): void {
+  try {
+    const target = storage === undefined ? globalThis.localStorage : storage;
+    target?.setItem(TRADE_GUIDE_LAST_ARTICLE_KEY, `${section}/${slug}`);
+  } catch {
+    /* localStorage may be unavailable */
+  }
+}
 
 export function isTradeGuideSectionId(raw: string | null | undefined): raw is TradeGuideSectionId {
   if (!raw) return false;
@@ -608,6 +646,7 @@ export function resolveTradeGuideArticle(
 export function resolveTradeGuideRoute(
   sectionParam?: string | null,
   slugParam?: string | null,
+  lastVisited?: TradeGuideArticleRef | null,
 ): {
   sectionId: TradeGuideSectionId;
   section: TradeGuideSectionMeta;
@@ -617,10 +656,13 @@ export function resolveTradeGuideRoute(
   needsRedirect: boolean;
 } {
   const parsedSection = normalizeTradeGuideSectionParam(sectionParam);
-  const sectionId: TradeGuideSectionId = parsedSection ?? DEFAULT_TRADE_GUIDE_SECTION;
+  const useRemembered = !sectionParam && !slugParam && lastVisited != null;
+  const sectionId: TradeGuideSectionId = useRemembered
+    ? resolveTradeGuideSection(lastVisited.section)
+    : (parsedSection ?? DEFAULT_TRADE_GUIDE_SECTION);
   const section = getTradeGuideSection(sectionId);
   const articles = getArticlesBySection(sectionId);
-  const article = resolveTradeGuideArticle(sectionId, slugParam);
+  const article = resolveTradeGuideArticle(sectionId, useRemembered ? lastVisited.slug : slugParam);
   const canonicalPath = tradeGuidePath(sectionId, article?.slug);
   const needsRedirect =
     !parsedSection ||
