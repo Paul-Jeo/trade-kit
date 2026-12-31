@@ -399,7 +399,7 @@ export function ChatLeftRail({
                         }}
                       >
                         <span className="chat-orbit-logo-box">
-                          <PlatformBrandLogo platform={item.platform} size={22}/>
+                          <PlatformBrandLogo platform={item.platform} size={34}/>
                           {item.unreadBadge && (
                             <span
                               className="chat-orbit-unread-badge"
