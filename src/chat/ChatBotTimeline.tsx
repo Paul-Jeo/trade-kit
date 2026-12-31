@@ -13,6 +13,8 @@ import {
   findRevisionSourceLocation,
   formatTimelineClock,
   isCardsRoundExpanded,
+  streamTurnMessageId,
+  type ChatReplyCardQuoteTarget,
   type ReplyCardInlineFailure,
   type RevisionSourceLocation,
   type UnifiedBotTimelineItem,
@@ -42,6 +44,7 @@ export function ChatBotTimeline({
   usedLinesByKey,
   justUsedKey,
   inlineActionFailure,
+  revisionOriginByUserMsgId,
   onToggleRound,
   onToggleGroup,
   onSelectDeckIndex,
@@ -73,6 +76,7 @@ export function ChatBotTimeline({
   usedLinesByKey: UsedReplyLinesMap;
   justUsedKey: string;
   inlineActionFailure: ReplyCardInlineFailure | null;
+  revisionOriginByUserMsgId: Readonly<Record<string, ChatReplyCardQuoteTarget>>;
   onToggleRound: (roundId: string, nextExpanded: boolean) => void;
   onToggleGroup: (groupKey: string) => void;
   onSelectDeckIndex: (groupKey: string, nextIndex: number, focusSelector?: string) => void;
@@ -300,11 +304,13 @@ export function ChatBotTimeline({
         const assistantMsgs = item.messages.filter(m => m.role !== 'user');
         const parsedRevision = userMsg ? parseRevisionDisplayPrompt(userMsg.content) : null;
         const isRevisionExchange = Boolean(parsedRevision);
+        const explicitTarget = userMsg ? (revisionOriginByUserMsgId[userMsg.id] ?? null) : null;
         const revisionSourceLoc = parsedRevision
           ? findRevisionSourceLocation({
               exchangeIndex,
               timelineItems,
               userMessageContent: userMsg!.content,
+              explicitTarget,
             })
           : null;
 
@@ -450,7 +456,7 @@ export function ChatBotTimeline({
                 ? parseRevisionDisplayPrompt(lastItem.messages[0].content)
                 : null;
             return renderBotAssistantSegments({
-              messageId: `stream:${runningTurn.chatId}:${runningTurn.turnGen}`,
+              messageId: streamTurnMessageId(runningTurn.chatId, runningTurn.turnGen),
               createdAt: new Date().toISOString(),
               content: runningTurn.streamText,
               streaming: true,

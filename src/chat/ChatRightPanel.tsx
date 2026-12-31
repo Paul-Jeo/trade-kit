@@ -43,6 +43,9 @@ import type {ReplyCardActionPayload} from './ChatSuggestionResultBlock';
 import {
   lineUsageKey,
   markLinesUsed,
+  migrateStreamingCardUsage,
+  migrateStreamingInlineFailure,
+  resolveRetryLineIndices,
   wholeGroupActionKey,
   type ChatReplyCardQuoteTarget,
   type ReplyCardInlineFailure,
@@ -172,7 +175,8 @@ export function ChatRightPanel({
   onQuickCustomerChange,
   onSubmitQuickCustomer,
   onReplyCardQuoteChange,
-  onAdoptSuggestion,
+  onClearReplyCardQuoteIfMatches,
+  onRestoreReplyCardQuoteIfEmpty,
   onBackToConvo,
   onNotify,
 }: {
@@ -240,11 +244,8 @@ export function ChatRightPanel({
     waAccountId: string,
     quote: ChatReplyCardQuoteTarget | null,
   ) => void;
-  onAdoptSuggestion: (
-    suggestionId: string,
-    index: number,
-    isStillCurrent: () => boolean,
-  ) => void;
+  onClearReplyCardQuoteIfMatches?: (quote: ChatReplyCardQuoteTarget) => void;
+  onRestoreReplyCardQuoteIfEmpty?: (quote: ChatReplyCardQuoteTarget) => void;
   onBackToConvo?: () => void;
   onNotify: (toast: {text: string; kind?: 'info' | 'success' | 'error'}) => void;
 }) {
@@ -258,6 +259,9 @@ export function ChatRightPanel({
   });
   const [copiedFieldKey, setCopiedFieldKey] = useState('');
   const [usedLinesByThread, setUsedLinesByThread] = useState<Record<string, UsedReplyLinesMap>>({});
+  const [revisionOriginByUserMsgId, setRevisionOriginByUserMsgId] = useState<
+    Record<string, ChatReplyCardQuoteTarget>
+  >({});
   const [justUsedKey, setJustUsedKey] = useState('');
   const [inlineActionFailure, setInlineActionFailure] = useState<ReplyCardInlineFailure | null>(null);
   const [liveAnnouncement, setLiveAnnouncement] = useState('');
@@ -361,6 +365,7 @@ export function ChatRightPanel({
 
   useEffect(() => {
     setUsedLinesByThread({});
+    setRevisionOriginByUserMsgId({});
   }, [sessionKey]);
 
   useEffect(() => {
@@ -540,6 +545,41 @@ export function ChatRightPanel({
     setLiveAnnouncement(`${payload.strategy} · ${partLabel}${verb}`);
   }
 
+  function handleRevisionUserMessageSaved(
+    userMessageId: string,
+    quote: ChatReplyCardQuoteTarget,
+  ) {
+    setRevisionOriginByUserMsgId(prev => ({...prev, [userMessageId]: quote}));
+    if (onClearReplyCardQuoteIfMatches) {
+      onClearReplyCardQuoteIfMatches(quote);
+    } else if (onReplyCardQuoteChange) {
+      onReplyCardQuoteChange(quote.threadId, quote.waAccountId, null);
+    }
+  }
+
+  function handleRevisionTurnRestored(quote: ChatReplyCardQuoteTarget) {
+    if (onRestoreReplyCardQuoteIfEmpty) {
+      onRestoreReplyCardQuoteIfEmpty(quote);
+    } else if (onReplyCardQuoteChange) {
+      onReplyCardQuoteChange(quote.threadId, quote.waAccountId, quote);
+    }
+  }
+
+  function handleStreamingTurnCompleted(params: {
+    scopeKey: string;
+    chatId: string;
+    turnGen: number;
+    finalMessageId: string;
+  }) {
+    setUsedLinesByThread(prev => {
+      const current = prev[params.scopeKey];
+      if (!current) return prev;
+      const migrated = migrateStreamingCardUsage(current, params);
+      return migrated === current ? prev : {...prev, [params.scopeKey]: migrated};
+    });
+    setInlineActionFailure(prev => migrateStreamingInlineFailure(prev, params));
+  }
+
   async function handleCopyCard(payload: ReplyCardActionPayload) {
     const expectedThreadId = threadId;
     const expectedScopeKey = usedLinesKeyScope;
@@ -560,9 +600,10 @@ export function ChatRightPanel({
         cardScopeId: payload.cardScopeId,
         optionIndex: payload.optionIndex,
         lineIdx: payload.lineIdx,
+        lineCount: payload.lineCount,
+        strategy: payload.strategy,
         text: payload.text,
         targetLang: payload.targetLang,
-        legacyRecord: payload.legacyRecord,
       });
       onNotify({text: '复制失败，请手动选中复制。', kind: 'error'});
       return;
@@ -572,9 +613,6 @@ export function ChatRightPanel({
       text: payload.lineIdx === 'all' ? '已复制整段外文' : `已复制第 ${payload.lineIdx + 1} 句`,
       kind: 'success',
     });
-    if (payload.legacyRecord) {
-      onAdoptSuggestion(payload.legacyRecord.id, payload.optionIndex, isCurrent);
-    }
   }
 
   async function handleFillCard(payload: ReplyCardActionPayload) {
@@ -621,9 +659,10 @@ export function ChatRightPanel({
             cardScopeId: payload.cardScopeId,
             optionIndex: payload.optionIndex,
             lineIdx: payload.lineIdx,
+            lineCount: payload.lineCount,
+            strategy: payload.strategy,
             text: payload.text,
             targetLang: payload.targetLang,
-            legacyRecord: payload.legacyRecord,
           });
         }
         onNotify(outcome.toast);
@@ -636,9 +675,6 @@ export function ChatRightPanel({
           ? {text: '已将整段填入发送框（尚未发送）', kind: 'success'}
           : {text: `已将第 ${payload.lineIdx + 1} 句填入发送框（尚未发送）`, kind: 'success'},
       );
-      if (payload.legacyRecord && outcome.shouldAdopt) {
-        onAdoptSuggestion(payload.legacyRecord.id, payload.optionIndex, isCurrent);
-      }
     } catch {
       if (!mountedRef.current || fillTaskIdRef.current !== fillTaskId || !isCurrent()) return;
       setInlineActionFailure({
@@ -648,9 +684,10 @@ export function ChatRightPanel({
         cardScopeId: payload.cardScopeId,
         optionIndex: payload.optionIndex,
         lineIdx: payload.lineIdx,
+        lineCount: payload.lineCount,
+        strategy: payload.strategy,
         text: payload.text,
         targetLang: payload.targetLang,
-        legacyRecord: payload.legacyRecord,
       });
       onNotify({text: '未能填入发送框，请改用复制。', kind: 'error'});
     } finally {
@@ -660,9 +697,7 @@ export function ChatRightPanel({
 
   function handleRetryInlineAction(failure: ReplyCardInlineFailure) {
     const lineCount =
-      failure.lineIdx === 'all'
-        ? Math.max(1, failure.text.split('\n').filter(Boolean).length)
-        : 1;
+      failure.lineIdx === 'all' ? resolveRetryLineIndices(failure).length : 1;
     const payload: ReplyCardActionPayload = {
       cardScopeId: failure.cardScopeId,
       optionIndex: failure.optionIndex,
@@ -670,8 +705,7 @@ export function ChatRightPanel({
       lineCount,
       text: failure.text,
       targetLang: failure.targetLang,
-      strategy: '回复方案',
-      legacyRecord: failure.legacyRecord,
+      strategy: failure.strategy || '回复方案',
     };
     if (failure.action === 'copy') {
       void handleCopyCard(payload);
@@ -1630,6 +1664,7 @@ export function ChatRightPanel({
           inlineActionFailure={inlineActionFailure}
           liveAnnouncement={liveAnnouncement}
           replyCardQuote={replyCardQuote}
+          revisionOriginByUserMsgId={revisionOriginByUserMsgId}
           chatPrefs={chatPrefs}
           quickReplyError={quickReplyError}
           addingReply={addingReply}
@@ -1651,6 +1686,9 @@ export function ChatRightPanel({
               onReplyCardQuoteChange(thread.id, thread.waAccountId, quote);
             }
           }}
+          onRevisionUserMessageSaved={handleRevisionUserMessageSaved}
+          onRevisionTurnRestored={handleRevisionTurnRestored}
+          onStreamingTurnCompleted={handleStreamingTurnCompleted}
           onRetryBindingRefresh={onRetryBindingRefresh}
         />
       )}

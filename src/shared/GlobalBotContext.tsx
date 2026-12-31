@@ -53,6 +53,21 @@ import {
 import {readableError} from './ui-errors.ts';
 import {botTurns, type ScopedRunningTurn} from './bot-turns.ts';
 
+export interface ScopedTurnUserSavedInfo {
+  chatId: string;
+  userMessageId: string;
+  turnGen: number;
+}
+
+export interface ScopedTurnSettledInfo {
+  outcome: 'completed' | 'offline' | 'busy' | 'cancelled' | 'error';
+  chatId: string;
+  userMessageId: string;
+  assistantMessageId?: string;
+  turnGen: number;
+  restoredDraft: boolean;
+}
+
 export interface GlobalBotContextValue {
   enabled: boolean;
   sessionKey: string;
@@ -92,6 +107,8 @@ export interface GlobalBotContextValue {
     displayPrompt?: string;
     sourceDraftText?: string;
     contextSummary?: string;
+    onUserMessageSaved?: (info: ScopedTurnUserSavedInfo) => void;
+    onTurnSettled?: (info: ScopedTurnSettledInfo) => void;
   }) => Promise<BotChatThread | null>;
   cancelScopedTurn: (chatId: string) => Promise<void>;
 }
@@ -373,6 +390,8 @@ export function GlobalBotProvider({
       displayPrompt,
       sourceDraftText,
       contextSummary,
+      onUserMessageSaved,
+      onTurnSettled,
     }: {
       scopeKey: string | null;
       storageScopeKey: string;
@@ -382,6 +401,8 @@ export function GlobalBotProvider({
       displayPrompt?: string;
       sourceDraftText?: string;
       contextSummary?: string;
+      onUserMessageSaved?: (info: ScopedTurnUserSavedInfo) => void;
+      onTurnSettled?: (info: ScopedTurnSettledInfo) => void;
     }): Promise<BotChatThread | null> => {
       const attachments = scopedStoreRef.current.attachmentsByScope[attachmentKey] ?? [];
       const trimmed = prompt.trim() || (attachments.length ? '请查看附件。' : '');
@@ -440,6 +461,7 @@ export function GlobalBotProvider({
         const effective = resolveEffectiveScopedModel(bot, providersRef.current, override);
         const turn = botTurns.begin(targetChat.id, storageScopeKey, `正在调用 ${PROVIDER_META[effective.provider].name}…`);
         let currentChat = targetChat;
+        let savedUserMessageId = '';
         try {
           const savedUser = await appendBotChatMessage(targetChat.id, {
             role: 'user',
@@ -452,6 +474,7 @@ export function GlobalBotProvider({
             return null;
           }
           currentChat = savedUser.chat;
+          savedUserMessageId = savedUser.message.id;
           setChats(prev => prev.map(c => (c.id === currentChat.id ? currentChat : c)));
           setMessagesByChat(prev => ({
             ...prev,
@@ -465,6 +488,11 @@ export function GlobalBotProvider({
               (sourceDraftText !== undefined && currentDraft === sourceDraftText.trim());
             const next = matchesSubmitted ? setScopedDraft(prev, storageScopeKey, '') : prev;
             return prev.attachmentsByScope[attachmentKey] === attachments ? setScopedAttachments(next, attachmentKey, []) : next;
+          });
+          onUserMessageSaved?.({
+            chatId: currentChat.id,
+            userMessageId: savedUserMessageId,
+            turnGen: turn.turnGen,
           });
         } catch (err) {
           botTurns.finish(turn);
@@ -491,6 +519,14 @@ export function GlobalBotProvider({
               [currentChat.id]: appendScopedChatMessage(prev[currentChat.id], savedOffline.message),
             }));
           }
+          onTurnSettled?.({
+            outcome: 'offline',
+            chatId: currentChat.id,
+            userMessageId: savedUserMessageId,
+            assistantMessageId: savedOffline?.message.id,
+            turnGen: turn.turnGen,
+            restoredDraft: false,
+          });
           botTurns.finish(turn);
           return currentChat;
         }
@@ -535,14 +571,38 @@ export function GlobalBotProvider({
             return null;
           }
           if (!result.ok && result.code === 'busy') {
+            const canRestoreDraft = !(scopedStoreRef.current.draftByScope[storageScopeKey] ?? '').trim();
             setScopedStore(prev => {
-              const next = prev.draftByScope[storageScopeKey] ? prev : setScopedDraft(prev, storageScopeKey, sourceDraftText ?? displayPrompt ?? prompt);
+              const next = (prev.draftByScope[storageScopeKey] ?? '').trim()
+                ? prev
+                : setScopedDraft(prev, storageScopeKey, sourceDraftText ?? displayPrompt ?? prompt);
               return next.attachmentsByScope[attachmentKey]?.length ? next : setScopedAttachments(next, attachmentKey, attachments);
             });
             setScopeErrorByKey(prev => ({...prev, [storageScopeKey]: '上一条还在处理，消息已保留。'}));
+            onTurnSettled?.({
+              outcome: 'busy',
+              chatId: currentChat.id,
+              userMessageId: savedUserMessageId,
+              turnGen: turn.turnGen,
+              restoredDraft: canRestoreDraft,
+            });
             return currentChat;
           }
           if (!result.ok && (result.code === 'cancelled' || /已取消|已停止/.test(result.error || ''))) {
+            const canRestoreDraft = !(scopedStoreRef.current.draftByScope[storageScopeKey] ?? '').trim();
+            setScopedStore(prev => {
+              const next = (prev.draftByScope[storageScopeKey] ?? '').trim()
+                ? prev
+                : setScopedDraft(prev, storageScopeKey, sourceDraftText ?? displayPrompt ?? prompt);
+              return next.attachmentsByScope[attachmentKey]?.length ? next : setScopedAttachments(next, attachmentKey, attachments);
+            });
+            onTurnSettled?.({
+              outcome: 'cancelled',
+              chatId: currentChat.id,
+              userMessageId: savedUserMessageId,
+              turnGen: turn.turnGen,
+              restoredDraft: canRestoreDraft,
+            });
             return currentChat;
           }
           const replyText = result.ok
@@ -564,13 +624,46 @@ export function GlobalBotProvider({
             if (result.ok && bot.coreGrants?.enabled) {
               dispatchBotsInvalidate('global-bot-reply');
             }
+            let restoredDraft = false;
+            if (!result.ok) {
+              const canRestoreDraft = !(scopedStoreRef.current.draftByScope[storageScopeKey] ?? '').trim();
+              restoredDraft = canRestoreDraft;
+              if (canRestoreDraft) {
+                setScopedStore(prev =>
+                  (prev.draftByScope[storageScopeKey] ?? '').trim()
+                    ? prev
+                    : setScopedDraft(prev, storageScopeKey, sourceDraftText ?? displayPrompt ?? prompt),
+                );
+              }
+            }
+            onTurnSettled?.({
+              outcome: result.ok ? 'completed' : 'error',
+              chatId: currentChat.id,
+              userMessageId: savedUserMessageId,
+              assistantMessageId: savedReply.message.id,
+              turnGen: turn.turnGen,
+              restoredDraft,
+            });
           }
         } catch (err) {
           if (shouldPersistScopedTurnReply({turnSessionKey, currentSessionKey: sessionKeyRef.current})) {
+            const canRestoreDraft = !(scopedStoreRef.current.draftByScope[storageScopeKey] ?? '').trim();
+            setScopedStore(prev =>
+              (prev.draftByScope[storageScopeKey] ?? '').trim()
+                ? prev
+                : setScopedDraft(prev, storageScopeKey, sourceDraftText ?? displayPrompt ?? prompt),
+            );
             setScopeErrorByKey(prev => ({
               ...prev,
               [storageScopeKey]: readableError(err instanceof Error ? err.message : '', '对话执行失败，请重试。'),
             }));
+            onTurnSettled?.({
+              outcome: 'error',
+              chatId: currentChat.id,
+              userMessageId: savedUserMessageId,
+              turnGen: turn.turnGen,
+              restoredDraft: canRestoreDraft,
+            });
           }
         } finally {
           botTurns.finish(turn);

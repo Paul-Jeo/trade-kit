@@ -23,9 +23,10 @@ export interface ReplyCardInlineFailure {
   cardScopeId: string;
   optionIndex: number;
   lineIdx: number | 'all';
+  lineCount: number;
+  strategy: string;
   text: string;
   targetLang?: string;
-  legacyRecord?: ChatSuggestionRecord;
 }
 
 export interface ChatReplyCardQuoteTarget {
@@ -75,6 +76,10 @@ export type UnifiedBotTimelineItem =
       replyCardLineCount: number;
       messages: BotChatMessage[];
     };
+
+export function streamTurnMessageId(chatId: string, turnGen: number): string {
+  return `stream:${chatId}:${turnGen}`;
+}
 
 export function cardScopeIdForBotBlock(messageId: string, blockIndex: number): string {
   return `bot:${messageId}:${blockIndex}`;
@@ -142,6 +147,23 @@ export function setReplyCardQuote(
   };
 }
 
+export function isSameReplyCardQuote(
+  a: ChatReplyCardQuoteTarget | null | undefined,
+  b: ChatReplyCardQuoteTarget | null | undefined,
+): boolean {
+  if (!a || !b) return false;
+  return (
+    a.sessionKey === b.sessionKey &&
+    a.waAccountId === b.waAccountId &&
+    a.threadId === b.threadId &&
+    a.sourceKind === b.sourceKind &&
+    a.messageId === b.messageId &&
+    a.blockIndex === b.blockIndex &&
+    a.optionIndex === b.optionIndex &&
+    a.lineIndex === b.lineIndex
+  );
+}
+
 export function clearReplyCardQuote(
   store: ChatReplyCardQuoteStore,
   params: {sessionKey: string; waAccountId: string; threadId: string},
@@ -151,6 +173,29 @@ export function clearReplyCardQuote(
   const next = {...store};
   delete next[key];
   return next;
+}
+
+export function clearReplyCardQuoteIfMatches(
+  store: ChatReplyCardQuoteStore,
+  expected: ChatReplyCardQuoteTarget,
+): ChatReplyCardQuoteStore {
+  const key = quoteStoreKey(expected.sessionKey, expected.waAccountId, expected.threadId);
+  if (!isSameReplyCardQuote(store[key], expected)) return store;
+  const next = {...store};
+  delete next[key];
+  return next;
+}
+
+export function restoreReplyCardQuoteIfEmpty(
+  store: ChatReplyCardQuoteStore,
+  quote: ChatReplyCardQuoteTarget,
+): ChatReplyCardQuoteStore {
+  const key = quoteStoreKey(quote.sessionKey, quote.waAccountId, quote.threadId);
+  if (store[key]) return store;
+  return {
+    ...store,
+    [key]: quote,
+  };
 }
 
 /**
@@ -204,6 +249,57 @@ export function markLinesUsed(
     }
   }
   return changed ? next : prev;
+}
+
+export function resolveRetryLineIndices(
+  failure: Pick<ReplyCardInlineFailure, 'lineIdx' | 'lineCount'>,
+): number[] {
+  if (failure.lineIdx === 'all') {
+    const count =
+      Number.isInteger(failure.lineCount) && failure.lineCount > 0 ? failure.lineCount : 1;
+    return Array.from({length: count}, (_, i) => i);
+  }
+  return [failure.lineIdx];
+}
+
+export function migrateStreamingCardUsage(
+  used: UsedReplyLinesMap,
+  params: {chatId: string; turnGen: number; finalMessageId: string},
+): UsedReplyLinesMap {
+  if (!params.finalMessageId) return used;
+  const oldPrefix = `bot:${streamTurnMessageId(params.chatId, params.turnGen)}:`;
+  const newPrefix = `bot:${params.finalMessageId}:`;
+  let changed = false;
+  const next: Record<string, ReplyCardUseAction> = {};
+  for (const [key, action] of Object.entries(used)) {
+    if (key.startsWith(oldPrefix)) {
+      next[`${newPrefix}${key.slice(oldPrefix.length)}`] = action;
+      changed = true;
+    } else {
+      next[key] = action;
+    }
+  }
+  return changed ? next : used;
+}
+
+export function migrateStreamingInlineFailure(
+  failure: ReplyCardInlineFailure | null,
+  params: {chatId: string; turnGen: number; finalMessageId: string},
+): ReplyCardInlineFailure | null {
+  if (!failure || !params.finalMessageId) return failure;
+  const oldPrefix = `bot:${streamTurnMessageId(params.chatId, params.turnGen)}:`;
+  if (!failure.cardScopeId.startsWith(oldPrefix)) return failure;
+  const newPrefix = `bot:${params.finalMessageId}:`;
+  const nextCardScopeId = `${newPrefix}${failure.cardScopeId.slice(oldPrefix.length)}`;
+  const nextKey =
+    failure.lineIdx === 'all'
+      ? wholeGroupActionKey(nextCardScopeId, failure.optionIndex)
+      : lineUsageKey(nextCardScopeId, failure.optionIndex, failure.lineIdx);
+  return {
+    ...failure,
+    cardScopeId: nextCardScopeId,
+    key: nextKey,
+  };
 }
 
 export function countUsedLinesInOption(
@@ -425,7 +521,7 @@ export function findRevisionSourceLocation(params: {
 
   const inspectCandidate = (cand: RevisionSourceLocation, itemTime: string): RevisionSourceLocation | null => {
     if (normalizeMatchText(cand.foreignText) !== targetNorm) return null;
-    const numMatch = cand.lineIndex + 1 === parsed.displayNumber || cand.displayNumber === parsed.displayNumber;
+    const numMatch = cand.displayNumber === parsed.displayNumber;
     const timeMatch = !parsed.sourceTime || !itemTime || parsed.sourceTime === itemTime;
     if (numMatch && timeMatch) return cand;
     if (!fallbackMatch) fallbackMatch = cand;
@@ -447,8 +543,8 @@ export function findRevisionSourceLocation(params: {
               groupKey: optionGroupKey(cardScopeId, optIdx),
               lineIndex: lineIdx,
               lineKey: lineUsageKey(cardScopeId, optIdx, lineIdx),
-              displayNumber: parsed.displayNumber,
-              sourceTime: parsed.sourceTime || itemTime,
+              displayNumber: lineIdx + 1,
+              sourceTime: itemTime,
               foreignText: lines[lineIdx].foreignText,
             },
             itemTime,
@@ -459,15 +555,25 @@ export function findRevisionSourceLocation(params: {
       continue;
     }
 
+    const prevUserMsg = item.messages.find(m => m.role === 'user') ?? null;
+    const prevParsedRevision = prevUserMsg ? parseRevisionDisplayPrompt(prevUserMsg.content) : null;
+
     for (const msg of item.messages) {
       if (msg.role !== 'assistant') continue;
       const itemTime = formatTimelineClock(msg.createdAt);
       for (const seg of parseReplyCardsMarkdown(msg.content)) {
         if (seg.kind !== 'reply-cards') continue;
         const cardScopeId = cardScopeIdForBotBlock(msg.id, seg.blockIndex);
+        const isPrevSingleRevision =
+          Boolean(prevParsedRevision) &&
+          seg.data.options.length === 1 &&
+          seg.data.options[0].lines.length === 1;
         for (let optIdx = 0; optIdx < seg.data.options.length; optIdx += 1) {
           const lines = seg.data.options[optIdx].lines;
           for (let lineIdx = 0; lineIdx < lines.length; lineIdx += 1) {
+            const candidateDisplayNumber = isPrevSingleRevision
+              ? prevParsedRevision!.displayNumber
+              : lineIdx + 1;
             const exact = inspectCandidate(
               {
                 roundId: item.id,
@@ -475,8 +581,8 @@ export function findRevisionSourceLocation(params: {
                 groupKey: optionGroupKey(cardScopeId, optIdx),
                 lineIndex: lineIdx,
                 lineKey: lineUsageKey(cardScopeId, optIdx, lineIdx),
-                displayNumber: parsed.displayNumber,
-                sourceTime: parsed.sourceTime || itemTime,
+                displayNumber: candidateDisplayNumber,
+                sourceTime: itemTime,
                 foreignText: lines[lineIdx].foreignText,
               },
               itemTime,

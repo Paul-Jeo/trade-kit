@@ -54,7 +54,6 @@ import {
 import {
   ChatApiError,
   MAX_CHAT_SEARCH_LENGTH,
-  adoptChatSuggestion,
   fetchChatAccounts,
   fetchReminders,
   reminderAction,
@@ -120,7 +119,9 @@ import {
 } from './chat-prefs';
 import {
   clearReplyCardQuote,
+  clearReplyCardQuoteIfMatches,
   getBoundReplyCardQuote,
+  restoreReplyCardQuoteIfEmpty,
   setReplyCardQuote,
   type ChatReplyCardQuoteStore,
   type ChatReplyCardQuoteTarget,
@@ -600,7 +601,6 @@ export function ChatPage() {
   const draftStoreRef = useRef<DraftStore>({});
   const draftAbortRef = useRef<AbortController | null>(null);
   const quickCustomerDraftStoreRef = useRef<QuickCustomerDraftStore>({});
-  const adoptSeqBySuggestionRef = useRef<Map<string, number>>(new Map());
   const quickCreatedCustomersRef = useRef<Customer[]>([]);
   const activeTargetLangRef = useRef<ChatForeignLanguage>('en');
   const activeThreadRef = useRef<ChatThread | null>(null);
@@ -720,6 +720,14 @@ export function ChatPage() {
         ? setReplyCardQuote(prev, quote)
         : clearReplyCardQuote(prev, {sessionKey: sessionScopeKey, waAccountId, threadId}),
     );
+  }
+
+  function handleClearReplyCardQuoteIfMatches(quote: ChatReplyCardQuoteTarget) {
+    setReplyCardQuoteStore(prev => clearReplyCardQuoteIfMatches(prev, quote));
+  }
+
+  function handleRestoreReplyCardQuoteIfEmpty(quote: ChatReplyCardQuoteTarget) {
+    setReplyCardQuoteStore(prev => restoreReplyCardQuoteIfEmpty(prev, quote));
   }
 
   function abortAllMessageTranslations() {
@@ -848,7 +856,6 @@ export function ChatPage() {
     setQuickCustomerDraftStore({});
     quickCreatedCustomersRef.current = [];
     setQuickCreatedCustomers([]);
-    adoptSeqBySuggestionRef.current.clear();
     bindingRefreshTrackerRef.current = null;
     setBindingRefresh(null);
     setCustomerContext(null);
@@ -2671,48 +2678,6 @@ export function ChatPage() {
     }
   }
 
-  async function handleAdoptSuggestion(
-    suggestionId: string,
-    index: number,
-    isStillCurrent: () => boolean,
-  ) {
-    if (!sessionScopeKey) return;
-    const seq = (adoptSeqBySuggestionRef.current.get(suggestionId) ?? 0) + 1;
-    adoptSeqBySuggestionRef.current.set(suggestionId, seq);
-    try {
-      const updated = await adoptChatSuggestion(suggestionId, index, {
-        scopeKey: sessionScopeKey,
-      });
-      if (!mountedRef.current || adoptSeqBySuggestionRef.current.get(suggestionId) !== seq) {
-        return;
-      }
-      if (selectedThreadIdRef.current === updated.threadId) {
-        setCustomerContext(prev =>
-          prev && prev.threadId === updated.threadId
-            ? {
-                ...prev,
-                recentSuggestions: applyAdoptedSuggestion(prev.recentSuggestions, updated),
-              }
-            : prev,
-        );
-      }
-    } catch (error) {
-      if (
-        !mountedRef.current ||
-        adoptSeqBySuggestionRef.current.get(suggestionId) !== seq ||
-        !isStillCurrent() ||
-        isAbortError(error)
-      ) {
-        return;
-      }
-      const message = readableError(
-        error instanceof Error ? error.message : '',
-        '记录采用状态失败，请稍后重试。',
-      );
-      notify({text: message, kind: 'error'});
-    }
-  }
-
   async function handleTranslateDraft(draftKey: string, targetLang: ChatForeignLanguage) {
     if (!sessionScopeKey || activeDraftKeyRef.current !== draftKey) return;
     const currentDraft = getThreadDraft(draftStoreRef.current, draftKey);
@@ -3836,9 +3801,8 @@ export function ChatPage() {
               onQuickCustomerChange={handleQuickCustomerChange}
               onSubmitQuickCustomer={targetThreadId => void handleSubmitQuickCustomer(targetThreadId)}
               onReplyCardQuoteChange={handleReplyCardQuoteChange}
-              onAdoptSuggestion={(suggestionId, index, isStillCurrent) =>
-                void handleAdoptSuggestion(suggestionId, index, isStillCurrent)
-              }
+              onClearReplyCardQuoteIfMatches={handleClearReplyCardQuoteIfMatches}
+              onRestoreReplyCardQuoteIfEmpty={handleRestoreReplyCardQuoteIfEmpty}
               onBackToConvo={() => switchNarrowPanel(false)}
               onNotify={notify}
             />

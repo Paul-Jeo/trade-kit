@@ -80,6 +80,7 @@ export function ChatBotTab({
   inlineActionFailure,
   liveAnnouncement,
   replyCardQuote,
+  revisionOriginByUserMsgId,
   chatPrefs,
   quickReplyError,
   addingReply,
@@ -97,6 +98,9 @@ export function ChatBotTab({
   onFillCard,
   onRetryInlineAction,
   onReplyCardQuoteChange,
+  onRevisionUserMessageSaved,
+  onRevisionTurnRestored,
+  onStreamingTurnCompleted,
   onRetryBindingRefresh,
 }: {
   sessionKey: string;
@@ -126,6 +130,7 @@ export function ChatBotTab({
   inlineActionFailure: ReplyCardInlineFailure | null;
   liveAnnouncement: string;
   replyCardQuote: ChatReplyCardQuoteTarget | null;
+  revisionOriginByUserMsgId: Readonly<Record<string, ChatReplyCardQuoteTarget>>;
   chatPrefs: ChatWorkbenchPrefs;
   quickReplyError: string;
   addingReply: boolean;
@@ -143,6 +148,14 @@ export function ChatBotTab({
   onFillCard: (payload: ReplyCardActionPayload) => void;
   onRetryInlineAction: (failure: ReplyCardInlineFailure) => void;
   onReplyCardQuoteChange: (quote: ChatReplyCardQuoteTarget | null) => void;
+  onRevisionUserMessageSaved: (userMessageId: string, quote: ChatReplyCardQuoteTarget) => void;
+  onRevisionTurnRestored: (quote: ChatReplyCardQuoteTarget) => void;
+  onStreamingTurnCompleted: (params: {
+    scopeKey: string;
+    chatId: string;
+    turnGen: number;
+    finalMessageId: string;
+  }) => void;
   onRetryBindingRefresh?: () => void;
 }) {
   const globalBot = useGlobalBot();
@@ -300,8 +313,11 @@ export function ChatBotTab({
     prompt: string;
     displayPrompt?: string;
     sourceDraftText?: string;
+    submittedQuote?: ChatReplyCardQuoteTarget | null;
   }) {
     if (runningTurn || !globalBot.activeBot) return;
+    const submittedQuote = params.submittedQuote ?? null;
+    const usageScopeKey = threadId ? `${sessionKey}::${waAccountId}::${threadId}` : '__none__';
     void globalBot.sendScopedMessage({
       scopeKey: activeScopeKey,
       storageScopeKey,
@@ -310,6 +326,27 @@ export function ChatBotTab({
       displayPrompt: params.displayPrompt,
       sourceDraftText: params.sourceDraftText,
       contextSummary: buildContextSummary(),
+      onUserMessageSaved: submittedQuote
+        ? ({userMessageId}) => {
+            onRevisionUserMessageSaved(userMessageId, submittedQuote);
+          }
+        : undefined,
+      onTurnSettled: ({outcome, chatId, assistantMessageId, turnGen, restoredDraft}) => {
+        if (outcome === 'completed' && assistantMessageId) {
+          onStreamingTurnCompleted({
+            scopeKey: usageScopeKey,
+            chatId,
+            turnGen,
+            finalMessageId: assistantMessageId,
+          });
+        } else if (
+          submittedQuote &&
+          restoredDraft &&
+          (outcome === 'busy' || outcome === 'cancelled' || outcome === 'error')
+        ) {
+          onRevisionTurnRestored(submittedQuote);
+        }
+      },
     });
   }
 
@@ -328,15 +365,11 @@ export function ChatBotTab({
         trimmed,
       );
       const modelPrompt = buildRevisionModelPrompt(activeQuote, trimmed);
-      const canBeginImmediately =
-        !globalBot.activeBot.paused && Object.keys(globalBot.runningTurnsByChat).length === 0;
-      if (canBeginImmediately) {
-        onReplyCardQuoteChange(null);
-      }
       sendUnifiedMessage({
         prompt: modelPrompt,
         displayPrompt,
         sourceDraftText: chatDraft,
+        submittedQuote: activeQuote,
       });
       return;
     }
@@ -564,6 +597,7 @@ export function ChatBotTab({
               usedLinesByKey={usedLinesByKey}
               justUsedKey={justUsedKey}
               inlineActionFailure={inlineActionFailure}
+              revisionOriginByUserMsgId={revisionOriginByUserMsgId}
               onToggleRound={(roundId, nextExpanded) =>
                 setExpandedRoundsById(prev => ({...prev, [roundId]: nextExpanded}))
               }

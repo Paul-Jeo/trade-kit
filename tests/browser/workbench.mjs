@@ -6067,12 +6067,12 @@ test('UI Distill Plan A: chat 312px stream without dual-Bot binding, Bots Home a
   assert.equal(await citeBtn.getAttribute('aria-expanded'), 'true');
   await rightPanel.getByText('报价底线 · 18W 投光灯').waitFor();
 
-  // BLOCKER 4: Earlier legacy suggestion round is collapsed by default; expanding and copying marks line 已复制 AND fires /adopt for sugOldId
+  // BLOCKER 4 / NIT 2: Earlier legacy suggestion round is read-only & collapsed by default; expanding and copying marks line 已复制 WITHOUT firing /adopt writeback
   const olderTurn = rightPanel.locator(`.chat-bot-turn[data-suggestion-id="${sugOldId}"]`);
   await olderTurn.locator('.chat-rc-peek').click();
   await olderTurn.getByRole('button', {name: '复制第 1 句外文'}).click();
   await olderTurn.locator('.chat-rc-line.is-used .chat-rc-mark', {hasText: '已复制'}).waitFor();
-  assert.equal(adoptRequests.some(r => r.suggestionId === sugOldId && r.adoptedIndex === 0), true);
+  assert.equal(adoptRequests.length, 0, 'read-only legacy history cards must not fire /adopt');
   assert.equal(await page.evaluate(() => window.__copiedTexts.includes('OLDER_SAMPLE')), true);
 
   // Unified Bot composer sends directly into Bot chat turn without mode switch
@@ -8085,6 +8085,7 @@ test('Scheme 3 unified Chat Bot: single composer, streaming vela-reply-cards mas
   ]);
   const nowIso = '2026-12-31T06:16:00Z';
   let msgSeq = 0;
+  let failNextUserMessageSave = false;
 
   const page = await browser.newPage({viewport: {width: 1440, height: 900}});
   const errors = [];
@@ -8131,6 +8132,20 @@ test('Scheme 3 unified Chat Bot: single composer, streaming vela-reply-cards mas
           updatedAt: new Date().toISOString(),
         });
       }
+    };
+    window.__cancelBotTurn = () => {
+      const p = window.__s3PendingTurn;
+      if (!p) return;
+      window.__s3PendingTurn = null;
+      p.resolve({
+        ok: false,
+        runId: p.runId,
+        chatId: p.chatId,
+        codexThreadId: null,
+        text: '',
+        code: 'cancelled',
+        error: '已停止',
+      });
     };
     window.__finishBotTurn = text => {
       const p = window.__s3PendingTurn;
@@ -8314,6 +8329,10 @@ test('Scheme 3 unified Chat Bot: single composer, streaming vela-reply-cards mas
       }
       if (req.method() === 'POST') {
         const body = JSON.parse(req.postData() || '{}');
+        if (body.role === 'user' && failNextUserMessageSave) {
+          failNextUserMessageSave = false;
+          return route.fulfill({status: 500, json: {error: '模拟保存失败，请重试'}});
+        }
         const msg = {
           id: `s3-msg-${++msgSeq}`,
           chatId: id,
@@ -8449,7 +8468,7 @@ test('Scheme 3 unified Chat Bot: single composer, streaming vela-reply-cards mas
   await page.waitForFunction(() => document.querySelector('.chat-rc-progress')?.textContent?.includes('已用 3/3'));
   assert.ok((await page.evaluate(() => window.__s3Filled.at(-1)?.text ?? '')).includes(longForeign));
 
-  // 5. Click「改这句」on line 2 -> switch to「客户信息」tab -> switch back -> quote persists -> submit revision -> new independent card + 返回原版 jumps back
+  // 5. Click「改这句」on line 2 -> switch to「客户信息」tab -> switch back -> quote persists -> fail save once (keeps quote+draft!) -> stop once (restores quote+draft!) -> submit succeeds + 返回原版 jumps back
   await rightPanel.getByRole('button', {name: '改写第 2 句'}).click();
   await rightPanel.locator('.chat-rc-quote-bar').waitFor();
   await composer.fill('再短一点');
@@ -8460,7 +8479,25 @@ test('Scheme 3 unified Chat Bot: single composer, streaming vela-reply-cards mas
   await rightPanel.locator('.chat-rc-quote-bar').waitFor();
   assert.equal(await composer.inputValue(), '再短一点');
 
+  // BLOCKER 1a: user message save failure keeps both draft and revision quote intact
+  failNextUserMessageSave = true;
   await composer.press('Enter');
+  await rightPanel.locator('.chat-rp-alert', {hasText: '模拟保存失败'}).waitFor();
+  assert.equal(await composer.inputValue(), '再短一点', 'failed save must keep draft');
+  assert.equal(await rightPanel.locator('.chat-rc-quote-bar').count(), 1, 'failed save must keep revision quote');
+
+  // BLOCKER 1b: user cancels running revision -> restores both draft and quote when no new edit was typed
+  await composer.press('Enter');
+  await page.waitForFunction(() => Boolean(window.__s3PendingTurn));
+  await rightPanel.locator('.chat-rc-quote-bar').waitFor({state: 'detached'});
+  assert.equal(await composer.inputValue(), '', 'draft clears after user message is saved');
+  await page.evaluate(() => window.__cancelBotTurn());
+  await rightPanel.locator('.chat-rc-quote-bar').waitFor();
+  assert.equal(await composer.inputValue(), '再短一点', 'cancelled revision must restore draft');
+
+  // Retry succeeds with streaming closed card copied mid-stream -> usage migrates cleanly to final messageId (BLOCKER 3)
+  await composer.press('Enter');
+  await page.waitForFunction(() => Boolean(window.__s3PendingTurn));
   await rightPanel.locator('.chat-rc-exchange.is-running').waitFor();
   const revisedReply = [
     '```vela-reply-cards',
@@ -8474,12 +8511,18 @@ test('Scheme 3 unified Chat Bot: single composer, streaming vela-reply-cards mas
     }),
     '```',
   ].join('\n');
+  await page.evaluate(({chatId, text}) => {
+    window.__emitBotStream(chatId, `${text}\n正在补充简短说明…`);
+  }, {chatId: chatAId, text: revisedReply});
+  const runningRevExchange = rightPanel.locator('.chat-rc-exchange.is-running');
+  await runningRevExchange.getByRole('button', {name: '复制第 2 句外文'}).click();
+  await runningRevExchange.locator('.chat-rc-line.is-used .chat-rc-mark', {hasText: '已复制'}).waitFor();
+
   await page.evaluate(text => window.__finishBotTurn(text), revisedReply);
   await rightPanel.getByText('只改了这一句').waitFor();
   await rightPanel.getByText('About how many units for the first batch?').waitFor();
-  // Revision card usage is independent (not green even though original round was 3/3)
-  const latestExchange = rightPanel.locator('.chat-rc-exchange[data-timeline-kind="revision"]');
-  assert.equal(await latestExchange.locator('.chat-rc-line.is-used').count(), 0);
+  const latestExchange = rightPanel.locator('.chat-rc-exchange[data-timeline-kind="revision"]').last();
+  await latestExchange.locator('.chat-rc-line.is-used .chat-rc-mark', {hasText: '已复制'}).waitFor();
 
   // Earlier round collapsed automatically; clicking 返回原版 expands it and focuses line 2!
   await latestExchange.getByRole('button', {name: '返回原版'}).click();

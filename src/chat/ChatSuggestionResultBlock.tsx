@@ -44,7 +44,6 @@ export interface ReplyCardActionPayload {
   text: string;
   targetLang?: string;
   strategy: string;
-  legacyRecord?: ChatSuggestionRecord;
 }
 
 export interface ReplyCardQuotePayload {
@@ -75,7 +74,6 @@ export function ReplyCardsDeckBlock({
   collapsedGroups,
   activeDeckByGroup,
   openMoreGroupKey,
-  legacyRecord,
   onToggleGroup,
   onSelectDeckIndex,
   onToggleMoreMenu,
@@ -102,7 +100,6 @@ export function ReplyCardsDeckBlock({
   collapsedGroups: Readonly<Record<string, boolean>>;
   activeDeckByGroup: Readonly<Record<string, number>>;
   openMoreGroupKey: string;
-  legacyRecord?: ChatSuggestionRecord;
   onToggleGroup: (groupKey: string) => void;
   onSelectDeckIndex: (groupKey: string, nextIndex: number, focusSelector?: string) => void;
   onToggleMoreMenu: (groupKey: string) => void;
@@ -178,7 +175,6 @@ export function ReplyCardsDeckBlock({
       text: foreignText,
       targetLang,
       strategy,
-      legacyRecord,
     };
 
     return (
@@ -314,7 +310,6 @@ export function ReplyCardsDeckBlock({
       text: fullForeignText,
       targetLang,
       strategy: option.strategy,
-      legacyRecord,
     };
 
     return (
@@ -639,7 +634,6 @@ export function ChatSuggestionResultBlock({
           collapsedGroups={collapsedGroups}
           activeDeckByGroup={activeDeckByGroup}
           openMoreGroupKey={openMoreGroupKey}
-          legacyRecord={visibleSuggestion}
           onToggleGroup={onToggleGroup}
           onSelectDeckIndex={onSelectDeckIndex}
           onToggleMoreMenu={onToggleMoreMenu}
