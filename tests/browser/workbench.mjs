@@ -7886,3 +7886,157 @@ test('PAUL-17 Group B1: Orbit brand logos (#2), Feishu-style CRM Kanban (#4) & C
     );
   }
 });
+
+test('Library subpages (/library, /glossary, /knowledge) share --paper-stage backdrop, centered --paper-shadow sheet, Bot concurrency, and 390px flat mobile', async context => {
+  const data = qaWorkspace();
+  data.productLibrary = [
+    {
+      id: 'prod-1',
+      name: '550W 双玻光伏组件',
+      model: 'DM-550M10',
+      unit: '片',
+      price: '88',
+      images: [],
+      params: [{id: 'p1', name: '功率', value: '550W'}],
+      version: 1,
+      updated: '2026-12-30T00:00:00Z',
+    },
+  ];
+  data.glossary = [
+    {
+      id: 'g-1',
+      source: '装柜清单',
+      language: 'en',
+      text: 'Packing List',
+      scope: 'term',
+      origin: 'manual',
+      updated: '2026-12-30T00:00:00Z',
+      history: [],
+    },
+  ];
+  const {DEFAULT_KB_PRICING_CONFIG: pricingConfig, DEFAULT_KB_GUARD_CONFIG: guardConfig} = await import('../../src/kb-types.ts');
+  const page = await browser.newPage({viewport: {width: 1440, height: 900}});
+  const errors = [];
+  context.after(async () => {
+    await page.close();
+    assert.deepEqual(errors, []);
+  });
+  page.setDefaultTimeout(5000);
+  page.on('pageerror', error => errors.push(error.message));
+  await page.addInitScript(id => localStorage.setItem('trade-kit-current-company', id), data.companies[0].id);
+  await page.route('**/*', route => {
+    const req = route.request();
+    const {pathname} = new URL(req.url());
+    if (req.isNavigationRequest()) return route.fulfill({path: 'dist/index.html'});
+    if (pathname.startsWith('/assets/')) return route.fulfill({path: join('dist/assets', basename(pathname))});
+    if (pathname === '/favicon.ico' || pathname === '/favicon.svg') return route.fulfill({status: 204});
+    if (pathname === '/api/session') return route.fulfill({json: {openAccess: false, user: {id: 'qa', role: 'admin', name: '测试员'}}});
+    if (pathname === '/api/state' && req.method() === 'GET') return route.fulfill({json: {revision: 1, data}});
+    if (pathname === '/api/bots/me') return route.fulfill({json: {pendingReviewCount: 0, policy: {enabled: false}, activeRun: null, killSwitch: {disabled: false, reason: ''}}});
+    if (pathname === '/api/bots/workspace') return route.fulfill({json: {bots: [{id: '11111111-1111-4111-8111-111111111111', name: '资料助手', description: '', avatar: 'robot', presetKind: 'crm', agent: 'codex', model: 'gpt-5.4', reasoningEffort: 'medium', paused: false, soul: '', memory: '', enabledMcpIds: [], capabilities: {crmSync: true, orderPrefill: true, browserAutomation: true}, createdAt: '2026-12-30T00:00:00Z', updatedAt: '2026-12-30T00:00:00Z'}], chats: [], automations: []}});
+    if (pathname === '/api/bots/chats/by-scope') return route.fulfill({json: {chat: null, messages: []}});
+    if (pathname === '/api/bots/decisions/pending') return route.fulfill({json: {count: 0, decisions: []}});
+    if (pathname === '/api/bots/plans') return route.fulfill({json: {plans: []}});
+    if (pathname === '/api/kb/workspace') return route.fulfill({json: {
+      company: {pricingConfig, guardConfig},
+      skill: {},
+      quotes: [],
+      assets: [],
+      entries: [{id: 'r1', kind: 'rule', topic: '', status: 'active', title: '报价有效期', content: '报价默认 7 天有效', priority: 1}],
+    }});
+    errors.push(`unexpected route: ${req.method()} ${pathname}`);
+    return route.fulfill({status: 404, json: {error: 'unexpected'}});
+  });
+
+  const targets = [
+    {path: '/library', selector: '.library-page', innerSelector: '.library-form', waitText: '550W 双玻光伏组件', maxW: 1120},
+    {path: '/glossary', selector: '.glossary-page', innerSelector: '.glossary-panel', waitText: 'Packing List', maxW: 1080},
+    {path: '/knowledge', selector: '.kb-page', innerSelector: '.kb-surface', waitText: '报价默认 7 天有效', maxW: 1120},
+  ];
+
+  for (const target of targets) {
+    await page.setViewportSize({width: 1440, height: 900});
+    await page.emulateMedia({colorScheme: 'light'});
+    await page.goto(`https://trade-kit.test${target.path}`);
+    await page.locator(target.selector).getByText(target.waitText).first().waitFor();
+
+    // 1. Desktop 1440px light & dark: --paper-stage backdrop + centered paper sheet with --paper-shadow & zero nested box border
+    for (const scheme of ['light', 'dark']) {
+      await page.emulateMedia({colorScheme: scheme});
+      const metrics = await page.evaluate(({sel, innerSel}) => {
+        const mainEl = document.querySelector('.main-shell');
+        const mainRect = mainEl.getBoundingClientRect();
+        const sheetEl = document.querySelector(sel);
+        const sheetRect = sheetEl.getBoundingClientRect();
+        const sheetStyle = getComputedStyle(sheetEl);
+        const innerEl = document.querySelector(innerSel);
+        const innerStyle = innerEl ? getComputedStyle(innerEl) : null;
+        return {
+          stageBg: getComputedStyle(mainEl).backgroundColor,
+          sheetBg: sheetStyle.backgroundColor,
+          sheetShadow: sheetStyle.boxShadow,
+          sheetRadius: sheetStyle.borderRadius,
+          sheetWidth: Math.round(sheetRect.width),
+          leftGap: Math.round(sheetRect.left - mainRect.left),
+          rightGap: Math.round(mainRect.right - sheetRect.right),
+          innerBorderTop: innerStyle?.borderTopWidth ?? '0px',
+          innerShadow: innerStyle?.boxShadow ?? 'none',
+          overflowX: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+        };
+      }, {sel: target.selector, innerSel: target.innerSelector});
+      assert.notEqual(metrics.stageBg, metrics.sheetBg, `${target.path} (${scheme}): --paper-stage must contrast with --surface sheet`);
+      assert.notEqual(metrics.sheetShadow, 'none', `${target.path} (${scheme}): sheet must render --paper-shadow`);
+      assert.equal(metrics.sheetRadius, '10px', `${target.path} (${scheme}): sheet radius must be 10px`);
+      assert.ok(metrics.sheetWidth <= target.maxW, `${target.path} (${scheme}): sheet width ${metrics.sheetWidth} > ${target.maxW}`);
+      assert.ok(
+        Math.abs(metrics.leftGap - metrics.rightGap) <= 2,
+        `${target.path} (${scheme}): sheet must be centered (left=${metrics.leftGap}, right=${metrics.rightGap})`,
+      );
+      assert.equal(metrics.innerBorderTop, '0px', `${target.path} (${scheme}): inner container must not draw nested card border`);
+      assert.equal(metrics.innerShadow, 'none', `${target.path} (${scheme}): inner container must not draw nested shadow`);
+      assert.equal(metrics.overflowX, 0, `${target.path} (${scheme}): must have 0 horizontal overflow`);
+    }
+
+    // 2. 1440px & 1280px with 312px Global Bot sidebar open: centered yield & 0 overflow
+    await page.emulateMedia({colorScheme: 'light'});
+    await page.keyboard.press('Control+.');
+    await page.locator('.global-bot-sidebar').waitFor();
+    for (const vp of [{width: 1440, height: 900}, {width: 1280, height: 800}]) {
+      await page.setViewportSize(vp);
+      const withBot = await page.evaluate(sel => {
+        const mainRect = document.querySelector('.main-shell').getBoundingClientRect();
+        const sheetRect = document.querySelector(sel).getBoundingClientRect();
+        return {
+          leftGap: Math.round(sheetRect.left - mainRect.left),
+          rightGap: Math.round(mainRect.right - sheetRect.right),
+          overflowX: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+        };
+      }, target.selector);
+      assert.ok(
+        Math.abs(withBot.leftGap - withBot.rightGap) <= 2,
+        `${target.path} ${vp.width}px+Bot must remain centered (${JSON.stringify(withBot)})`,
+      );
+      assert.equal(withBot.overflowX, 0, `${target.path} ${vp.width}px+Bot must have 0 overflow`);
+    }
+    await page.keyboard.press('Control+.');
+    await page.locator('.global-bot-sidebar').waitFor({state: 'detached'});
+
+    // 3. 390px mobile: full-width --surface, 0 shadow, 0 radius, 0 overflow
+    await page.setViewportSize({width: 390, height: 844});
+    const mobile = await page.evaluate(sel => {
+      const mainStyle = getComputedStyle(document.querySelector('.main-shell'));
+      const sheetStyle = getComputedStyle(document.querySelector(sel));
+      return {
+        stageBg: mainStyle.backgroundColor,
+        sheetBg: sheetStyle.backgroundColor,
+        sheetShadow: sheetStyle.boxShadow,
+        sheetRadius: sheetStyle.borderRadius,
+        overflowX: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+      };
+    }, target.selector);
+    assert.equal(mobile.stageBg, mobile.sheetBg, `${target.path} 390px mobile must drop --paper-stage backdrop`);
+    assert.equal(mobile.sheetShadow, 'none', `${target.path} 390px mobile must drop paper shadow`);
+    assert.equal(mobile.sheetRadius, '0px', `${target.path} 390px mobile must drop rounded corners`);
+    assert.equal(mobile.overflowX, 0, `${target.path} 390px mobile must have 0 overflow`);
+  }
+});
