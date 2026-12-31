@@ -1,4 +1,4 @@
-import {useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent} from 'react';
+import {useEffect, useLayoutEffect, useRef, useState, type FormEvent} from 'react';
 import {Link, useNavigate} from 'react-router-dom';
 import {
   ArrowLeft,
@@ -26,8 +26,8 @@ import {
   isMetaKey,
   isZaloKey,
   type ChatCustomerContextResponse,
+  type ChatMessage,
   type ChatPlatform,
-  type ChatSuggestionRecord,
   type ChatThread,
 } from '../chat-types';
 import type {Language} from '../domain';
@@ -39,6 +39,18 @@ import {SilentDraft} from './SilentDraft';
 import {ChatBotTab} from './ChatBotTab';
 import {ChatCrmSection} from './ChatCrmSection';
 import {ChatFilingStatusBar} from './ChatFilingStatusBar';
+import type {ReplyCardActionPayload} from './ChatSuggestionResultBlock';
+import {
+  lineUsageKey,
+  markLinesUsed,
+  migrateStreamingCardUsage,
+  migrateStreamingInlineFailure,
+  resolveRetryLineIndices,
+  wholeGroupActionKey,
+  type ChatReplyCardQuoteTarget,
+  type ReplyCardInlineFailure,
+  type UsedReplyLinesMap,
+} from './chat-reply-cards-state';
 import {
   deriveChatFilingViewModel,
   type ThreadFilingRuntime,
@@ -75,13 +87,9 @@ import {
   orderTargetPath,
   resolveLinkedCustomerForThread,
   shouldApplyContactCopyOutcome,
-  shouldApplySuggestionActionOutcome,
   type ContactCopyToken,
   type QuickCustomerDraftState,
   type QuickCustomerFieldPatch,
-  type SuggestionActionToken,
-  type SuggestionDraftState,
-  type SuggestionGenerateOptions,
 } from './chat-right-panel-state';
 import {
   CHAT_FOREIGN_LANGUAGE_OPTIONS,
@@ -90,7 +98,6 @@ import {
   formatAccountIdentifier,
   stripJid,
   threadDisplayTitle,
-  type ChatForeignLanguage,
 } from './chat-utils';
 
 type InspectorTab = 'contact' | 'bot';
@@ -126,8 +133,10 @@ async function copyTextToClipboard(text: string): Promise<boolean> {
 }
 
 export function ChatRightPanel({
+  sessionKey = '',
   platform = DEFAULT_CHAT_PLATFORM,
   thread,
+  messages = [],
   accountWaJid = '',
   accountLabel = '',
   context,
@@ -137,9 +146,8 @@ export function ChatRightPanel({
   filingRuntime = null,
   canFillDesktopComposer,
   hasDesktopFillTarget = false,
-  usePrimaryGenerateBtn = false,
   quickCustomerDraft,
-  suggestionDraft,
+  replyCardQuote = null,
   showTranslations,
   chatPrefs,
   lastTranslateMs = null,
@@ -166,17 +174,16 @@ export function ChatRightPanel({
   onCloseQuickCustomer,
   onQuickCustomerChange,
   onSubmitQuickCustomer,
-  onIntentChange,
-  onRestoreSuggestionSnapshot,
-  onDismissSuggestionSnapshot,
-  onGenerateSuggestions,
-  onCancelGenerate,
-  onAdoptSuggestion,
+  onReplyCardQuoteChange,
+  onClearReplyCardQuoteIfMatches,
+  onRestoreReplyCardQuoteIfEmpty,
   onBackToConvo,
   onNotify,
 }: {
+  sessionKey?: string;
   platform?: ChatPlatform;
   thread: ChatThread | null;
+  messages?: readonly ChatMessage[];
   accountWaJid?: string;
   accountLabel?: string;
   context: ChatCustomerContextResponse | null;
@@ -186,9 +193,8 @@ export function ChatRightPanel({
   filingRuntime?: ThreadFilingRuntime | null;
   canFillDesktopComposer: boolean;
   hasDesktopFillTarget?: boolean;
-  usePrimaryGenerateBtn?: boolean;
   quickCustomerDraft: QuickCustomerDraftState;
-  suggestionDraft: SuggestionDraftState;
+  replyCardQuote?: ChatReplyCardQuoteTarget | null;
   showTranslations: boolean;
   chatPrefs: ChatWorkbenchPrefs;
   lastTranslateMs?: number | null;
@@ -233,20 +239,13 @@ export function ChatRightPanel({
   onCloseQuickCustomer: (threadId: string) => void;
   onQuickCustomerChange: (threadId: string, patch: QuickCustomerFieldPatch, defaultPhone: string) => void;
   onSubmitQuickCustomer: (threadId: string) => void;
-  onIntentChange: (threadId: string, intent: string) => void;
-  onRestoreSuggestionSnapshot: (threadId: string) => void;
-  onDismissSuggestionSnapshot: (threadId: string) => void;
-  onGenerateSuggestions: (
+  onReplyCardQuoteChange?: (
     threadId: string,
-    targetLang?: ChatForeignLanguage,
-    options?: SuggestionGenerateOptions,
+    waAccountId: string,
+    quote: ChatReplyCardQuoteTarget | null,
   ) => void;
-  onCancelGenerate: (threadId: string) => void;
-  onAdoptSuggestion: (
-    suggestionId: string,
-    index: number,
-    isStillCurrent: () => boolean,
-  ) => void;
+  onClearReplyCardQuoteIfMatches?: (quote: ChatReplyCardQuoteTarget) => void;
+  onRestoreReplyCardQuoteIfEmpty?: (quote: ChatReplyCardQuoteTarget) => void;
   onBackToConvo?: () => void;
   onNotify: (toast: {text: string; kind?: 'info' | 'success' | 'error'}) => void;
 }) {
@@ -258,9 +257,14 @@ export function ChatRightPanel({
     orders: false,
     settings: false,
   });
-  const [copiedKey, setCopiedKey] = useState('');
   const [copiedFieldKey, setCopiedFieldKey] = useState('');
-  const [usedLineKeys, setUsedLineKeys] = useState<ReadonlySet<string>>(() => new Set());
+  const [usedLinesByThread, setUsedLinesByThread] = useState<Record<string, UsedReplyLinesMap>>({});
+  const [revisionOriginByUserMsgId, setRevisionOriginByUserMsgId] = useState<
+    Record<string, ChatReplyCardQuoteTarget>
+  >({});
+  const [justUsedKey, setJustUsedKey] = useState('');
+  const [inlineActionFailure, setInlineActionFailure] = useState<ReplyCardInlineFailure | null>(null);
+  const [liveAnnouncement, setLiveAnnouncement] = useState('');
   const [activeFill, setActiveFill] = useState<{
     kind: 'suggestion' | 'quickReply';
     key: string;
@@ -293,13 +297,11 @@ export function ChatRightPanel({
     ? []
     : effectiveContext?.candidates ?? thread?.customerCandidates ?? [];
   const recentSuggestions = effectiveContext?.recentSuggestions ?? [];
-  const displayedSuggestionIds = useMemo(
-    () => new Set(recentSuggestions.map(item => item.id)),
-    [recentSuggestions],
-  );
+  const usedLinesKeyScope = threadId ? `${sessionKey}::${thread?.waAccountId ?? ''}::${threadId}` : '__none__';
+  const usedLinesByKey = usedLinesByThread[usedLinesKeyScope] ?? {};
 
-  const latestRef = useRef({threadId, displayedSuggestionIds});
-  latestRef.current = {threadId, displayedSuggestionIds};
+  const latestRef = useRef({threadId, usedLinesKeyScope});
+  latestRef.current = {threadId, usedLinesKeyScope};
 
   const desktopFillFn = canFillDesktopComposer ? getDesktopFillComposer() : null;
   const canShowFillAction = Boolean(canFillDesktopComposer && (onFillDesktopComposer || desktopFillFn));
@@ -362,9 +364,15 @@ export function ChatRightPanel({
   }, []);
 
   useEffect(() => {
+    setUsedLinesByThread({});
+    setRevisionOriginByUserMsgId({});
+  }, [sessionKey]);
+
+  useEffect(() => {
     opSeqRef.current += 1;
-    setCopiedKey('');
-    setUsedLineKeys(new Set());
+    setJustUsedKey('');
+    setInlineActionFailure(null);
+    setLiveAnnouncement('');
     setCopiedFieldKey(prev => (prev.startsWith('asset:') ? '' : prev));
     if (copyTimerRef.current) {
       clearTimeout(copyTimerRef.current);
@@ -413,14 +421,11 @@ export function ChatRightPanel({
     setOpenAccordions(prev => ({...prev, [key]: !prev[key]}));
   }
 
-  function makeActionGuard(token: SuggestionActionToken) {
+  function makeCardActionGuard(expectedThreadId: string | null, expectedSeq: number) {
     return () =>
-      shouldApplySuggestionActionOutcome(token, {
-        mounted: mountedRef.current,
-        threadId: latestRef.current.threadId,
-        displayedSuggestionIds: latestRef.current.displayedSuggestionIds,
-        latestOpSeq: opSeqRef.current,
-      });
+      mountedRef.current &&
+      opSeqRef.current === expectedSeq &&
+      latestRef.current.threadId === expectedThreadId;
   }
 
   function beginFillLock(kind: 'suggestion' | 'quickReply', key: string): number | null {
@@ -490,115 +495,222 @@ export function ChatRightPanel({
     onNotify({text: `已复制${label}`, kind: 'success'});
   }
 
-  async function handleCopyOption(
-    record: ChatSuggestionRecord,
-    index: number,
-    text: string,
-    lineIdx?: number,
+  function recordCardUsageSuccess(
+    payload: ReplyCardActionPayload,
+    action: 'fill' | 'copy',
+    scopeKey: string,
   ) {
-    if (!threadId) return;
+    const lineIndices =
+      payload.lineIdx === 'all'
+        ? Array.from({length: payload.lineCount}, (_, i) => i)
+        : [payload.lineIdx];
+    const targetKey =
+      payload.lineIdx === 'all'
+        ? wholeGroupActionKey(payload.cardScopeId, payload.optionIndex)
+        : lineUsageKey(payload.cardScopeId, payload.optionIndex, payload.lineIdx);
+
+    setUsedLinesByThread(prev => {
+      const current = prev[scopeKey] ?? {};
+      const next = markLinesUsed(current, {
+        cardScopeId: payload.cardScopeId,
+        optionIndex: payload.optionIndex,
+        lineIndices,
+        action,
+      });
+      return next === current ? prev : {...prev, [scopeKey]: next};
+    });
+    setJustUsedKey(targetKey);
     if (copyTimerRef.current) {
       clearTimeout(copyTimerRef.current);
       copyTimerRef.current = null;
     }
-    setCopiedKey('');
-    const token: SuggestionActionToken = {
-      threadId,
-      suggestionId: record.id,
-      index,
-      opSeq: ++opSeqRef.current,
-    };
-    const isCurrent = makeActionGuard(token);
-    const ok = await copyTextToClipboard(text);
+    copyTimerRef.current = setTimeout(() => {
+      copyTimerRef.current = null;
+      if (mountedRef.current) setJustUsedKey('');
+    }, 800);
+    setInlineActionFailure(prev => {
+      if (!prev) return null;
+      if (prev.key === targetKey) return null;
+      if (
+        payload.lineIdx === 'all' &&
+        prev.cardScopeId === payload.cardScopeId &&
+        prev.optionIndex === payload.optionIndex
+      ) {
+        return null;
+      }
+      return prev;
+    });
+    const partLabel = payload.lineIdx === 'all' ? '整段' : `第 ${payload.lineIdx + 1} 句`;
+    const verb = action === 'fill' ? '已填入，尚未发送。' : '已复制，尚未发送。';
+    setLiveAnnouncement(`${payload.strategy} · ${partLabel}${verb}`);
+  }
+
+  function handleRevisionUserMessageSaved(
+    userMessageId: string,
+    quote: ChatReplyCardQuoteTarget,
+  ) {
+    setRevisionOriginByUserMsgId(prev => ({...prev, [userMessageId]: quote}));
+    if (onClearReplyCardQuoteIfMatches) {
+      onClearReplyCardQuoteIfMatches(quote);
+    } else if (onReplyCardQuoteChange) {
+      onReplyCardQuoteChange(quote.threadId, quote.waAccountId, null);
+    }
+  }
+
+  function handleRevisionTurnRestored(quote: ChatReplyCardQuoteTarget) {
+    if (onRestoreReplyCardQuoteIfEmpty) {
+      onRestoreReplyCardQuoteIfEmpty(quote);
+    } else if (onReplyCardQuoteChange) {
+      onReplyCardQuoteChange(quote.threadId, quote.waAccountId, quote);
+    }
+  }
+
+  function handleStreamingTurnCompleted(params: {
+    scopeKey: string;
+    chatId: string;
+    turnGen: number;
+    finalMessageId: string;
+  }) {
+    setUsedLinesByThread(prev => {
+      const current = prev[params.scopeKey];
+      if (!current) return prev;
+      const migrated = migrateStreamingCardUsage(current, params);
+      return migrated === current ? prev : {...prev, [params.scopeKey]: migrated};
+    });
+    setInlineActionFailure(prev => migrateStreamingInlineFailure(prev, params));
+  }
+
+  async function handleCopyCard(payload: ReplyCardActionPayload) {
+    const expectedThreadId = threadId;
+    const expectedScopeKey = usedLinesKeyScope;
+    const seq = ++opSeqRef.current;
+    const isCurrent = makeCardActionGuard(expectedThreadId, seq);
+    const targetKey =
+      payload.lineIdx === 'all'
+        ? wholeGroupActionKey(payload.cardScopeId, payload.optionIndex)
+        : lineUsageKey(payload.cardScopeId, payload.optionIndex, payload.lineIdx);
+
+    const ok = await copyTextToClipboard(payload.text);
     if (!isCurrent()) return;
     if (!ok) {
+      setInlineActionFailure({
+        key: targetKey,
+        action: 'copy',
+        message: '复制失败，请重试或手动选中复制',
+        cardScopeId: payload.cardScopeId,
+        optionIndex: payload.optionIndex,
+        lineIdx: payload.lineIdx,
+        lineCount: payload.lineCount,
+        strategy: payload.strategy,
+        text: payload.text,
+        targetLang: payload.targetLang,
+      });
       onNotify({text: '复制失败，请手动选中复制。', kind: 'error'});
       return;
     }
-    const key = lineIdx !== undefined ? `${record.id}:${index}:line:${lineIdx}` : `${record.id}:${index}`;
-    setCopiedKey(key);
-    if (lineIdx !== undefined) {
-      setUsedLineKeys(prev => {
-        const next = new Set(prev);
-        next.add(key);
-        return next;
-      });
-    }
-    copyTimerRef.current = setTimeout(() => {
-      copyTimerRef.current = null;
-      if (mountedRef.current && opSeqRef.current === token.opSeq) {
-        setCopiedKey('');
-      }
-    }, 1800);
-    onNotify({text: lineIdx !== undefined ? `已复制第 ${lineIdx + 1} 句` : '已复制外语建议', kind: 'success'});
-    onAdoptSuggestion(record.id, index, isCurrent);
+    recordCardUsageSuccess(payload, 'copy', expectedScopeKey);
+    onNotify({
+      text: payload.lineIdx === 'all' ? '已复制整段外文' : `已复制第 ${payload.lineIdx + 1} 句`,
+      kind: 'success',
+    });
   }
 
-  async function handleFillOption(
-    record: ChatSuggestionRecord,
-    index: number,
-    text: string,
-    lineIdx?: number,
-  ) {
+  async function handleFillCard(payload: ReplyCardActionPayload) {
     if (!canShowFillAction || !thread || activeFillRef.current) return;
     const peerJid = thread.peerJid.trim();
+    const targetKey =
+      payload.lineIdx === 'all'
+        ? wholeGroupActionKey(payload.cardScopeId, payload.optionIndex)
+        : lineUsageKey(payload.cardScopeId, payload.optionIndex, payload.lineIdx);
     if (!peerJid) {
       onNotify({text: `请确认当前 ${platformLabel} 会话`, kind: 'error'});
       return;
     }
-    const key = lineIdx !== undefined ? `${record.id}:${index}:line:${lineIdx}` : `${record.id}:${index}`;
-    const fillTaskId = beginFillLock('suggestion', key);
+    const fillTaskId = beginFillLock('suggestion', targetKey);
     if (fillTaskId === null) return;
-    const token: SuggestionActionToken = {
-      threadId: thread.id,
-      suggestionId: record.id,
-      index,
-      opSeq: ++opSeqRef.current,
-    };
-    const isCurrent = makeActionGuard(token);
+    const expectedThreadId = thread.id;
+    const expectedScopeKey = usedLinesKeyScope;
+    const seq = ++opSeqRef.current;
+    const isCurrent = makeCardActionGuard(expectedThreadId, seq);
     try {
       const result = onFillDesktopComposer
         ? await onFillDesktopComposer({
             threadId: thread.id,
             peerJid,
-            text,
-            targetLang: record.targetLang,
+            text: payload.text,
+            targetLang: payload.targetLang || 'en',
             isStillCurrent: isCurrent,
           })
         : desktopFillFn
           ? await desktopFillFn({
               peerJid,
-              text,
-              targetLang: record.targetLang,
+              text: payload.text,
+              targetLang: payload.targetLang || 'en',
             })
           : null;
       if (result === null || !mountedRef.current || fillTaskIdRef.current !== fillTaskId) return;
       const outcome = evaluateFillComposerResult(result);
       if (!outcome.ok) {
+        if (isCurrent()) {
+          setInlineActionFailure({
+            key: targetKey,
+            action: 'fill',
+            message: outcome.toast.text || '填入失败，原稿已保留',
+            cardScopeId: payload.cardScopeId,
+            optionIndex: payload.optionIndex,
+            lineIdx: payload.lineIdx,
+            lineCount: payload.lineCount,
+            strategy: payload.strategy,
+            text: payload.text,
+            targetLang: payload.targetLang,
+          });
+        }
         onNotify(outcome.toast);
         return;
       }
       if (!isCurrent()) return;
-      if (lineIdx !== undefined) {
-        setUsedLineKeys(prev => {
-          const next = new Set(prev);
-          next.add(key);
-          return next;
-        });
-      }
+      recordCardUsageSuccess(payload, 'fill', expectedScopeKey);
       onNotify(
-        lineIdx !== undefined
-          ? {text: `已将第 ${lineIdx + 1} 句填入发送框`, kind: 'success'}
-          : outcome.toast,
+        payload.lineIdx === 'all'
+          ? {text: '已将整段填入发送框（尚未发送）', kind: 'success'}
+          : {text: `已将第 ${payload.lineIdx + 1} 句填入发送框（尚未发送）`, kind: 'success'},
       );
-      if (outcome.shouldAdopt) {
-        onAdoptSuggestion(record.id, index, isCurrent);
-      }
     } catch {
       if (!mountedRef.current || fillTaskIdRef.current !== fillTaskId || !isCurrent()) return;
+      setInlineActionFailure({
+        key: targetKey,
+        action: 'fill',
+        message: '填入失败，原稿已保留',
+        cardScopeId: payload.cardScopeId,
+        optionIndex: payload.optionIndex,
+        lineIdx: payload.lineIdx,
+        lineCount: payload.lineCount,
+        strategy: payload.strategy,
+        text: payload.text,
+        targetLang: payload.targetLang,
+      });
       onNotify({text: '未能填入发送框，请改用复制。', kind: 'error'});
     } finally {
       releaseFillLock(fillTaskId);
+    }
+  }
+
+  function handleRetryInlineAction(failure: ReplyCardInlineFailure) {
+    const lineCount =
+      failure.lineIdx === 'all' ? resolveRetryLineIndices(failure).length : 1;
+    const payload: ReplyCardActionPayload = {
+      cardScopeId: failure.cardScopeId,
+      optionIndex: failure.optionIndex,
+      lineIdx: failure.lineIdx,
+      lineCount,
+      text: failure.text,
+      targetLang: failure.targetLang,
+      strategy: failure.strategy || '回复方案',
+    };
+    if (failure.action === 'copy') {
+      void handleCopyCard(payload);
+    } else {
+      void handleFillCard(payload);
     }
   }
 
@@ -1518,9 +1630,12 @@ export function ChatRightPanel({
         <div className="chat-rp-scroll">{renderContactTab()}</div>
       ) : (
         <ChatBotTab
+          sessionKey={sessionKey}
           platform={platform}
           platformLabel={platformLabel}
           thread={thread}
+          linkedCustomer={linkedCustomer}
+          threadMessages={messages}
           isLiveMode={isLiveMode}
           liveActiveChat={liveActiveChat}
           filingViewModel={botFilingViewModel}
@@ -1536,18 +1651,20 @@ export function ChatRightPanel({
           onLinkExisting={thread ? () => onOpenLinkModal(thread) : undefined}
           onResolveConflict={thread ? () => onOpenLinkModal(thread) : undefined}
           recentSuggestions={recentSuggestions}
-          suggestionDraft={suggestionDraft}
           contextLoading={contextLoading}
           hasEffectiveContext={Boolean(effectiveContext)}
           refreshingBinding={refreshingBinding}
           bindingRefreshError={bindingRefreshError}
           canShowFillAction={canShowFillAction}
           canFillQuickReplyTarget={canFillQuickReplyTarget}
-          usePrimaryGenerateBtn={usePrimaryGenerateBtn}
           activeFill={activeFill}
-          copiedKey={copiedKey}
           copiedFieldKey={copiedFieldKey}
-          usedLineKeys={usedLineKeys}
+          usedLinesByKey={usedLinesByKey}
+          justUsedKey={justUsedKey}
+          inlineActionFailure={inlineActionFailure}
+          liveAnnouncement={liveAnnouncement}
+          replyCardQuote={replyCardQuote}
+          revisionOriginByUserMsgId={revisionOriginByUserMsgId}
           chatPrefs={chatPrefs}
           quickReplyError={quickReplyError}
           addingReply={addingReply}
@@ -1561,13 +1678,17 @@ export function ChatRightPanel({
           onDeleteQuickReply={handleDeleteQuickReply}
           onFillReply={reply => void handleFillReply(reply)}
           onCopyField={(k, t, l) => void handleCopyField(k, t, l)}
-          onCopyOption={(r, i, t, li) => void handleCopyOption(r, i, t, li)}
-          onFillOption={(r, i, t, li) => void handleFillOption(r, i, t, li)}
-          onIntentChange={onIntentChange}
-          onRestoreSuggestionSnapshot={onRestoreSuggestionSnapshot}
-          onDismissSuggestionSnapshot={onDismissSuggestionSnapshot}
-          onGenerateSuggestions={onGenerateSuggestions}
-          onCancelGenerate={onCancelGenerate}
+          onCopyCard={payload => void handleCopyCard(payload)}
+          onFillCard={payload => void handleFillCard(payload)}
+          onRetryInlineAction={handleRetryInlineAction}
+          onReplyCardQuoteChange={quote => {
+            if (thread && onReplyCardQuoteChange) {
+              onReplyCardQuoteChange(thread.id, thread.waAccountId, quote);
+            }
+          }}
+          onRevisionUserMessageSaved={handleRevisionUserMessageSaved}
+          onRevisionTurnRestored={handleRevisionTurnRestored}
+          onStreamingTurnCompleted={handleStreamingTurnCompleted}
           onRetryBindingRefresh={onRetryBindingRefresh}
         />
       )}

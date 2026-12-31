@@ -54,9 +54,6 @@ import {
 import {
   ChatApiError,
   MAX_CHAT_SEARCH_LENGTH,
-  adoptChatSuggestion,
-  commitChatSuggestions,
-  commitSuggestionWrite,
   fetchChatAccounts,
   fetchReminders,
   reminderAction,
@@ -74,7 +71,6 @@ import {
   getThreadWriteVersion,
   isAbortError,
   linkThreadCustomer,
-  prepareChatSuggestions,
   quickCreateThreadCustomer,
   subscribeChatWrites,
   syncChatSessionScope,
@@ -122,36 +118,31 @@ import {
   type ChatWorkbenchPrefs,
 } from './chat-prefs';
 import {
-  MAX_SUGGESTION_INTENT_CODE_POINTS,
+  clearReplyCardQuote,
+  clearReplyCardQuoteIfMatches,
+  getBoundReplyCardQuote,
+  restoreReplyCardQuoteIfEmpty,
+  setReplyCardQuote,
+  type ChatReplyCardQuoteStore,
+  type ChatReplyCardQuoteTarget,
+} from './chat-reply-cards-state';
+import {
   applyAdoptedSuggestion,
   canSubmitQuickCustomer,
-  cancelSuggestionGeneration,
-  cancelSuggestionGenerationForVersion,
   clearQuickCustomerDraft,
   closeQuickCustomerForm,
-  dismissSuggestionSnapshot,
   finishQuickCustomerSubmitError,
-  finishSuggestionGenerationError,
-  finishSuggestionGenerationSuccess,
   getQuickCustomerDraft,
-  getSuggestionDraft,
   isDuplicateCustomerNameConflict,
   openQuickCustomerForm,
   reconcileContextWithThreadLink,
   reconcileCustomerContextSnapshot,
   resolveLinkedCustomerForThread,
-  restoreSuggestionSnapshot,
   shouldApplyCustomerContextResponse,
-  shouldApplySuggestResponse,
   startQuickCustomerSubmit,
-  startSuggestionGeneration,
   updateQuickCustomerFields,
-  updateSuggestionIntent,
-  upsertRecentSuggestion,
   type QuickCustomerDraftStore,
   type QuickCustomerFieldPatch,
-  type SuggestionDraftStore,
-  type SuggestionGenerateOptions,
 } from './chat-right-panel-state';
 import {
   accountStatusToast,
@@ -529,7 +520,7 @@ export function ChatPage() {
   const [rightPaneWidth, setRightPaneWidth] = useState<number>(() => {
     try {
       const saved = Number(window.localStorage.getItem('vela-chat-right-width-v1'));
-      if (Number.isFinite(saved) && saved >= 260 && saved <= 480) return saved;
+      if (Number.isFinite(saved) && saved >= 260 && saved <= 520) return saved;
     } catch {}
     return 312;
   });
@@ -558,7 +549,7 @@ export function ChatPage() {
     const startWidth = rightPaneWidth;
     setResizingRightPane(true);
     const onMove = (moveEvent: PointerEvent) => {
-      const next = Math.max(260, Math.min(480, Math.round(startWidth + (startX - moveEvent.clientX))));
+      const next = Math.max(260, Math.min(520, Math.round(startWidth + (startX - moveEvent.clientX))));
       setRightPaneWidth(next);
     };
     const onUp = () => {
@@ -581,7 +572,7 @@ export function ChatPage() {
   const [customerContextError, setCustomerContextError] = useState('');
   const [customerContextTick, setCustomerContextTick] = useState(0);
   const [quickCreatedCustomers, setQuickCreatedCustomers] = useState<Customer[]>([]);
-  const [suggestionDraftStore, setSuggestionDraftStore] = useState<SuggestionDraftStore>({});
+  const [replyCardQuoteStore, setReplyCardQuoteStore] = useState<ChatReplyCardQuoteStore>({});
   const [quickCustomerDraftStore, setQuickCustomerDraftStore] = useState<QuickCustomerDraftStore>({});
   const [threadFilingStore, setThreadFilingStore] = useState<ThreadFilingStore>({});
   const threadFilingStoreRef = useRef<ThreadFilingStore>({});
@@ -602,11 +593,6 @@ export function ChatPage() {
     messagesOk: boolean;
     contextSettled: boolean;
   } | null>(null);
-  const activeSuggestMetaRef = useRef<{
-    threadId: string;
-    customerId: string | null;
-    requestVersion: number;
-  } | null>(null);
   const committedThreadPageRef = useRef<CommittedThreadPage | null>(null);
   const loadMoreThreadsAbortRef = useRef<AbortController | null>(null);
   const loadOlderMessagesAbortRef = useRef<AbortController | null>(null);
@@ -614,10 +600,7 @@ export function ChatPage() {
   const messageTranslateAbortRef = useRef<Map<string, AbortController>>(new Map());
   const draftStoreRef = useRef<DraftStore>({});
   const draftAbortRef = useRef<AbortController | null>(null);
-  const suggestionDraftStoreRef = useRef<SuggestionDraftStore>({});
   const quickCustomerDraftStoreRef = useRef<QuickCustomerDraftStore>({});
-  const suggestAbortRef = useRef<AbortController | null>(null);
-  const adoptSeqBySuggestionRef = useRef<Map<string, number>>(new Map());
   const quickCreatedCustomersRef = useRef<Customer[]>([]);
   const activeTargetLangRef = useRef<ChatForeignLanguage>('en');
   const activeThreadRef = useRef<ChatThread | null>(null);
@@ -633,9 +616,6 @@ export function ChatPage() {
   isLiveModeRef.current = isLiveMode;
   const platformRef = useRef<ChatPlatform>(platform);
   platformRef.current = platform;
-  const companyIdRef = useRef(companyId);
-  companyIdRef.current = companyId;
-  const prevCompanyIdRef = useRef(companyId);
   const prevPlatformRef = useRef<ChatPlatform>(platform);
   const platformSwitchSeqRef = useRef(0);
   const blockedRef = useRef(blocked);
@@ -722,20 +702,32 @@ export function ChatPage() {
     setDraftStore(next);
   }
 
-  function commitSuggestionDraftStore(
-    updater: (prev: SuggestionDraftStore) => SuggestionDraftStore,
-  ) {
-    const next = updater(suggestionDraftStoreRef.current);
-    suggestionDraftStoreRef.current = next;
-    setSuggestionDraftStore(next);
-  }
-
   function commitQuickCustomerDraftStore(
     updater: (prev: QuickCustomerDraftStore) => QuickCustomerDraftStore,
   ) {
     const next = updater(quickCustomerDraftStoreRef.current);
     quickCustomerDraftStoreRef.current = next;
     setQuickCustomerDraftStore(next);
+  }
+
+  function handleReplyCardQuoteChange(
+    threadId: string,
+    waAccountId: string,
+    quote: ChatReplyCardQuoteTarget | null,
+  ) {
+    setReplyCardQuoteStore(prev =>
+      quote
+        ? setReplyCardQuote(prev, quote)
+        : clearReplyCardQuote(prev, {sessionKey: sessionScopeKey, waAccountId, threadId}),
+    );
+  }
+
+  function handleClearReplyCardQuoteIfMatches(quote: ChatReplyCardQuoteTarget) {
+    setReplyCardQuoteStore(prev => clearReplyCardQuoteIfMatches(prev, quote));
+  }
+
+  function handleRestoreReplyCardQuoteIfEmpty(quote: ChatReplyCardQuoteTarget) {
+    setReplyCardQuoteStore(prev => restoreReplyCardQuoteIfEmpty(prev, quote));
   }
 
   function abortAllMessageTranslations() {
@@ -748,12 +740,6 @@ export function ChatPage() {
   function abortActiveDraftRequest() {
     draftAbortRef.current?.abort();
     draftAbortRef.current = null;
-  }
-
-  function abortActiveSuggestRequest() {
-    suggestAbortRef.current?.abort();
-    suggestAbortRef.current = null;
-    activeSuggestMetaRef.current = null;
   }
 
   function startBindingRefreshForThread(threadId: string) {
@@ -854,7 +840,6 @@ export function ChatPage() {
       mountedRef.current = false;
       abortAllMessageTranslations();
       abortActiveDraftRequest();
-      abortActiveSuggestRequest();
     };
   }, []);
 
@@ -862,18 +847,15 @@ export function ChatPage() {
     syncChatSessionScope(sessionScopeKey);
     abortAllMessageTranslations();
     abortActiveDraftRequest();
-    abortActiveSuggestRequest();
     messageTranslateMapRef.current = {};
     setMessageTranslateMap({});
     draftStoreRef.current = {};
     setDraftStore({});
-    suggestionDraftStoreRef.current = {};
-    setSuggestionDraftStore({});
+    setReplyCardQuoteStore({});
     quickCustomerDraftStoreRef.current = {};
     setQuickCustomerDraftStore({});
     quickCreatedCustomersRef.current = [];
     setQuickCreatedCustomers([]);
-    adoptSeqBySuggestionRef.current.clear();
     bindingRefreshTrackerRef.current = null;
     setBindingRefresh(null);
     setCustomerContext(null);
@@ -937,7 +919,6 @@ export function ChatPage() {
     loadOlderMessagesAbortRef.current = null;
     abortAllMessageTranslations();
     abortActiveDraftRequest();
-    abortActiveSuggestRequest();
     committedThreadPageRef.current = null;
     if (!warmPlatform) {
       lastSentLayoutRef.current = null;
@@ -1173,8 +1154,6 @@ export function ChatPage() {
           setActiveThreadDetail(event.thread);
           setCustomerContext(prev => reconcileContextWithThreadLink(prev, event.thread));
           syncDraftDefaultLanguageForThread(event.thread);
-          abortActiveSuggestRequest();
-          commitSuggestionDraftStore(prev => cancelSuggestionGeneration(prev, event.thread.id));
           setCustomerContextTick(tick => tick + 1);
         }
         setLinkModalTarget(prev => {
@@ -1224,8 +1203,6 @@ export function ChatPage() {
     if (prevId && prevId !== effectiveThreadId) {
       abortActiveDraftRequest();
       commitDraftStore(prev => cancelDraftTranslation(prev, prevId));
-      abortActiveSuggestRequest();
-      commitSuggestionDraftStore(prev => cancelSuggestionGeneration(prev, prevId));
       if (bindingRefreshTrackerRef.current?.threadId === prevId) {
         bindingRefreshTrackerRef.current = null;
       }
@@ -1690,10 +1667,6 @@ export function ChatPage() {
 
   useEffect(() => {
     const epoch = ++contextEpochRef.current;
-    abortActiveSuggestRequest();
-    if (effectiveThreadId) {
-      commitSuggestionDraftStore(prev => cancelSuggestionGeneration(prev, effectiveThreadId));
-    }
     if (blocked || !sessionScopeKey || !effectiveThreadId) {
       setCustomerContext(null);
       setCustomerContextError('');
@@ -1846,7 +1819,12 @@ export function ChatPage() {
   const activeCustomerContext =
     activeThread && customerContext?.threadId === activeThread.id ? customerContext : null;
   const activeLinkedCustomer = resolveLinkedCustomerForThread(activeCustomerContext, activeThread);
-  const activeSuggestionDraft = getSuggestionDraft(suggestionDraftStore, activeThread?.id ?? null);
+  const activeReplyCardQuote = getBoundReplyCardQuote(replyCardQuoteStore, {
+    sessionKey: sessionScopeKey,
+    waAccountId: activeThread?.waAccountId ?? '',
+    threadId: activeThread?.id ?? null,
+    boundToThread: Boolean(activeThread),
+  });
   const activeQuickCustomerDraft = getQuickCustomerDraft(
     quickCustomerDraftStore,
     activeThread?.id ?? null,
@@ -2084,32 +2062,6 @@ export function ChatPage() {
     desktopStatusView?.errorLabel,
     desktopStatusView?.queueLabel,
   ]);
-
-  useEffect(() => {
-    if (prevCompanyIdRef.current === companyId) return;
-    prevCompanyIdRef.current = companyId;
-    const meta = activeSuggestMetaRef.current;
-    if (meta) {
-      const staleThreadId = meta.threadId;
-      const staleVersion = meta.requestVersion;
-      abortActiveSuggestRequest();
-      commitSuggestionDraftStore(prev =>
-        cancelSuggestionGenerationForVersion(prev, staleThreadId, staleVersion),
-      );
-    }
-  }, [companyId]);
-
-  useEffect(() => {
-    const meta = activeSuggestMetaRef.current;
-    if (!activeThread || !meta || meta.threadId !== activeThread.id) return;
-    if (meta.customerId !== activeThread.customerId) {
-      const staleVersion = meta.requestVersion;
-      abortActiveSuggestRequest();
-      commitSuggestionDraftStore(prev =>
-        cancelSuggestionGenerationForVersion(prev, activeThread.id, staleVersion),
-      );
-    }
-  }, [activeThread?.id, activeThread?.customerId]);
 
   useEffect(() => {
     if (!activeDraftKey) return;
@@ -2722,282 +2674,6 @@ export function ChatPage() {
           finishQuickCustomerSubmitError(prev, threadId, message, duplicateConflict),
         );
       }
-      notify({text: message, kind: 'error'});
-    }
-  }
-
-  function handleSuggestionIntentChange(threadId: string, intent: string) {
-    commitSuggestionDraftStore(prev => updateSuggestionIntent(prev, threadId, intent));
-  }
-
-  function handleRestoreSuggestionSnapshot(threadId: string) {
-    commitSuggestionDraftStore(prev => restoreSuggestionSnapshot(prev, threadId));
-  }
-
-  function handleDismissSuggestionSnapshot(threadId: string) {
-    commitSuggestionDraftStore(prev => dismissSuggestionSnapshot(prev, threadId));
-  }
-
-  function handleCancelGenerateSuggestions(threadId: string) {
-    abortActiveSuggestRequest();
-    commitSuggestionDraftStore(prev => cancelSuggestionGeneration(prev, threadId));
-  }
-
-  async function handleGenerateSuggestions(
-    threadId: string,
-    targetLang?: ChatForeignLanguage,
-    options: SuggestionGenerateOptions = {},
-  ) {
-    if (!sessionScopeKey || selectedThreadIdRef.current !== threadId) return;
-    if (
-      bindingRefreshTrackerRef.current?.threadId === threadId ||
-      bindingRefresh?.threadId === threadId
-    ) {
-      return;
-    }
-    const currentDraft = getSuggestionDraft(suggestionDraftStoreRef.current, threadId);
-    if (currentDraft.generating) return;
-    const hasIntentOverride = options.intentOverride !== undefined;
-    const submittedIntent = hasIntentOverride ? options.intentOverride! : currentDraft.intent;
-    if (countCodePoints(submittedIntent) > MAX_SUGGESTION_INTENT_CODE_POINTS) return;
-
-    const epoch = contextEpochRef.current;
-    const requestCustomerId = activeThreadRef.current?.customerId ?? null;
-    const requestCompanyId = companyIdRef.current;
-    const deepMode = Boolean(options.deepMode);
-    const forceTakeover = Boolean(options.forceTakeover);
-
-    abortActiveSuggestRequest();
-    const controller = new AbortController();
-    suggestAbortRef.current = controller;
-
-    let requestVersion = 0;
-    commitSuggestionDraftStore(prev => {
-      const started = startSuggestionGeneration(prev, threadId, {
-        deepMode,
-        forceTakeover,
-        ...(hasIntentOverride ? {intentOverride: submittedIntent} : {}),
-      });
-      requestVersion = started.requestVersion;
-      return started.store;
-    });
-    activeSuggestMetaRef.current = {threadId, customerId: requestCustomerId, requestVersion};
-
-    try {
-      if (!botDesktopClient.hasChatSuggestSupport()) {
-        throw new Error('请在 Vela 桌面端配置并使用 Codex / Antigravity / Claude 等智能体模型生成回复建议。');
-      }
-      const prep = await prepareChatSuggestions(
-        {
-          threadId,
-          userIntent: submittedIntent,
-          ...(targetLang ? {targetLang} : {}),
-          ...(requestCompanyId ? {companyId: requestCompanyId} : {}),
-          ...(deepMode ? {deepMode: true} : {}),
-          ...(forceTakeover ? {forceTakeover: true} : {}),
-        },
-        {signal: controller.signal, scopeKey: sessionScopeKey},
-      );
-      let suggestion: import('../chat-types').ChatSuggestionRecord;
-      if (prep.blocked) {
-        suggestion = prep.suggestion;
-      } else {
-        const runId = generateBotOperationId('copilot');
-        const onAbort = () => {
-          void botDesktopClient.cancelChatSuggest(runId);
-        };
-        controller.signal.addEventListener('abort', onAbort, {once: true});
-        let runResult;
-        try {
-          runResult = await botDesktopClient.runChatSuggest({
-            runId,
-            provider: options.provider,
-            model: options.model,
-            accountId: options.accountId,
-            effort: options.effort,
-            thinkingEnabled: options.thinkingEnabled,
-            systemPrompt: prep.prepared.systemPrompt,
-            userPayload: prep.prepared.userPayload,
-            schema: prep.prepared.schema,
-            timeoutMs: deepMode ? 120_000 : 90_000,
-          });
-        } finally {
-          controller.signal.removeEventListener('abort', onAbort);
-        }
-        if (controller.signal.aborted || runResult.cancelled) {
-          throw new DOMException('Aborted', 'AbortError');
-        }
-        if (!runResult.ok) {
-          throw new Error(runResult.error || '回复建议生成失败，请检查模型和账号配置后重试。');
-        }
-        if (runResult.switchedAccountNotice && mountedRef.current) {
-          notify({text: runResult.switchedAccountNotice, kind: 'info'});
-        }
-        suggestion = await commitChatSuggestions(
-          {
-            threadId: prep.prepared.threadId,
-            waAccountId: prep.prepared.waAccountId,
-            customerId: prep.prepared.customerId,
-            targetLang: prep.prepared.targetLang,
-            userIntent: prep.prepared.userIntent,
-            companyId: prep.prepared.companyId,
-            kbRevision: prep.prepared.kbRevision,
-            deepMode: prep.prepared.deepMode,
-            forceTakeover: prep.prepared.forceTakeover,
-            triggerMessage: prep.prepared.triggerMessage,
-            provider: runResult.provider,
-            model: runResult.model || undefined,
-            latencyMs: runResult.latencyMs,
-            usage: runResult.usage,
-            prefixMode: prep.prepared.prefixMode,
-            rulesTruncated: prep.prepared.rulesTruncated,
-            shortened: prep.prepared.shortened,
-            defaultCardId: prep.prepared.defaultCardId,
-            defaultCardTitle: prep.prepared.defaultCardTitle,
-            rawReply: runResult.rawReply,
-          },
-          {signal: controller.signal, scopeKey: sessionScopeKey},
-        );
-      }
-      if (
-        !mountedRef.current ||
-        !shouldApplySuggestResponse({
-          requestEpoch: epoch,
-          currentEpoch: contextEpochRef.current,
-          requestThreadId: threadId,
-          currentThreadId: selectedThreadIdRef.current,
-          requestCustomerId,
-          currentCustomerId: activeThreadRef.current?.customerId ?? null,
-          requestCompanyId,
-          currentCompanyId: companyIdRef.current,
-          requestVersion,
-          currentVersion: suggestionDraftStoreRef.current[threadId]?.activeRequestVersion,
-          aborted: controller.signal.aborted,
-        })
-      ) {
-        if (mountedRef.current) {
-          commitSuggestionDraftStore(prev =>
-            cancelSuggestionGenerationForVersion(prev, threadId, requestVersion),
-          );
-        }
-        return;
-      }
-      commitSuggestionWrite(suggestion, sessionScopeKey);
-      setCustomerContext(prev => {
-        if (prev && prev.threadId === threadId) {
-          return {
-            ...prev,
-            recentSuggestions: upsertRecentSuggestion(prev.recentSuggestions, suggestion),
-          };
-        }
-        return {
-          threadId,
-          linkedCustomer: null,
-          candidates: activeThreadRef.current?.customerCandidates ?? [],
-          recentSuggestions: [suggestion],
-        };
-      });
-      commitSuggestionDraftStore(prev =>
-        finishSuggestionGenerationSuccess(prev, {
-          threadId,
-          activeThreadId: selectedThreadIdRef.current,
-          requestVersion,
-          suggestion,
-        }),
-      );
-    } catch (error) {
-      if (
-        !mountedRef.current ||
-        isAbortError(error) ||
-        !shouldApplySuggestResponse({
-          requestEpoch: epoch,
-          currentEpoch: contextEpochRef.current,
-          requestThreadId: threadId,
-          currentThreadId: selectedThreadIdRef.current,
-          requestCustomerId,
-          currentCustomerId: activeThreadRef.current?.customerId ?? null,
-          requestCompanyId,
-          currentCompanyId: companyIdRef.current,
-          requestVersion,
-          currentVersion: suggestionDraftStoreRef.current[threadId]?.activeRequestVersion,
-          aborted: controller.signal.aborted,
-        })
-      ) {
-        if (mountedRef.current) {
-          commitSuggestionDraftStore(prev =>
-            cancelSuggestionGenerationForVersion(prev, threadId, requestVersion),
-          );
-        }
-        return;
-      }
-      const status = error instanceof ChatApiError ? error.status : null;
-      const message = readableError(
-        error instanceof Error ? error.message : '',
-        '生成回复建议失败，请稍后重试。',
-      );
-      commitSuggestionDraftStore(prev =>
-        finishSuggestionGenerationError(prev, {
-          threadId,
-          activeThreadId: selectedThreadIdRef.current,
-          requestVersion,
-          error: message,
-          errorStatus: status,
-        }),
-      );
-      if (status === 409) {
-        startBindingRefreshForThread(threadId);
-      }
-    } finally {
-      if (suggestAbortRef.current === controller) {
-        suggestAbortRef.current = null;
-      }
-      if (
-        activeSuggestMetaRef.current?.threadId === threadId &&
-        activeSuggestMetaRef.current.requestVersion === requestVersion
-      ) {
-        activeSuggestMetaRef.current = null;
-      }
-    }
-  }
-
-  async function handleAdoptSuggestion(
-    suggestionId: string,
-    index: number,
-    isStillCurrent: () => boolean,
-  ) {
-    if (!sessionScopeKey) return;
-    const seq = (adoptSeqBySuggestionRef.current.get(suggestionId) ?? 0) + 1;
-    adoptSeqBySuggestionRef.current.set(suggestionId, seq);
-    try {
-      const updated = await adoptChatSuggestion(suggestionId, index, {
-        scopeKey: sessionScopeKey,
-      });
-      if (!mountedRef.current || adoptSeqBySuggestionRef.current.get(suggestionId) !== seq) {
-        return;
-      }
-      if (selectedThreadIdRef.current === updated.threadId) {
-        setCustomerContext(prev =>
-          prev && prev.threadId === updated.threadId
-            ? {
-                ...prev,
-                recentSuggestions: applyAdoptedSuggestion(prev.recentSuggestions, updated),
-              }
-            : prev,
-        );
-      }
-    } catch (error) {
-      if (
-        !mountedRef.current ||
-        adoptSeqBySuggestionRef.current.get(suggestionId) !== seq ||
-        !isStillCurrent() ||
-        isAbortError(error)
-      ) {
-        return;
-      }
-      const message = readableError(
-        error instanceof Error ? error.message : '',
-        '记录采用状态失败，请稍后重试。',
-      );
       notify({text: message, kind: 'error'});
     }
   }
@@ -4045,8 +3721,10 @@ export function ChatPage() {
 
           <div className="chat-right-col">
             <ChatRightPanel
+              sessionKey={sessionScopeKey}
               platform={platform}
               thread={activeThread}
+              messages={messages}
               accountWaJid={activeAccount?.waJid ?? desktopStatus?.waJid ?? ''}
               accountLabel={activeAccount?.label ?? ''}
               context={activeCustomerContext}
@@ -4056,9 +3734,8 @@ export function ChatPage() {
               filingRuntime={getThreadFilingRuntime(threadFilingStore, activeThread?.id)}
               canFillDesktopComposer={canFillDesktopComposer}
               hasDesktopFillTarget={Boolean(liveFillTarget)}
-              usePrimaryGenerateBtn={isLiveMode}
               quickCustomerDraft={activeQuickCustomerDraft}
-              suggestionDraft={activeSuggestionDraft}
+              replyCardQuote={activeReplyCardQuote}
               showTranslations={showTranslations}
               chatPrefs={chatPrefs}
               lastTranslateMs={activeTranslateMs}
@@ -4123,16 +3800,9 @@ export function ChatPage() {
               onCloseQuickCustomer={handleCloseQuickCustomer}
               onQuickCustomerChange={handleQuickCustomerChange}
               onSubmitQuickCustomer={targetThreadId => void handleSubmitQuickCustomer(targetThreadId)}
-              onIntentChange={handleSuggestionIntentChange}
-              onRestoreSuggestionSnapshot={handleRestoreSuggestionSnapshot}
-              onDismissSuggestionSnapshot={handleDismissSuggestionSnapshot}
-              onGenerateSuggestions={(targetThreadId, lang, options) =>
-                void handleGenerateSuggestions(targetThreadId, lang, options)
-              }
-              onCancelGenerate={handleCancelGenerateSuggestions}
-              onAdoptSuggestion={(suggestionId, index, isStillCurrent) =>
-                void handleAdoptSuggestion(suggestionId, index, isStillCurrent)
-              }
+              onReplyCardQuoteChange={handleReplyCardQuoteChange}
+              onClearReplyCardQuoteIfMatches={handleClearReplyCardQuoteIfMatches}
+              onRestoreReplyCardQuoteIfEmpty={handleRestoreReplyCardQuoteIfEmpty}
               onBackToConvo={() => switchNarrowPanel(false)}
               onNotify={notify}
             />
