@@ -1,0 +1,103 @@
+import type {InternalImRuntimeStatus} from "../../src/internal-im-domain.ts";
+import {openAccess} from "../auth.ts";
+import {
+  collectForbiddenAssetRefs,
+  findMemberBinding,
+  redeemMemberBindCode,
+  type InternalImStoredChannel,
+} from "./store.ts";
+import {WeComOpenWsClient} from "./wecom-openws.ts";
+
+interface ManagedClient {
+  fingerprint: string;
+  client: WeComOpenWsClient;
+}
+
+const clients = new Map<string, ManagedClient>();
+
+function channelKey(workspaceId: string, companyId: string, channelId: string): string {
+  return `${workspaceId}:${companyId}:${channelId}`;
+}
+
+function clientFingerprint(ch: InternalImStoredChannel, endpoint: string): string {
+  return `${ch.botId ?? ""}:${ch.signingSecret ?? ""}:${endpoint}`;
+}
+
+export function stopAllInternalImGateways(): void {
+  for (const managed of clients.values()) {
+    managed.client.stop();
+  }
+  clients.clear();
+}
+
+export function reconcileInternalImGateways(
+  workspaceId: string,
+  companyId: string,
+  channels: readonly InternalImStoredChannel[],
+): void {
+  if (openAccess()) {
+    stopAllInternalImGateways();
+    return;
+  }
+
+  const prefix = `${workspaceId}:${companyId}:`;
+  const desired = new Map<string, InternalImStoredChannel>();
+  for (const ch of channels) {
+    if (ch.enabled && ch.mode === "wecom_openws" && ch.provider === "wecom" && ch.botId && ch.signingSecret) {
+      desired.set(channelKey(workspaceId, companyId, ch.id), ch);
+    }
+  }
+
+  // Stop removed or disabled clients for this company scope
+  for (const [key, managed] of clients.entries()) {
+    if (key.startsWith(prefix) && !desired.has(key)) {
+      managed.client.stop();
+      clients.delete(key);
+    }
+  }
+
+  if (process.env.VELA_INTERNAL_IM_DISABLE_LIVE_WS === "1") {
+    return;
+  }
+
+  const endpoint = process.env.VELA_WECOM_OPENWS_URL?.trim() || undefined;
+  for (const [key, ch] of desired.entries()) {
+    const fp = clientFingerprint(ch, endpoint ?? "");
+    const existing = clients.get(key);
+    if (existing && existing.fingerprint === fp) continue;
+    if (existing) {
+      existing.client.stop();
+      clients.delete(key);
+    }
+    const client = new WeComOpenWsClient({
+      id: ch.id,
+      botId: ch.botId!,
+      secret: ch.signingSecret!,
+      endpointUrl: endpoint,
+      forbiddenRefsProvider: () => collectForbiddenAssetRefs(),
+      onVerifyBindCode: (code, extId) => redeemMemberBindCode(code, extId, "wecom"),
+      onLookupBinding: extId => findMemberBinding(extId, "wecom"),
+    });
+    clients.set(key, {fingerprint: fp, client});
+    client.start();
+  }
+}
+
+export function getManagedOpenWsClient(
+  workspaceId: string,
+  companyId: string,
+  channelId: string,
+): WeComOpenWsClient | null {
+  return clients.get(channelKey(workspaceId, companyId, channelId))?.client ?? null;
+}
+
+export function getChannelRuntimeStatus(
+  workspaceId: string,
+  companyId: string,
+  channel: Pick<InternalImStoredChannel, "id" | "mode" | "enabled">,
+): InternalImRuntimeStatus {
+  if (!channel.enabled) return "disabled";
+  if (channel.mode === "webhook") return "webhook_ready";
+  const managed = clients.get(channelKey(workspaceId, companyId, channel.id));
+  return managed ? managed.client.getStatus() : "disconnected";
+}

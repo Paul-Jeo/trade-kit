@@ -15,6 +15,7 @@
 @import './theme/responsive.css';
 @import './theme/semantic-palette.css';
 @import './theme/settings.css';
+@import './theme/internal-channels.css';
 @import './theme/bots.css';
 @import './theme/bot-scope.css';
 @import './theme/digital-employees.css';

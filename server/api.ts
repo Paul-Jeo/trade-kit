@@ -5,6 +5,7 @@ import { relative, resolve, sep } from "node:path";
 import { existsSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 import { apiModules } from "./api-registry.ts";
+import { stopAllInternalImGateways } from "./internal-im/gateway-manager.ts";
 import { cleanupExpiredSessions } from "./session-cleanup.ts";
 import { store } from "./store.ts";
 
@@ -69,6 +70,7 @@ export async function createApi() {
   timer.unref();
   app.addHook("onClose", async () => {
     clearInterval(timer);
+    stopAllInternalImGateways();
     await cleanup;
     await store.close();
   });

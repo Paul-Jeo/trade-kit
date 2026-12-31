@@ -16,6 +16,7 @@ export type SettingsSectionId =
   | 'members'
   | 'ai-accounts'
   | 'ai-mcp'
+  | 'internal-channels'
   | 'desktop';
 
 export interface ChatPlatformItem {
@@ -193,6 +194,7 @@ export function settingsSections({
     : [
         {id: 'ai-accounts', label: 'AI 提供商账号'},
         {id: 'ai-mcp', label: 'MCP 服务器'},
+        {id: 'internal-channels', label: '内部协同'},
         ...(desktop ? [{id: 'desktop' as const, label: '桌面与托盘'}] : []),
       ];
   if (!isAdmin) {

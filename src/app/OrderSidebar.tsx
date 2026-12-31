@@ -160,6 +160,7 @@ function settingIcon(id: SettingsSectionId) {
   if (id === 'companies') return <LinearBuildingIcon size={14}/>;
   if (id === 'members') return <LinearUsersIcon size={14}/>;
   if (id === 'ai-accounts') return <LinearAiNodeIcon size={14}/>;
+  if (id === 'internal-channels') return <LinearChatsIcon size={14}/>;
   if (id === 'desktop') return <LinearDesktopIcon size={14}/>;
   return <LinearPlugIcon size={14}/>;
 }

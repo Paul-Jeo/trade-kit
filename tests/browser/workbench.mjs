@@ -9306,3 +9306,196 @@ test('Overview AI priority action queue renders layered categories, attachment h
   await page.locator('[data-testid="overview-priority-queue"]').getByText('今日暂无待处理的优先行动').waitFor();
   assert.equal(await page.locator('.ov-bot-banner').count(), 0);
 });
+
+test('PAUL-44 internal IM channels settings: add WeCom/Feishu, bind code, test card, openAccess hiding, light/dark tokens, and 0 overflow across 1440/1280+312/390', async context => {
+  const data = qaWorkspace();
+  const companyId = data.companies[0].id;
+  const page = await browser.newPage({viewport: {width: 1440, height: 900}});
+  const errors = [];
+  context.after(async () => {
+    await page.close();
+    assert.deepEqual(errors, []);
+  });
+  page.setDefaultTimeout(5000);
+  page.on('pageerror', error => errors.push(`pageerror: ${error.message}`));
+  page.on('console', msg => {
+    if (msg.type() === 'error') errors.push(`console.error: ${msg.text()}`);
+  });
+
+  let storedChannels = [];
+  let activeBindCode = null;
+  let testCalls = 0;
+
+  await page.addInitScript(id => localStorage.setItem('trade-kit-current-company', id), companyId);
+  await page.route('**/*', route => {
+    const request = route.request();
+    const {pathname} = new URL(request.url());
+    if (request.isNavigationRequest()) return route.fulfill({path: 'dist/index.html'});
+    if (pathname.startsWith('/assets/')) return route.fulfill({path: join('dist/assets', basename(pathname))});
+    if (pathname === '/favicon.ico' || pathname === '/favicon.svg') return route.fulfill({status: 204});
+    if (pathname === '/api/session') return route.fulfill({json: {openAccess: false, user: {id: 'qa', role: 'admin', name: '测试员'}}});
+    if (pathname === '/api/bots/me') return route.fulfill({json: {pendingReviewCount: 0, policy: {enabled: false}, activeRun: null, killSwitch: {disabled: false, reason: ''}}});
+    if (pathname === '/api/bots/workspace') return route.fulfill({json: {bots: [{id: '11111111-1111-4111-8111-111111111111', name: 'CRM 助手', description: '', avatar: 'robot', presetKind: 'crm', agent: 'codex', model: 'gpt-5.4', reasoningEffort: 'medium', paused: false, soul: '', memory: '', enabledMcpIds: [], capabilities: {crmSync: true, orderPrefill: true, browserAutomation: true}, createdAt: '2026-12-18T00:00:00Z', updatedAt: '2026-12-18T00:00:00Z'}], chats: [], automations: []}});
+    if (pathname === '/api/bots/chats/by-scope') return route.fulfill({json: {chat: null, messages: []}});
+    if (pathname === '/api/bots/decisions/pending') return route.fulfill({json: {count: 0, decisions: []}});
+    if (pathname === '/api/bots/plans') return route.fulfill({json: {plans: []}});
+    if (pathname === '/api/state' && request.method() === 'GET') return route.fulfill({json: {revision: 1, data}});
+    if (pathname === '/api/members') return route.fulfill({json: {members: [{id: 'qa', name: '测试员', role: 'admin', createdAt: '2026-10-01T00:00:00Z'}]}});
+    if (pathname === '/api/settings/internal-channels' && request.method() === 'GET') {
+      return route.fulfill({
+        json: {
+          companyId,
+          channels: storedChannels,
+          bindings: [],
+          activeBindCode,
+          runtimeByChannelId: Object.fromEntries(storedChannels.map(ch => [ch.id, ch.enabled ? 'webhook_ready' : 'disabled'])),
+          canManage: true,
+        },
+      });
+    }
+    if (pathname === '/api/settings/internal-channels' && request.method() === 'PUT') {
+      const body = request.postDataJSON();
+      storedChannels = (body.channels || []).map((ch, idx) => ({
+        id: ch.id || `ch-${idx + 1}`,
+        name: ch.name,
+        provider: ch.provider,
+        mode: ch.mode,
+        enabled: ch.enabled,
+        triggers: ch.triggers,
+        webhookUrl: ch.webhookUrl,
+        botId: ch.botId,
+        signingSecret: ch.signingSecret ? '••••••••' : '',
+        hasSecret: Boolean(ch.signingSecret),
+        updatedAt: new Date().toISOString(),
+      }));
+      return route.fulfill({
+        json: {
+          companyId,
+          channels: storedChannels,
+          bindings: [],
+          activeBindCode,
+          runtimeByChannelId: Object.fromEntries(storedChannels.map(ch => [ch.id, ch.enabled ? 'webhook_ready' : 'disabled'])),
+          canManage: true,
+        },
+      });
+    }
+    if (/^\/api\/settings\/internal-channels\/[^/]+\/test$/.test(pathname) && request.method() === 'POST') {
+      testCalls++;
+      const delivery = {status: 'ok', at: new Date().toISOString(), message: '已推送'};
+      return route.fulfill({json: {ok: true, delivery, runtimeStatus: 'webhook_ready'}});
+    }
+    if (pathname === '/api/settings/internal-channels/bind-code' && request.method() === 'POST') {
+      activeBindCode = {
+        code: '738291',
+        userId: 'qa',
+        displayName: '测试员',
+        role: 'admin',
+        expiresAt: new Date(Date.now() + 600_000).toISOString(),
+      };
+      return route.fulfill({json: {bindCode: activeBindCode}});
+    }
+    return route.fulfill({status: 200, json: {}});
+  });
+
+  await page.goto('https://trade-kit.test/settings?section=internal-channels');
+  const panel = page.locator('.ic-panel');
+  await panel.waitFor();
+  await panel.getByText('暂未配置内部协同通道').waitFor();
+
+  // 1. Add WeCom Webhook channel
+  await panel.getByRole('button', {name: '添加通道'}).click();
+  const dialog = page.getByRole('dialog', {name: '添加内部协同通道'});
+  await dialog.waitFor();
+  await dialog.getByLabel(/通道名称/).fill('外贸企微群');
+  await dialog.getByLabel(/Webhook 地址/).fill('https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=wecom-key-01');
+  await dialog.getByRole('button', {name: '保存通道'}).click();
+  await dialog.waitFor({state: 'detached'});
+  await panel.getByText('外贸企微群').waitFor();
+
+  // 2. Add Feishu Webhook channel
+  await panel.getByRole('button', {name: '添加通道'}).click();
+  await dialog.waitFor();
+  await dialog.getByLabel('协同平台').selectOption('feishu');
+  await dialog.getByLabel(/通道名称/).fill('出货飞书群');
+  await dialog.getByLabel(/Webhook 地址/).fill('https://open.feishu.cn/open-apis/bot/v2/hook/feishu-hook-01');
+  await dialog.getByLabel(/签名密钥/).fill('feishu-sec-01');
+  await dialog.getByRole('button', {name: '保存通道'}).click();
+  await dialog.waitFor({state: 'detached'});
+  await panel.getByText('出货飞书群').waitFor();
+  assert.equal(await panel.locator('.ic-row').count(), 2);
+
+  // 3. Trigger connectivity test on WeCom row
+  await panel.locator('.ic-row').first().getByRole('button', {name: '连通自检'}).click();
+  await panel.getByText('最近投递：已推送').waitFor();
+  assert.equal(testCalls, 1);
+
+  // 4. Generate 6-digit binding code
+  await panel.getByRole('button', {name: '生成 6 位绑定码'}).click();
+  await panel.locator('.ic-code-value').waitFor();
+  assert.equal(await panel.locator('.ic-code-value').textContent(), '738291');
+
+  // 5. Light / Dark theme token parity
+  const readThemeColors = theme =>
+    page.evaluate(mode => {
+      document.documentElement.setAttribute('data-theme', mode);
+      const panelEl = document.querySelector('.ic-panel');
+      const codeEl = document.querySelector('.ic-code-value');
+      return {
+        panelBg: getComputedStyle(panelEl).backgroundColor,
+        panelColor: getComputedStyle(panelEl).color,
+        codeColor: getComputedStyle(codeEl).color,
+      };
+    }, theme);
+  const light = await readThemeColors('light');
+  const dark = await readThemeColors('dark');
+  assert.notEqual(light.panelBg, dark.panelBg, 'light and dark panel backgrounds must differ');
+  assert.notEqual(light.panelColor, dark.panelColor, 'light and dark text colors must differ');
+  assert.notEqual(light.codeColor, dark.codeColor, 'light and dark accent colors must differ');
+  await page.evaluate(() => document.documentElement.removeAttribute('data-theme'));
+
+  // 6. Zero horizontal overflow at 1440px, 1280px + 312px GlobalBot sidebar, and 390px mobile
+  const checkOverflow = async label => {
+    const delta = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+    assert.equal(delta, 0, `horizontal overflow at ${label}: ${delta}px`);
+  };
+  await checkOverflow('1440px');
+
+  await page.setViewportSize({width: 1280, height: 900});
+  await page.getByRole('button', {name: /展开数字员工侧栏/}).click();
+  await page.locator('.workbench-shell.has-global-bot-open').waitFor();
+  await checkOverflow('1280px+312px');
+
+  await page.setViewportSize({width: 390, height: 844});
+  await checkOverflow('390px');
+
+  // 7. openAccess === true must hide internal-channels completely and never call its API
+  const openPageInst = await browser.newPage({viewport: {width: 1440, height: 900}});
+  const openErrors = [];
+  let internalApiCallsInOpenAccess = 0;
+  context.after(async () => {
+    await openPageInst.close();
+    assert.deepEqual(openErrors, []);
+  });
+  openPageInst.setDefaultTimeout(5000);
+  openPageInst.on('pageerror', error => openErrors.push(`pageerror: ${error.message}`));
+  await openPageInst.addInitScript(id => localStorage.setItem('trade-kit-current-company', id), companyId);
+  await openPageInst.route('**/*', route => {
+    const request = route.request();
+    const {pathname} = new URL(request.url());
+    if (request.isNavigationRequest()) return route.fulfill({path: 'dist/index.html'});
+    if (pathname.startsWith('/assets/')) return route.fulfill({path: join('dist/assets', basename(pathname))});
+    if (pathname === '/favicon.ico' || pathname === '/favicon.svg') return route.fulfill({status: 204});
+    if (pathname === '/api/session') return route.fulfill({json: {openAccess: true, user: {id: 'open-access', role: 'admin', name: 'Vela'}}});
+    if (pathname === '/api/state' && request.method() === 'GET') return route.fulfill({json: {revision: 1, data}});
+    if (pathname.startsWith('/api/settings/internal-channels')) {
+      internalApiCallsInOpenAccess++;
+      return route.fulfill({status: 403, json: {error: '开放访问模式下已禁用内部协同通道'}});
+    }
+    return route.fulfill({status: 200, json: {}});
+  });
+  await openPageInst.goto('https://trade-kit.test/settings?section=internal-channels');
+  await openPageInst.locator('.company-settings').waitFor();
+  assert.equal(await openPageInst.locator('.ic-panel').count(), 0);
+  assert.equal(await openPageInst.getByRole('link', {name: '内部协同'}).count(), 0);
+  assert.equal(internalApiCallsInOpenAccess, 0);
+});

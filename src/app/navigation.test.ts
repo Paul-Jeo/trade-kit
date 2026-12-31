@@ -215,11 +215,12 @@ test('settingsSections and resolveSettingsSection enforce role and open-access b
   const adminLocked = settingsSections({isAdmin: true, openAccess: false});
   assert.deepEqual(
     adminLocked.map(item => item.id),
-    ['companies', 'members', 'ai-accounts', 'ai-mcp'],
+    ['companies', 'members', 'ai-accounts', 'ai-mcp', 'internal-channels'],
   );
   assert.equal(resolveSettingsSection('members', {isAdmin: true, openAccess: false}), 'members');
   assert.equal(resolveSettingsSection('ai-accounts', {isAdmin: true, openAccess: false}), 'ai-accounts');
   assert.equal(resolveSettingsSection('ai-mcp', {isAdmin: true, openAccess: false}), 'ai-mcp');
+  assert.equal(resolveSettingsSection('internal-channels', {isAdmin: true, openAccess: false}), 'internal-channels');
   // Legacy settings section aliases redirect cleanly to ai-accounts
   assert.equal(resolveSettingsSection('ai-personal', {isAdmin: true, openAccess: false}), 'ai-accounts');
   assert.equal(resolveSettingsSection('translation', {isAdmin: true, openAccess: false}), 'ai-accounts');
@@ -231,33 +232,37 @@ test('settingsSections and resolveSettingsSection enforce role and open-access b
   assert.equal(resolveSettingsSection('members', {isAdmin: true, openAccess: true}), 'companies');
   assert.equal(resolveSettingsSection('ai-accounts', {isAdmin: true, openAccess: true}), 'companies');
   assert.equal(resolveSettingsSection('ai-mcp', {isAdmin: true, openAccess: true}), 'companies');
+  assert.equal(resolveSettingsSection('internal-channels', {isAdmin: true, openAccess: true}), 'companies');
 
   const memberLocked = settingsSections({isAdmin: false, openAccess: false});
-  assert.deepEqual(memberLocked.map(item => item.id), ['ai-accounts', 'ai-mcp']);
+  assert.deepEqual(memberLocked.map(item => item.id), ['ai-accounts', 'ai-mcp', 'internal-channels']);
   assert.equal(resolveSettingsSection('companies', {isAdmin: false, openAccess: false}), 'ai-accounts');
   assert.equal(resolveSettingsSection('members', {isAdmin: false, openAccess: false}), 'ai-accounts');
   assert.equal(resolveSettingsSection('ai-accounts', {isAdmin: false, openAccess: false}), 'ai-accounts');
   assert.equal(resolveSettingsSection('ai-mcp', {isAdmin: false, openAccess: false}), 'ai-mcp');
+  assert.equal(resolveSettingsSection('internal-channels', {isAdmin: false, openAccess: false}), 'internal-channels');
   assert.equal(resolveSettingsSection('ai-personal', {isAdmin: false, openAccess: false}), 'ai-accounts');
 
   const memberOpen = settingsSections({isAdmin: false, openAccess: true});
   assert.deepEqual(memberOpen.map(item => item.id), []);
   assert.equal(resolveSettingsSection('ai-accounts', {isAdmin: false, openAccess: true}), null);
   assert.equal(resolveSettingsSection('ai-mcp', {isAdmin: false, openAccess: true}), null);
+  assert.equal(resolveSettingsSection('internal-channels', {isAdmin: false, openAccess: true}), null);
 
   const adminStandalone = settingsSections({isAdmin: true, openAccess: false, standalone: true});
-  assert.deepEqual(adminStandalone.map(item => item.id), ['companies', 'ai-accounts', 'ai-mcp']);
+  assert.deepEqual(adminStandalone.map(item => item.id), ['companies', 'ai-accounts', 'ai-mcp', 'internal-channels']);
   assert.equal(resolveSettingsSection('members', {isAdmin: true, openAccess: false, standalone: true}), 'companies');
   assert.equal(resolveSettingsSection('ai-accounts', {isAdmin: true, openAccess: false, standalone: true}), 'ai-accounts');
 
   assert.equal(settingsPath('ai-accounts'), '/settings?section=ai-accounts');
   assert.equal(settingsPath('ai-mcp'), '/settings?section=ai-mcp');
+  assert.equal(settingsPath('internal-channels'), '/settings?section=internal-channels');
   assert.equal(settingsPath('desktop'), '/settings?section=desktop');
 
   const adminDesktop = settingsSections({isAdmin: true, openAccess: false, desktop: true});
   assert.deepEqual(
     adminDesktop.map(item => item.id),
-    ['companies', 'members', 'ai-accounts', 'ai-mcp', 'desktop'],
+    ['companies', 'members', 'ai-accounts', 'ai-mcp', 'internal-channels', 'desktop'],
   );
   assert.equal(resolveSettingsSection('desktop', {isAdmin: true, openAccess: false, desktop: true}), 'desktop');
   assert.equal(resolveSettingsSection('desktop', {isAdmin: false, openAccess: false, desktop: true}), 'desktop');

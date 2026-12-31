@@ -5,6 +5,7 @@ import { store } from "./store.ts";
 import { ApiError } from "./api-error.ts";
 import { validateData } from "./validation.ts";
 import { bodyBudget, BusyError, ConcurrencyGate } from "./http/budget.ts";
+import { handleInternalChannelsRequest, isInternalChannelsPath } from "./internal-im/api.ts";
 
 // Queue only a possible duplicate from this member. Never read two workspace bodies at once.
 const saves = new ConcurrencyGate(1, 2, 10_000);
@@ -13,6 +14,9 @@ let saving: { owner: string; runId?: string | null } | undefined;
 export function stateMiddleware(): Connect.NextHandleFunction {
   return async (req, res, next) => {
     const url = new URL(req.url || "/", "http://localhost");
+    if (isInternalChannelsPath(url.pathname)) {
+      return handleInternalChannelsRequest(req, res, url);
+    }
     const match = url.pathname.match(
       /^\/api\/quotes\/([^/]+)\/(exports|revisions)$/,
     );

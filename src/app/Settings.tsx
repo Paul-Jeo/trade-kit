@@ -3,6 +3,7 @@ import {McpServersSettings} from '../bots/McpServersSettings';
 import {ProviderAccountsSettings} from '../bots/ProviderAccountsSettings';
 import {CompanySettings} from '../settings/CompanySettings';
 import {DesktopSettings} from '../settings/DesktopSettings';
+import {InternalChannelsSection} from '../settings/InternalChannelsSection';
 import {Members, useSession} from '../shared/Accounts';
 import {isDesktopApp} from '../shared/desktop-titlebar';
 import {useCompany} from '../shared/current-company';
@@ -69,6 +70,11 @@ export default function Settings() {
             <div hidden={section !== 'ai-mcp'}>
               <SettingsSectionScope active={section === 'ai-mcp'}>
                 <McpServersSettings/>
+              </SettingsSectionScope>
+            </div>
+            <div hidden={section !== 'internal-channels'}>
+              <SettingsSectionScope active={section === 'internal-channels'}>
+                <InternalChannelsSection active={section === 'internal-channels'}/>
               </SettingsSectionScope>
             </div>
             {desktop && (
