@@ -3171,7 +3171,7 @@ export function ChatPage() {
   const handleAddDesktopSlot = async (meta?: {label: string; companyId: string | null}) => {
     const newSlot = await runAddDesktopSlot(slotActionEnv());
     if (newSlot && meta && (meta.label || meta.companyId)) {
-      orbitRail.renameSlot(slotCompositeKey(platformRef.current, newSlot), meta.label, meta.companyId);
+      orbitRail.renameSlot(slotCompositeKey(platformRef.current, newSlot), meta.label, meta.companyId, {pending: true});
     }
   };
   const handleAccountPatched = (updated: WaAccount) => {
@@ -3381,7 +3381,7 @@ export function ChatPage() {
             </div>
 
             <div className="chat-live-topbar-right">
-              <ChatDraftAssistToggle account={accounts.find(a => a.waJid === desktopStatus?.waJid) ?? activeAccount} scopeKey={sessionScopeKey} onUpdated={handleAccountPatched} onNotify={notify}/>
+              <ChatDraftAssistToggle account={desktopStatus?.waJid ? accounts.find(a => a.waJid === desktopStatus.waJid) : undefined} scopeKey={sessionScopeKey} onUpdated={handleAccountPatched} onNotify={notify}/>
               {platform === 'zalo' && !platformUnsupportedInLive && <ChatZaloRecoveryControls bridge={desktopBridge} busyAction={desktopBusyAction} onReload={() => void runReloadDesktopSlot(slotActionEnv(), desktopStatusView.slot, 'zalo')} onReset={() => void runResetDesktopSlot(slotActionEnv(), desktopStatusView.slot, 'zalo')}/>}
               {platform === 'meta' && !platformUnsupportedInLive && <ChatMetaLayoutControls bridge={desktopBridge}/>}
               {isNarrowViewport && (

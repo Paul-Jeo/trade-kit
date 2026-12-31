@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { IncomingMessage } from "node:http";
 import { createServer, Socket } from "node:net";
@@ -549,6 +549,46 @@ test("archive API with isolated PostgreSQL, sessions and media", async t => {
         assert.equal(patchedPending.label, "华妍-WA主号");
         assert.equal(patchedPending.companyId, "factory-b");
         assert.equal(patchedPending.draftAssistEnabled, true);
+        assert.ok(patchedPending.reminderEnabledAt);
+
+        // Verify draftAssistEnabled genuinely syncs takeover_mode='draft_only' (never auto_guarded) and binds default crm bot
+        const botId = randomUUID();
+        await store.pool.query(
+          `INSERT INTO bot_profiles(id,workspace_id,owner_member_id,name,description,avatar,preset_kind,soul,capabilities,core_grants)
+           VALUES($1,$2,$3,'CRM 助手','','robot','crm','','{"crmSync":true,"orderPrefill":true,"browserAutomation":true}'::jsonb,'{"schemaVersion":2,"enabled":true,"writeMode":"direct","modules":{"chat":true,"crm":true,"orders":true,"kb":true,"products":true,"glossary":true,"templates":true,"companies":true,"prospecting":true,"overview":true},"allowAllAccounts":true,"accountIds":[],"allowAllCompanies":true,"companyIds":[],"allowAllCustomers":true,"allowProposals":true}'::jsonb)`,
+          [botId, workspaceId, aId],
+        );
+        const rawAfterEnable = (await store.pool.query(
+          `SELECT takeover_mode,takeover_bot_id,takeover_policy,reminder_enabled_at FROM wa_accounts WHERE id=$1`,
+          [pendingWa.id],
+        )).rows[0];
+        assert.equal(rawAfterEnable.takeover_mode, "draft_only");
+        assert.equal(rawAfterEnable.takeover_policy.draftAssistEnabled, undefined);
+        assert.ok(rawAfterEnable.reminder_enabled_at);
+
+        // Re-toggling draftAssistEnabled on an account without takeover_bot_id binds the active crm bot
+        await patch(pendingWa.id, a, { draftAssistEnabled: false });
+        const rawAfterDisable = (await store.pool.query(
+          `SELECT takeover_mode,takeover_bot_id,takeover_policy FROM wa_accounts WHERE id=$1`,
+          [pendingWa.id],
+        )).rows[0];
+        assert.equal(rawAfterDisable.takeover_mode, "off");
+        assert.equal(rawAfterDisable.takeover_bot_id, null);
+        assert.equal(rawAfterDisable.takeover_policy.draftAssistEnabled, undefined);
+
+        const reEnabled: WaAccount = (await patch(pendingWa.id, a, { draftAssistEnabled: true })).account;
+        assert.equal(reEnabled.draftAssistEnabled, true);
+        const rawBound = (await store.pool.query(
+          `SELECT takeover_mode,takeover_bot_id FROM wa_accounts WHERE id=$1`,
+          [pendingWa.id],
+        )).rows[0];
+        assert.equal(rawBound.takeover_mode, "draft_only");
+        assert.equal(rawBound.takeover_bot_id, botId);
+
+        // Turning takeover_mode off directly via DB / takeover settings immediately reflects draftAssistEnabled=false
+        await store.pool.query(`UPDATE wa_accounts SET takeover_mode='off',takeover_bot_id=NULL WHERE id=$1`, [pendingWa.id]);
+        const listedAfterTakeoverOff: WaAccount[] = (await ok("/accounts", a)).accounts;
+        assert.equal(listedAfterTakeoverOff.find(item => item.id === pendingWa.id)?.draftAssistEnabled, false);
 
         // Zalo and Meta slots also sync label, companyId=null clear, and draftAssistEnabled
         const pendingZalo: WaAccount = (await ok("/accounts/register", a, {

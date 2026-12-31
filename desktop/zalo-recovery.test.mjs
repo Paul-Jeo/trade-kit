@@ -259,8 +259,10 @@ test('resolveSlotAccountLabel and shouldSyncAccountLabel prioritize custom alias
   assert.equal(shouldSyncAccountLabel({cachedAccount: {label: ''}, label: '华妍-Zalo', isMeta: false}), true);
   // Existing non-empty Zalo label -> avoid spamming register every poll
   assert.equal(shouldSyncAccountLabel({cachedAccount: {label: '华妍-Zalo'}, label: '华妍-Zalo', isMeta: false}), false);
-  // Meta updates label on change
+  // Meta updates label on change; custom alias also triggers sync on WA/Zalo when changed
   assert.equal(shouldSyncAccountLabel({cachedAccount: {label: 'Page A'}, label: '华妍-Meta', isMeta: true}), true);
+  assert.equal(shouldSyncAccountLabel({cachedAccount: {label: '旧别名'}, label: '新别名', isMeta: false, hasCustomAlias: true}), true);
+  assert.equal(shouldSyncAccountLabel({cachedAccount: {label: '新别名'}, label: '新别名', isMeta: false, hasCustomAlias: true}), false);
   assert.equal(shouldSyncAccountLabel({cachedAccount: {label: ''}, label: '', isMeta: false}), false);
 });
 
@@ -306,6 +308,7 @@ test('desktop main process auto-recovers Zalo blank/crash with cap, supports rel
             status: 'active',
             waJid: body.waJid,
             label: body.label || '',
+            companyId: 'server-fixed-company',
           },
         });
       }
@@ -456,11 +459,27 @@ test('desktop main process auto-recovers Zalo blank/crash with cap, supports rel
   assert.equal(registerPayloads[0].waJid, 'zalo:8800112233');
   assert.equal(registerPayloads[0].label, '华妍-Zalo');
 
-  // Updating alias via syncSlotMetadata immediately reflects in status & liveViews
-  await ipc('syncSlotMetadata', {aliases: {'zalo:primary': '光伏-Zalo'}, order: ['zalo:primary']});
+  // Updating alias & companyId via syncSlotMetadata reflects immediately and never stampedes the 10s verifyAccount cache
+  await ipc('syncSlotMetadata', {
+    aliases: {'zalo:primary': '光伏-Zalo'},
+    companyIds: {'zalo:primary': 'local-other-company'},
+    order: ['zalo:primary'],
+  });
   const renamedStatus = await ipc('getStatus');
   assert.equal(renamedStatus.alias, '光伏-Zalo');
   assert.equal(renamedStatus.liveViews?.find(v => v.platform === 'zalo' && v.slot === 'primary')?.alias, '光伏-Zalo');
+  await ipc('refreshSync');
+  const countAfterSync = registerPayloads.length;
+  assert.ok(countAfterSync >= 2, 'changed custom alias/companyId should trigger register sync');
+  assert.equal(registerPayloads.at(-1).companyId, 'local-other-company');
+  // Re-sending identical metadata when server kept a different companyId must NOT invalidate the 10s cache or trigger extra register calls
+  await ipc('syncSlotMetadata', {
+    aliases: {'zalo:primary': '光伏-Zalo'},
+    companyIds: {'zalo:primary': 'local-other-company'},
+    order: ['zalo:primary'],
+  });
+  await new Promise(resolve => setTimeout(resolve, 25));
+  assert.equal(registerPayloads.length, countAfterSync);
 
   // 8. Manual resetSlot clears partition storage and rebuilds a fresh login view
   const afterReset = await ipc('resetSlot', {slot: 'primary', platform: 'zalo'});

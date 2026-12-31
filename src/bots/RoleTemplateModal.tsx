@@ -1,4 +1,4 @@
-import {useMemo, useState} from 'react';
+import {useEffect, useMemo, useState} from 'react';
 import {
   SPECIALIST_ROLE_TEMPLATES,
   type BotRolePresetId,
@@ -60,6 +60,18 @@ export function RoleTemplateModal({
   const [selectedAccountIds, setSelectedAccountIds] = useState<string[]>([]);
   const [selectedCompanyId, setSelectedCompanyId] = useState('');
   const [materialTagInput, setMaterialTagInput] = useState('');
+
+  useEffect(() => {
+    if (open) return;
+    setMode('template');
+    setSelectedPreset(visibleTemplates[0]?.id ?? 'outbound_hunter');
+    setCustomName('');
+    setCustomDesc('');
+    setCustomAvatar('briefcase');
+    setSelectedAccountIds([]);
+    setSelectedCompanyId('');
+    setMaterialTagInput('');
+  }, [open, visibleTemplates]);
 
   if (!open) return null;
 

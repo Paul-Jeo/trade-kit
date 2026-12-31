@@ -469,7 +469,7 @@ export async function createBotProfile(c: PoolClient, a: Actor, body: unknown): 
 
   if (parsedRole && parsedRole.accountIds.length > 0) {
     const ownedAccounts = (await c.query<{ id: string }>(
-      `SELECT id FROM wa_accounts WHERE workspace_id=$1 AND member_id=$2 AND id=ANY($3) AND status<>'disabled'`,
+      `SELECT id FROM wa_accounts WHERE workspace_id=$1 AND member_id=$2 AND id=ANY($3) AND status='active'`,
       [...ownerKey(a), parsedRole.accountIds],
     )).rows;
     if (ownedAccounts.length !== parsedRole.accountIds.length) forbidden();
@@ -496,9 +496,11 @@ export async function createBotProfile(c: PoolClient, a: Actor, body: unknown): 
     : data.presetKind === "crm"
       ? "crm"
       : "custom";
-  const capabilities = presetKind === "crm"
-    ? { crmSync: true, orderPrefill: true, browserAutomation: true }
-    : { crmSync: false, orderPrefill: false, browserAutomation: !roleDef?.readOnly };
+  const capabilities = roleDef?.readOnly
+    ? { crmSync: false, orderPrefill: false, browserAutomation: false }
+    : presetKind === "crm"
+      ? { crmSync: true, orderPrefill: true, browserAutomation: true }
+      : { crmSync: false, orderPrefill: false, browserAutomation: true };
   const initialGrants = parsedRole
     ? buildRoleTemplateCoreGrants(parsedRole.presetId, {
         accountIds: parsedRole.accountIds,
@@ -514,7 +516,12 @@ export async function createBotProfile(c: PoolClient, a: Actor, body: unknown): 
 
   const botId = randomUUID();
   const chatId = randomUUID();
-  const initialSettings = parsedRole ? { roleTemplate: parsedRole.record } : {};
+  const initialSettings: Record<string, unknown> = parsedRole && roleDef
+    ? {
+        roleTemplate: parsedRole.record,
+        enabledSkillIds: [...roleDef.defaultEnabledSkillIds],
+      }
+    : {};
   const botRes = await c.query(
     `INSERT INTO bot_profiles(id,workspace_id,owner_member_id,name,description,avatar,preset_kind,soul,capabilities,memory,core_grants,settings_json)
      VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) RETURNING *`,
@@ -530,8 +537,16 @@ export async function createBotProfile(c: PoolClient, a: Actor, body: unknown): 
      ON CONFLICT (workspace_id,owner_member_id,kind) DO UPDATE SET workspace_seeded=true`,
     [workspaceId, a.owner],
   );
-  const updatePayload = parsedRole
-    ? { ...data, name, description, avatar, soul, roleTemplate: parsedRole.record }
+  const updatePayload = parsedRole && roleDef
+    ? {
+        ...data,
+        name,
+        description,
+        avatar,
+        soul,
+        roleTemplate: parsedRole.record,
+        ...(data.enabledSkillIds === undefined ? { enabledSkillIds: [...roleDef.defaultEnabledSkillIds] } : {}),
+      }
     : data;
   const bot = await updateBotProfile(c, a, botRes.rows[0].id, updatePayload);
   return { bot, homeChat: mapChat(chatRes.rows[0]) };
@@ -557,6 +572,25 @@ export async function updateBotProfile(c: PoolClient, a: Actor, botIdRaw: string
   );
   if (!cur.rowCount) missing();
   const prev = cur.rows[0];
+  const prevBot = mapBot(prev);
+  const prevIsBoss = isReadOnlyBossDistiller(prevBot);
+  const nextSettings = profileSettings(data, a);
+  const nextRolePresetId = nextSettings.roleTemplate?.presetId;
+  const nextIsBoss = nextRolePresetId !== undefined ? nextRolePresetId === "boss_distiller" : prevIsBoss;
+
+  if (prevIsBoss || nextIsBoss) {
+    if (a.user.role !== "admin") forbidden("仅管理员可管理「经营参谋与销冠蒸馏官」");
+  }
+  if (prevIsBoss && data.roleTemplate !== undefined && nextRolePresetId !== "boss_distiller") {
+    throw new ApiError(400, "经营参谋与销冠蒸馏官不可更改岗位类型或解除只读锁");
+  }
+  if (nextSettings.roleTemplate?.accountIds?.length) {
+    const ownedAccounts = (await c.query<{ id: string }>(
+      `SELECT id FROM wa_accounts WHERE workspace_id=$1 AND member_id=$2 AND id=ANY($3) AND status='active'`,
+      [...ownerKey(a), nextSettings.roleTemplate.accountIds],
+    )).rows;
+    if (ownedAccounts.length !== nextSettings.roleTemplate.accountIds.length) forbidden();
+  }
 
   const name = data.name !== undefined ? cleanText(data.name, 60, true) : prev.name;
   const description = data.description !== undefined ? cleanText(data.description, 240) : prev.description;
@@ -580,7 +614,7 @@ export async function updateBotProfile(c: PoolClient, a: Actor, botIdRaw: string
       ? data.enabledMcpIds
       : bad())
     : prev.enabled_mcps;
-  const capabilities = { ...prev.capabilities };
+  let capabilities = { ...prev.capabilities };
   if (data.capabilities !== undefined) {
     fields(data.capabilities, ["crmSync", "orderPrefill", "browserAutomation"]);
     for (const [key, value] of Object.entries(data.capabilities)) {
@@ -589,17 +623,55 @@ export async function updateBotProfile(c: PoolClient, a: Actor, botIdRaw: string
     }
   }
 
-  const updated = await c.query(
-    `UPDATE bot_profiles
-     SET name=$4,description=$5,avatar=$6,model=$7,reasoning_effort=$8,paused=$9,soul=$10,memory=$11,
-         enabled_mcps=$12,capabilities=$13,agent=$14,settings_json=settings_json || $15::jsonb,profile_version=profile_version+1,updated_at=now()
-     WHERE workspace_id=$1 AND owner_member_id=$2 AND id=$3 RETURNING *`,
-    [
-      workspaceId, a.owner, botId,
-      name, description, avatar, model, reasoningEffort, paused, soul, memory,
-      JSON.stringify(enabledMcps), JSON.stringify(capabilities), agent, JSON.stringify(profileSettings(data, a)),
-    ],
-  );
+  let forcedGrants: ReturnType<typeof normalizeBotCoreGrants> | null = null;
+  if (nextIsBoss) {
+    if (
+      data.capabilities !== undefined &&
+      (capabilities.crmSync || capabilities.orderPrefill || capabilities.browserAutomation)
+    ) {
+      throw new ApiError(400, "经营参谋与销冠蒸馏官锁定为严格只读模式，不可开启写入或浏览器自动化能力");
+    }
+    if (data.autoSyncUnbound === true) {
+      throw new ApiError(400, "经营参谋与销冠蒸馏官锁定为严格只读模式，不可开启自动建档");
+    }
+    capabilities = { crmSync: false, orderPrefill: false, browserAutomation: false };
+    nextSettings.autoSyncUnbound = false;
+    const prevGrants = prevBot.coreGrants ? normalizeBotCoreGrants(prevBot.coreGrants) : null;
+    if (!prevIsBoss || !prevGrants || prevGrants.writeMode !== "propose" || prevGrants.allowProposals !== false) {
+      forcedGrants = !prevIsBoss
+        ? buildRoleTemplateCoreGrants("boss_distiller", {
+            accountIds: nextSettings.roleTemplate?.accountIds,
+            companyId: nextSettings.roleTemplate?.companyId,
+          })
+        : { ...(prevGrants ?? buildRoleTemplateCoreGrants("boss_distiller")), writeMode: "propose", allowProposals: false };
+    }
+  }
+
+  const updated = forcedGrants
+    ? await c.query(
+        `UPDATE bot_profiles
+         SET name=$4,description=$5,avatar=$6,model=$7,reasoning_effort=$8,paused=$9,soul=$10,memory=$11,
+             enabled_mcps=$12,capabilities=$13,agent=$14,settings_json=settings_json || $15::jsonb,
+             core_grants=$16,scope_version=scope_version+1,profile_version=profile_version+1,updated_at=now()
+         WHERE workspace_id=$1 AND owner_member_id=$2 AND id=$3 RETURNING *`,
+        [
+          workspaceId, a.owner, botId,
+          name, description, avatar, model, reasoningEffort, paused, soul, memory,
+          JSON.stringify(enabledMcps), JSON.stringify(capabilities), agent, JSON.stringify(nextSettings),
+          forcedGrants,
+        ],
+      )
+    : await c.query(
+        `UPDATE bot_profiles
+         SET name=$4,description=$5,avatar=$6,model=$7,reasoning_effort=$8,paused=$9,soul=$10,memory=$11,
+             enabled_mcps=$12,capabilities=$13,agent=$14,settings_json=settings_json || $15::jsonb,profile_version=profile_version+1,updated_at=now()
+         WHERE workspace_id=$1 AND owner_member_id=$2 AND id=$3 RETURNING *`,
+        [
+          workspaceId, a.owner, botId,
+          name, description, avatar, model, reasoningEffort, paused, soul, memory,
+          JSON.stringify(enabledMcps), JSON.stringify(capabilities), agent, JSON.stringify(nextSettings),
+        ],
+      );
   const bot = mapBot(updated.rows[0]);
   if (prev.agent !== agent || prev.model !== model) {
     await c.query(`UPDATE bot_chats SET codex_thread_id=NULL WHERE ${owned} AND bot_id=$3`,
@@ -616,7 +688,9 @@ export async function updateBotProfile(c: PoolClient, a: Actor, botIdRaw: string
 
 export async function deleteBotProfile(c: PoolClient, a: Actor, botIdRaw: string): Promise<{ ok: true }> {
   const botId = uuid(botIdRaw);
-  if ((await ownedBot(c, a, botId, false)).presetKind === "crm") throw new ApiError(409, "内置 Bot 可改名或暂停，不能删除");
+  const target = await ownedBot(c, a, botId, false);
+  if (target.presetKind === "crm") throw new ApiError(409, "内置 Bot 可改名或暂停，不能删除");
+  if (isReadOnlyBossDistiller(target) && a.user.role !== "admin") forbidden("仅管理员可管理「经营参谋与销冠蒸馏官」");
   await c.query(`UPDATE wa_accounts SET takeover_bot_id=NULL,takeover_mode='off',takeover_version=takeover_version+1,
     takeover_policy='{}' WHERE workspace_id=$1 AND member_id=$2 AND takeover_bot_id=$3`, [...ownerKey(a), botId]);
   await policy(c, a);

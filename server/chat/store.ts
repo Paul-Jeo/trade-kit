@@ -49,7 +49,7 @@ function accountByJid(waJid: string) {
 
 export const accountOwner = (user: User) => user.role === "admin" ? null : user.id;
 const accountSelect = `SELECT a.id,a.company_id AS "companyId",
-  COALESCE((a.takeover_policy->>'draftAssistEnabled')::boolean, a.takeover_mode<>'off') AS "draftAssistEnabled",
+  (a.takeover_mode<>'off') AS "draftAssistEnabled",
   a.member_id AS "memberId",m.name AS "memberName",a.wa_jid AS "waJid",
   a.display_phone AS "displayPhone",a.label,a.status,a.last_cursor::float8 AS "lastCursor",
   a.reminder_enabled_at AS "reminderEnabledAt",a.reminder_delay_seconds AS "reminderDelaySeconds",
@@ -84,11 +84,11 @@ export async function registerAccount(
   return accountTransaction(await accountByJid(waJid) ?? "register:" + waJid, async c => {
     await c.query(`INSERT INTO wa_accounts(id,workspace_id,member_id,wa_jid,display_phone,label,status,company_id)
       VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT(workspace_id,wa_jid) DO UPDATE SET
-        label=CASE WHEN wa_accounts.wa_jid LIKE 'zalo:%' AND wa_accounts.label='' AND btrim(excluded.label)<>'' THEN excluded.label ELSE wa_accounts.label END,
+        label=CASE WHEN wa_accounts.wa_jid NOT LIKE 'meta:%' AND wa_accounts.label='' AND btrim(excluded.label)<>'' THEN excluded.label ELSE wa_accounts.label END,
         company_id=COALESCE(wa_accounts.company_id, excluded.company_id),
         updated_at=now()
       WHERE wa_accounts.member_id=excluded.member_id AND wa_accounts.status<>'disabled'
-        AND ((wa_accounts.wa_jid LIKE 'zalo:%' AND wa_accounts.label='' AND btrim(excluded.label)<>'')
+        AND ((wa_accounts.wa_jid NOT LIKE 'meta:%' AND wa_accounts.label='' AND btrim(excluded.label)<>'')
           OR (wa_accounts.company_id IS NULL AND excluded.company_id IS NOT NULL))`,
       [randomUUID(), workspaceId, user.id, waJid, meta ? "" : phone, label, user.role === "admin" ? "active" : "pending", cleanCompanyId]);
     const { rows } = await c.query<WaAccount>(accountSelect + " AND a.wa_jid=$2" + (meta ? " FOR UPDATE OF a" : ""), [workspaceId, waJid]);
@@ -104,8 +104,13 @@ export async function registerAccount(
 
 export async function patchAccount(user: User, id: string, patch: ChatAccountPatchRequest): Promise<WaAccount> {
   return accountTransaction(id, async c => {
-    const cur = await c.query<{ member_id: string; status: string }>(
-      "SELECT member_id,status FROM wa_accounts WHERE workspace_id=$1 AND id=$2 FOR UPDATE",
+    const cur = await c.query<{
+      member_id: string;
+      status: string;
+      takeover_mode: string;
+      takeover_bot_id: string | null;
+    }>(
+      "SELECT member_id,status,takeover_mode,takeover_bot_id FROM wa_accounts WHERE workspace_id=$1 AND id=$2 FOR UPDATE",
       [workspaceId, id],
     );
     if (!cur.rowCount) throw new ApiError(404, "找不到账号");
@@ -123,13 +128,45 @@ export async function patchAccount(user: User, id: string, patch: ChatAccountPat
       params.push(patch.companyId);
       sets.push(`company_id=$${params.length}`);
     }
-    if (patch.draftAssistEnabled !== undefined) {
-      params.push(patch.draftAssistEnabled);
-      sets.push(`takeover_policy=jsonb_set(COALESCE(takeover_policy,'{}'::jsonb),'{draftAssistEnabled}',to_jsonb($${params.length}::boolean),true)`);
+    if (patch.draftAssistEnabled === true) {
+      const nextMode = row.takeover_mode === "auto_guarded" ? "auto_guarded" : "draft_only";
+      let botId = row.takeover_bot_id;
+      if (!botId) {
+        const defaultBot = await c.query<{ id: string }>(
+          `SELECT id FROM bot_profiles
+           WHERE workspace_id=$1 AND owner_member_id=$2 AND NOT paused
+             AND (core_grants @> '{"enabled":true,"modules":{"chat":true}}' OR core_grants='{}'::jsonb)
+           ORDER BY (preset_kind='crm') DESC, created_at ASC, id ASC
+           LIMIT 1`,
+          [workspaceId, row.member_id],
+        );
+        botId = defaultBot.rows[0]?.id ?? null;
+      }
+      params.push(nextMode);
+      sets.push(`takeover_mode=$${params.length}`);
+      params.push(botId);
+      sets.push(`takeover_bot_id=COALESCE(takeover_bot_id,$${params.length}::uuid)`);
+      sets.push("reminder_enabled_at=COALESCE(reminder_enabled_at,now())");
+      sets.push("takeover_version=takeover_version+1");
+      sets.push("takeover_policy=COALESCE(takeover_policy,'{}'::jsonb)-'draftAssistEnabled'");
+    } else if (patch.draftAssistEnabled === false) {
+      sets.push("takeover_mode='off'");
+      sets.push("takeover_bot_id=NULL");
+      sets.push("takeover_version=takeover_version+1");
+      sets.push("takeover_policy=COALESCE(takeover_policy,'{}'::jsonb)-'draftAssistEnabled'");
     }
     if (sets.length > 0) {
       sets.push("updated_at=now()");
       await c.query(`UPDATE wa_accounts SET ${sets.join(",")} WHERE workspace_id=$1 AND id=$2`, params);
+    }
+    if (patch.draftAssistEnabled === false) {
+      await c.query(
+        `UPDATE bot_task_runs SET state='cancelled',lease_hash=NULL,lease_until=NULL,finished_at=now()
+         WHERE workspace_id=$1 AND owner_member_id=$2 AND kind='reply_draft'
+           AND state IN ('leased','waiting_device','retry_wait')
+           AND source_id IN (SELECT id FROM chat_reply_reminders WHERE workspace_id=$1 AND wa_account_id=$3)`,
+        [workspaceId, row.member_id, id],
+      );
     }
     return (await c.query<WaAccount>(accountSelect + " AND a.id=$2", [workspaceId, id])).rows[0];
   });

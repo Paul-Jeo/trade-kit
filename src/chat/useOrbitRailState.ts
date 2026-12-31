@@ -9,6 +9,7 @@ import {
   saveOrbitRailPrefs,
   setSlotAlias,
   setSlotCompanyId,
+  setSlotPendingSync,
   type OrbitRailPrefs,
 } from './chat-orbit-rail.ts';
 
@@ -50,12 +51,25 @@ export function useOrbitRailState(bridge: TradeKitDesktopBridge | null) {
   );
 
   const renameSlot = useCallback(
-    (key: string, alias: string, companyId?: string | null) => {
+    (key: string, alias: string, companyId?: string | null, options?: {pending?: boolean}) => {
       commit(prev => {
         const aliases = setSlotAlias(prev.aliases, key, alias);
-        if (companyId === undefined) return {...prev, aliases};
-        const companyIds = setSlotCompanyId(prev.companyIds, key, companyId);
-        return companyIds ? {...prev, aliases, companyIds} : {...prev, aliases, companyIds: undefined};
+        const companyIds = companyId === undefined ? prev.companyIds : setSlotCompanyId(prev.companyIds, key, companyId);
+        let pendingSync = prev.pendingSync;
+        if (options?.pending === true) {
+          pendingSync = setSlotPendingSync(pendingSync, key, {
+            alias: true,
+            ...(companyId !== undefined ? {companyId: true} : {}),
+          });
+        } else if (options?.pending === false) {
+          pendingSync = setSlotPendingSync(pendingSync, key, null);
+        }
+        return {
+          ...prev,
+          aliases,
+          ...(companyIds ? {companyIds} : {companyIds: undefined}),
+          ...(pendingSync ? {pendingSync} : {pendingSync: undefined}),
+        };
       });
     },
     [commit],

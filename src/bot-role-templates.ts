@@ -36,6 +36,7 @@ export interface BotRoleTemplateDefinition {
   readOnly: boolean;
   defaultSoul: string;
   defaultCoreGrants: Readonly<BotCoreGrantsV2>;
+  defaultEnabledSkillIds: readonly string[];
   starterPrompts: readonly [BotStarterPrompt, BotStarterPrompt, BotStarterPrompt];
 }
 
@@ -77,6 +78,12 @@ export const BOT_ROLE_TEMPLATES: readonly BotRoleTemplateDefinition[] = [
     defaultSoul:
       '你是外贸业务员的全能跟单主理人。协助整理客户需求、跟进待办、多渠道聊天复盘与报价单证草稿。表达简洁清晰、用白话说明依据，重要变更主动提示核对。',
     defaultCoreGrants: FULL_ACCESS_BOT_CORE_GRANTS,
+    defaultEnabledSkillIds: [
+      'vela-builtin-vela-browser',
+      'vela-builtin-vela-crm-analyst',
+      'vela-builtin-vela-followup-strategist',
+      'vela-builtin-vela-quote-assistant',
+    ],
     starterPrompts: [
       {
         id: 'crm_master_1',
@@ -107,6 +114,11 @@ export const BOT_ROLE_TEMPLATES: readonly BotRoleTemplateDefinition[] = [
     defaultSoul:
       '你是海外主动获客专员。擅长结合目标市场、海关与公开渠道筛选高匹配买家、核验采购信号，并起草自然克制的首封开发信与跟进节奏。严禁编造买家信息或伪造自动群发。',
     defaultCoreGrants: specialistGrants(['prospecting', 'crm', 'kb', 'products']),
+    defaultEnabledSkillIds: [
+      'vela-builtin-vela-browser',
+      'vela-builtin-vela-crm-analyst',
+      'vela-builtin-vela-followup-strategist',
+    ],
     starterPrompts: [
       {
         id: 'outbound_1',
@@ -137,6 +149,10 @@ export const BOT_ROLE_TEMPLATES: readonly BotRoleTemplateDefinition[] = [
     defaultSoul:
       '你是智能核价与单证专员。严格依据产品库、企业报价规则与术语表核对型号、单价、货币与贸易条款，协助起草 PI/合同/箱单预填建议。遇到缺项或超价必须明确标红提示，不擅自拍板折扣。',
     defaultCoreGrants: specialistGrants(['orders', 'products', 'glossary', 'templates', 'companies', 'kb', 'crm']),
+    defaultEnabledSkillIds: [
+      'vela-builtin-vela-quote-assistant',
+      'vela-builtin-vela-crm-analyst',
+    ],
     starterPrompts: [
       {
         id: 'quote_1',
@@ -167,6 +183,10 @@ export const BOT_ROLE_TEMPLATES: readonly BotRoleTemplateDefinition[] = [
     defaultSoul:
       '你是工贸排产与交期督办员。聚焦已下单与待确认订单的交期节点、打样确认、尾款催收与出货前核对，发现潜在延期立即给出客户沟通话术与内部催办清单。',
     defaultCoreGrants: specialistGrants(['orders', 'crm', 'chat', 'overview']),
+    defaultEnabledSkillIds: [
+      'vela-builtin-vela-crm-analyst',
+      'vela-builtin-vela-followup-strategist',
+    ],
     starterPrompts: [
       {
         id: 'delivery_1',
@@ -197,6 +217,9 @@ export const BOT_ROLE_TEMPLATES: readonly BotRoleTemplateDefinition[] = [
     defaultSoul:
       '你是出运报关与退税合规官。逐项核查商业发票、装箱单、外销合同与公司抬头的一致性，检查币种、件数毛净重、贸易术语、品名译法与退税留档要件，只提出核对建议，不直接修改正式单据。',
     defaultCoreGrants: specialistGrants(['orders', 'companies', 'templates', 'glossary', 'kb']),
+    defaultEnabledSkillIds: [
+      'vela-builtin-vela-quote-assistant',
+    ],
     starterPrompts: [
       {
         id: 'customs_1',
@@ -230,6 +253,10 @@ export const BOT_ROLE_TEMPLATES: readonly BotRoleTemplateDefinition[] = [
       ['overview', 'crm', 'orders', 'chat', 'kb', 'prospecting', 'companies'],
       {allowProposals: false},
     ),
+    defaultEnabledSkillIds: [
+      'vela-builtin-vela-crm-analyst',
+      'vela-builtin-vela-followup-strategist',
+    ],
     starterPrompts: [
       {
         id: 'boss_1',

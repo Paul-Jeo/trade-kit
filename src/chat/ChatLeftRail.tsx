@@ -101,7 +101,7 @@ export function ChatLeftRail({
   onToggleOrbitCompact: () => void;
   onToggleUnreadOnly: () => void;
   onReorderSlots: (allKeys: readonly string[], fromKey: string, toKey: string) => void;
-  onRenameSlot: (key: string, alias: string, companyId?: string | null) => void;
+  onRenameSlot: (key: string, alias: string, companyId?: string | null, options?: {pending?: boolean}) => void;
   onReconcileAccounts?: (input: {
     accounts: readonly WaAccount[];
     liveViews?: DesktopSyncStatus['liveViews'];
@@ -155,20 +155,76 @@ export function ChatLeftRail({
   const [draggedKey, setDraggedKey] = useState<string | null>(null);
   const [dragOverKey, setDragOverKey] = useState<string | null>(null);
   const slotButtonRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
+  const flushingPendingRef = useRef<Set<string>>(new Set());
 
   useEffect(() => {
-    if (!isLiveMode || !accounts.length || !onReconcileAccounts) return;
-    onReconcileAccounts({
-      accounts,
-      liveViews: latestStatus?.liveViews ?? desktopStatus?.liveViews,
-      activePlatform: platform,
-      desktopStatus,
-    });
-  }, [isLiveMode, accounts, latestStatus?.liveViews, desktopStatus, platform, onReconcileAccounts]);
+    if (!isLiveMode || !accounts.length) return;
+    const liveViews = latestStatus?.liveViews ?? desktopStatus?.liveViews ?? [];
+    const byJid = new Map<string, WaAccount>();
+    for (const acc of accounts) {
+      if (acc.waJid) byJid.set(acc.waJid, acc);
+    }
+    const slotToJid = new Map<string, string>();
+    for (const view of liveViews) {
+      if (view.waJid) slotToJid.set(slotCompositeKey(view.platform, view.slot), view.waJid);
+    }
+    if (desktopStatus?.slot && desktopStatus.waJid) {
+      slotToJid.set(slotCompositeKey(platform, desktopStatus.slot), desktopStatus.waJid);
+    }
+
+    const pendingMap = orbitPrefs.pendingSync;
+    if (pendingMap) {
+      for (const [key, pending] of Object.entries(pendingMap)) {
+        const waJid = slotToJid.get(key);
+        const account = waJid ? byJid.get(waJid) : undefined;
+        if (!account || account.status === 'disabled') continue;
+        const desiredLabel = orbitPrefs.aliases[key]?.trim() ?? '';
+        const desiredCompany = orbitPrefs.companyIds?.[key]?.trim() || null;
+        const patch: {label?: string; companyId?: string | null} = {};
+        if (pending.alias && desiredLabel !== account.label.trim()) patch.label = desiredLabel;
+        if (pending.companyId && desiredCompany !== (account.companyId?.trim() || null)) patch.companyId = desiredCompany;
+        if (Object.keys(patch).length === 0) continue;
+        const flushKey = `${account.id}:${JSON.stringify(patch)}`;
+        if (flushingPendingRef.current.has(flushKey)) continue;
+        flushingPendingRef.current.add(flushKey);
+        void patchChatAccount(account.id, patch, sessionScopeKey)
+          .then(updated => {
+            onRenameSlot(key, updated.label, updated.companyId ?? null, {pending: false});
+            onAccountPatched?.(updated);
+          })
+          .catch(() => {})
+          .finally(() => {
+            flushingPendingRef.current.delete(flushKey);
+          });
+      }
+    }
+
+    if (onReconcileAccounts) {
+      onReconcileAccounts({
+        accounts,
+        liveViews,
+        activePlatform: platform,
+        desktopStatus,
+      });
+    }
+  }, [
+    isLiveMode,
+    accounts,
+    latestStatus?.liveViews,
+    desktopStatus,
+    platform,
+    orbitPrefs.pendingSync,
+    orbitPrefs.aliases,
+    orbitPrefs.companyIds,
+    sessionScopeKey,
+    onRenameSlot,
+    onAccountPatched,
+    onReconcileAccounts,
+  ]);
 
   const handleSaveSlotMeta = useCallback(
     (key: string, alias: string, companyId?: string | null, accountId?: string | null) => {
-      onRenameSlot(key, alias, companyId);
+      onRenameSlot(key, alias, companyId, {pending: true});
       if (!accountId) return;
       const patch = {
         label: alias.trim(),
@@ -176,6 +232,7 @@ export function ChatLeftRail({
       };
       void patchChatAccount(accountId, patch, sessionScopeKey)
         .then(updated => {
+          onRenameSlot(key, updated.label, updated.companyId ?? null, {pending: false});
           onAccountPatched?.(updated);
           onNotify?.({text: '账号备注与归属已同步', kind: 'success'});
         })

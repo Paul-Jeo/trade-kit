@@ -1938,7 +1938,24 @@ test("Bots API and CRM on isolated PostgreSQL", async t => {
           roleTemplate: { id: "boss_distiller", presetId: "boss_distiller" },
         }, 403);
 
-        // Admin creating boss_distiller succeeds with strict read-only grants (propose + allowProposals: false)
+        // Admin creating boss_distiller with write capabilities enabled MUST be rejected with 400
+        await call("/bots/profiles", privileged, {
+          rolePresetId: "boss_distiller",
+          capabilities: { crmSync: true, orderPrefill: false, browserAutomation: false },
+        }, 400);
+
+        // Pending accountId is rejected on createBotProfile (unified with saveGrants active-only rule)
+        const pendingAccId = randomUUID();
+        await db.query(
+          `INSERT INTO wa_accounts(id,workspace_id,member_id,wa_jid,status) VALUES($1,$2,$3,'pending-bot-acc@wa','pending')`,
+          [pendingAccId, workspaceId, admin.data.user.id],
+        );
+        await call("/bots/profiles", privileged, {
+          rolePresetId: "quote_desk",
+          accountIds: [pendingAccId],
+        }, 403);
+
+        // Admin creating boss_distiller succeeds with strict read-only grants, capabilities all false, and tailored skills
         const bossRes = (await call("/bots/profiles", privileged, {
           rolePresetId: "boss_distiller",
         })).data;
@@ -1947,8 +1964,17 @@ test("Bots API and CRM on isolated PostgreSQL", async t => {
         assert.equal(bossRes.bot.roleTemplate?.presetId, "boss_distiller");
         assert.equal(bossRes.bot.coreGrants?.writeMode, "propose");
         assert.equal(bossRes.bot.coreGrants?.allowProposals, false);
+        assert.deepEqual(bossRes.bot.capabilities, {
+          crmSync: false,
+          orderPrefill: false,
+          browserAutomation: false,
+        });
+        assert.deepEqual(bossRes.bot.enabledSkillIds, [
+          "vela-builtin-vela-crm-analyst",
+          "vela-builtin-vela-followup-strategist",
+        ]);
 
-        // Even admin cannot widen boss_distiller grants to direct write or allowProposals=true
+        // Even admin cannot widen boss_distiller grants or capabilities or strip its roleTemplate via PATCH
         const badGrants = {
           ...bossRes.bot.coreGrants,
           writeMode: "direct",
@@ -1958,6 +1984,41 @@ test("Bots API and CRM on isolated PostgreSQL", async t => {
           expectedScopeVersion: bossRes.bot.scopeVersion,
           coreGrants: badGrants,
         }, 400, "PATCH");
+        await call(`/bots/profiles/${bossRes.bot.id}`, privileged, {
+          capabilities: { crmSync: true, orderPrefill: false, browserAutomation: false },
+        }, 400, "PATCH");
+        await call(`/bots/profiles/${bossRes.bot.id}`, privileged, {
+          capabilities: { crmSync: false, orderPrefill: true, browserAutomation: false },
+        }, 400, "PATCH");
+        await call(`/bots/profiles/${bossRes.bot.id}`, privileged, {
+          capabilities: { crmSync: false, orderPrefill: false, browserAutomation: true },
+        }, 400, "PATCH");
+        await call(`/bots/profiles/${bossRes.bot.id}`, privileged, {
+          roleTemplate: { id: "quote_desk", presetId: "quote_desk" },
+        }, 400, "PATCH");
+
+        // Attaching boss_distiller to an existing direct-write profile via PATCH downgrades grants & capabilities to read-only
+        const customDirect = (await call("/bots/profiles", privileged, {
+          name: "原可写助手",
+          capabilities: { crmSync: true, orderPrefill: true, browserAutomation: true },
+        })).data.bot;
+        assert.equal(customDirect.coreGrants?.writeMode, "direct");
+        const convertedBoss = (await call(`/bots/profiles/${customDirect.id}`, privileged, {
+          roleTemplate: { id: "boss_distiller", presetId: "boss_distiller" },
+        }, 200, "PATCH")).data;
+        assert.equal(convertedBoss.roleTemplate?.presetId, "boss_distiller");
+        assert.equal(convertedBoss.coreGrants?.writeMode, "propose");
+        assert.equal(convertedBoss.coreGrants?.allowProposals, false);
+        assert.deepEqual(convertedBoss.capabilities, {
+          crmSync: false,
+          orderPrefill: false,
+          browserAutomation: false,
+        });
+
+        // Non-admin cannot attach boss_distiller via PATCH on their own profile either
+        await call(`/bots/profiles/${hunterRes.bot.id}`, web, {
+          roleTemplate: { id: "boss_distiller", presetId: "boss_distiller" },
+        }, 403, "PATCH");
 
         // Persisted meta_json.trace round-trips on assistant messages
         const tracePayload = {

@@ -882,6 +882,10 @@ export function BotSettingsView({
       setError(validated.error);
       return false;
     }
+    if (isBossReadOnly && (validated.value.writeMode !== 'propose' || validated.value.allowProposals !== false)) {
+      setError('经营参谋与销冠蒸馏官锁定为严格只读模式，不可开启写入权限。');
+      return false;
+    }
     setSavingGrants(true);
     setError('');
     setSavedTip('');
@@ -2300,7 +2304,9 @@ export function BotSettingsView({
                     <span className="bot-row-desc">{accessPresentation.summaryDesc}</span>
                   </div>
                 </div>
-                {accessPresentation.isFullAccess ? (
+                {isBossReadOnly ? (
+                  <span className="st-status-pill">仅管理员 · 只读</span>
+                ) : accessPresentation.isFullAccess ? (
                   <span className="st-status-pill is-ok">{accessPresentation.badgeLabel}</span>
                 ) : (
                   <button
@@ -2323,14 +2329,18 @@ export function BotSettingsView({
                   <input
                     type="checkbox"
                     aria-label="CRM 客户整理"
-                    checked={bot.capabilities.crmSync}
-                    onChange={e => void runUpdate({capabilities: {...bot.capabilities, crmSync: e.target.checked}})}
+                    disabled={isBossReadOnly}
+                    checked={isBossReadOnly ? false : bot.capabilities.crmSync}
+                    onChange={e => {
+                      if (isBossReadOnly) return;
+                      void runUpdate({capabilities: {...bot.capabilities, crmSync: e.target.checked}});
+                    }}
                   />
                   <span className="bot-switch-track" aria-hidden="true"/>
                 </label>
               </div>
 
-              {bot.capabilities.crmSync && (
+              {!isBossReadOnly && bot.capabilities.crmSync && (
                 <>
                   <div className="bot-inset-row">
                     <strong className="bot-row-title">未建档单聊自动建客户</strong>
@@ -2387,8 +2397,12 @@ export function BotSettingsView({
                   <input
                     type="checkbox"
                     aria-label="报价单预填"
-                    checked={bot.capabilities.orderPrefill}
-                    onChange={e => void runUpdate({capabilities: {...bot.capabilities, orderPrefill: e.target.checked}})}
+                    disabled={isBossReadOnly}
+                    checked={isBossReadOnly ? false : bot.capabilities.orderPrefill}
+                    onChange={e => {
+                      if (isBossReadOnly) return;
+                      void runUpdate({capabilities: {...bot.capabilities, orderPrefill: e.target.checked}});
+                    }}
                   />
                   <span className="bot-switch-track" aria-hidden="true"/>
                 </label>
@@ -2397,14 +2411,23 @@ export function BotSettingsView({
               <button
                 type="button"
                 className="bot-inset-row bot-inset-row-btn"
-                onClick={() => setPage('auto-reply')}
+                disabled={isBossReadOnly}
+                onClick={() => {
+                  if (!isBossReadOnly) setPage('auto-reply');
+                }}
               >
                 <strong className="bot-row-title">自动回复</strong>
                 <div className="bots-row-value-end">
                   <span className="bots-row-val-text">
-                    {!browserAutomationEnabled ? '关闭' : allowChatBrowserReply ? '自动发送' : '已开启'}
+                    {isBossReadOnly
+                      ? '只读禁用'
+                      : !browserAutomationEnabled
+                        ? '关闭'
+                        : allowChatBrowserReply
+                          ? '自动发送'
+                          : '已开启'}
                   </span>
-                  <CaretRight size={14} className="bot-row-chevron" aria-hidden="true"/>
+                  {!isBossReadOnly && <CaretRight size={14} className="bot-row-chevron" aria-hidden="true"/>}
                 </div>
               </button>
             </div>
@@ -2441,7 +2464,9 @@ export function BotSettingsView({
                     </span>
                   </div>
                 </div>
-                {accessPresentation.isFullAccess ? (
+                {isBossReadOnly ? (
+                  <span className="st-status-pill">仅管理员 · 只读</span>
+                ) : accessPresentation.isFullAccess ? (
                   <span className="st-status-pill is-ok">{accessPresentation.badgeLabel}</span>
                 ) : (
                   <button

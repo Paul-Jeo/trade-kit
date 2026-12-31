@@ -48,6 +48,16 @@ test('locked 1+5 role template registry keeps zero-DDL presetKind mapping and bo
   assert.equal(boss.readOnly, true);
   assert.equal(boss.defaultCoreGrants.writeMode, 'propose');
   assert.equal(boss.defaultCoreGrants.allowProposals, false);
+  assert.equal(boss.defaultEnabledSkillIds.includes('vela-builtin-vela-browser'), false);
+  assert.equal(boss.defaultEnabledSkillIds.includes('vela-builtin-vela-quote-assistant'), false);
+  assert.deepEqual(boss.defaultEnabledSkillIds, [
+    'vela-builtin-vela-crm-analyst',
+    'vela-builtin-vela-followup-strategist',
+  ]);
+  assert.equal(master.defaultEnabledSkillIds.length, 4);
+  assert.deepEqual(getBotRoleTemplate('customs_tax_auditor')?.defaultEnabledSkillIds, [
+    'vela-builtin-vela-quote-assistant',
+  ]);
 
   // Even when scoped with accountIds and companyId, boss_distiller stays strictly read-only
   const scopedBossGrants = buildRoleTemplateCoreGrants('boss_distiller', {

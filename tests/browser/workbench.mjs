@@ -8292,15 +8292,33 @@ test('PAUL-34 Digital Employees UI: 1+5 role templates, admin-only advanced draw
       if (pathname === '/api/bots/profiles' && req.method() === 'POST') {
         const body = req.postDataJSON();
         createdProfiles.push(body);
+        const isBoss = body.rolePresetId === 'boss_distiller';
         const newBot = {
           ...bots[0],
-          id: '99999999-9999-4999-8999-999999999999',
+          id: isBoss ? '99999999-9999-4999-8999-999999999998' : '99999999-9999-4999-8999-999999999999',
           name: body.rolePresetId === 'quote_desk' ? '智能核价与单证专员' : '经营参谋与销冠蒸馏官',
           presetKind: 'custom',
+          capabilities: isBoss
+            ? {crmSync: false, orderPrefill: false, browserAutomation: false}
+            : {crmSync: false, orderPrefill: false, browserAutomation: true},
+          coreGrants: isBoss
+            ? {
+                schemaVersion: 2,
+                enabled: true,
+                writeMode: 'propose',
+                modules: {overview: true, crm: true, orders: true, chat: true, kb: true, prospecting: true, companies: true, products: false, glossary: false, templates: false},
+                allowAllAccounts: true,
+                accountIds: [],
+                allowAllCompanies: true,
+                companyIds: [],
+                allowAllCustomers: true,
+                allowProposals: false,
+              }
+            : bots[0].coreGrants,
           roleTemplate: {id: body.rolePresetId, presetId: body.rolePresetId, name: body.rolePresetId, bindings: []},
         };
         const homeChat = {
-          id: '88888888-8888-4888-8888-888888888888',
+          id: isBoss ? '88888888-8888-4888-8888-888888888887' : '88888888-8888-4888-8888-888888888888',
           botId: newBot.id,
           title: '主聊天',
           isHome: true,
@@ -8365,24 +8383,44 @@ test('PAUL-34 Digital Employees UI: 1+5 role templates, admin-only advanced draw
   assert.equal(await traceToggle.getAttribute('aria-expanded'), 'true');
   await adminSession.page.locator('.bot-trace-steps').getByText('检索企业知识库').waitFor();
 
-  // Open RoleTemplateModal as Admin: sees all 5 specialist templates including boss_distiller
+  // Open RoleTemplateModal as Admin: sees all 5 specialist templates including boss_distiller; reopen resets prior draft
   await adminSession.page.getByRole('button', {name: '从岗位模板启用数字员工'}).click();
   await adminSession.page.locator('[data-role-template="boss_distiller"]').waitFor();
   assert.equal(await adminSession.page.locator('[data-role-template]').count(), 5);
   await adminSession.page.locator('[data-role-template="quote_desk"]').click();
-  await adminSession.page.getByRole('button', {name: '一键启用'}).click();
+  await adminSession.page.locator('.role-tpl-scope input[type="text"]').fill('玻璃瓶');
+  await adminSession.page.keyboard.press('Escape');
   await adminSession.page.locator('[data-role-template="quote_desk"]').waitFor({state: 'detached'});
-  assert.equal(adminSession.createdProfiles.length, 1);
-  assert.equal(adminSession.createdProfiles[0].rolePresetId, 'quote_desk');
 
-  // Admin Settings shows 高级定制 drawer button containing SOUL.md / MCP / BotScope
+  await adminSession.page.getByRole('button', {name: '从岗位模板启用数字员工'}).click();
+  await adminSession.page.locator('[data-role-template="outbound_hunter"]').waitFor();
+  assert.equal(await adminSession.page.locator('[data-role-template="outbound_hunter"]').getAttribute('aria-checked'), 'true');
+  assert.equal(await adminSession.page.locator('.role-tpl-scope input[type="text"]').inputValue(), '');
+  await adminSession.page.locator('[data-role-template="boss_distiller"]').click();
+  await adminSession.page.getByRole('button', {name: '一键启用'}).click();
+  await adminSession.page.locator('[data-role-template="boss_distiller"]').waitFor({state: 'detached'});
+  assert.equal(adminSession.createdProfiles.length, 1);
+  assert.equal(adminSession.createdProfiles[0].rolePresetId, 'boss_distiller');
+
+  // Admin Settings shows 高级定制 drawer button containing SOUL.md / MCP / BotScope, and connectors/tools subviews lock boss_distiller read-only
   await adminSession.page.locator('.bots-right-tab', {hasText: '设置'}).click();
   await adminSession.page.locator('[data-open-advanced-drawer="true"]').click();
   const advDrawer = adminSession.page.locator('[data-admin-advanced-drawer="true"]');
   await advDrawer.waitFor();
   await advDrawer.getByText('SOUL.md').waitFor();
   await advDrawer.getByText('MCP 工具服务').waitFor();
-  await advDrawer.getByRole('button', {name: '关闭高级定制'}).click();
+  await advDrawer.getByRole('button', {name: /模块读写边界/}).click();
+  await adminSession.page.locator('.bots-settings-subbody').getByText('工作区能力').waitFor();
+  assert.equal(await adminSession.page.getByRole('button', {name: '开启完全访问'}).count(), 0);
+  assert.equal(await adminSession.page.getByLabel('CRM 客户整理').isDisabled(), true);
+  assert.equal(await adminSession.page.getByLabel('报价单预填').isDisabled(), true);
+  await adminSession.page.locator('.bots-settings-crumb button').first().click();
+  await adminSession.page.locator('[data-open-advanced-drawer="true"]').click();
+  await advDrawer.waitFor();
+  await advDrawer.getByRole('button', {name: /MCP 工具服务/}).click();
+  await adminSession.page.locator('.bots-settings-subbody').getByText('内置外贸中台').waitFor();
+  assert.equal(await adminSession.page.getByRole('button', {name: '开启完全访问'}).count(), 0);
+  await adminSession.page.locator('.bots-settings-crumb button').first().click();
 
   // 2. GlobalBotSidebar & ChatBotTab empty states: strictly 3 starter cards + Chat topbar 1-click AI draft-assist toggle
   await adminSession.page.goto('https://vela.test/');
