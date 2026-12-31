@@ -739,7 +739,6 @@
   height: 28px;
 }
 
-.chat-meta-layout-controls,
 .chat-zalo-recovery-controls {
   display: inline-flex;
   align-items: center;
@@ -747,7 +746,6 @@
   flex-shrink: 0;
 }
 
-.chat-meta-layout-btn,
 .chat-topbar-action-btn {
   display: inline-flex;
   align-items: center;
@@ -765,20 +763,12 @@
   cursor: pointer;
 }
 
-.chat-meta-layout-btn:hover:not(:disabled),
 .chat-topbar-action-btn:hover:not(:disabled) {
   background: var(--surface-2);
   color: var(--ink);
   border-color: var(--sep-strong);
 }
 
-.chat-meta-layout-btn.is-active {
-  background: var(--brand-soft);
-  color: var(--brand);
-  border-color: var(--brand);
-}
-
-.chat-meta-layout-btn:disabled,
 .chat-topbar-action-btn:disabled {
   opacity: 0.55;
   cursor: default;
