@@ -41,13 +41,15 @@ export const companyTemplate = (t: any, owner?: CompanyProfile, all?: CompanyTem
   validateLayoutOptions(obj(t.layoutOptions));
   text(t.bankId);
   if (t.bankId !== "") id(t.bankId);
-  textFields(t.trade, ["incoterm", "payment", "leadTime"]);
+  textFields(t.trade, ["incoterm", "payment", "leadTime"], ["paymentMethods", "declaration"]);
+  for (const k of ["paymentMethods", "declaration"]) if (t.trade[k] !== undefined) text(t.trade[k]);
   contractDefaults(t.contract);
   keys(t.docs, docTypes);
   for (const type of docTypes) {
     const doc = t.docs[type];
-    keys(doc, ["title", "columns", "terms", ...(type === "quotation" ? ["layout"] : [])]);
+    keys(doc, ["title", "columns", "terms", "declaration", ...(type === "quotation" ? ["layout"] : [])]);
     text(doc.title);
+    if (doc.declaration !== undefined) text(doc.declaration);
     templateColumns(doc.columns, type);
     arr(doc.terms, 100).forEach(text);
   }

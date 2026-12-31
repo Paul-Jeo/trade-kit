@@ -36,8 +36,11 @@ test('workspace validation accepts customer data and rejects malformed customers
   const checkDoc = (patch: Record<string, unknown>) =>
     validateData({...workspace, quotes: [{...order, doc: {...order.doc, ...patch}}]});
   const pick = order.doc!.customerPick!;
+  // Legacy 5-key customerPick.fields (without email) and 6-key fields (with optional email) both validate.
+  assert.doesNotThrow(() => checkDoc({customerPick: {...pick, fields: {name: customer.name, address: customer.address, contact: customer.contact, phone: customer.phone, registration: customer.registration}}}));
+  assert.doesNotThrow(() => checkDoc({customerPick: {...pick, fields: {...pick.fields, email: 'buyer@example.com'}}}));
   for (const customerPick of [null, {...pick, customerId: ''}, {...pick, version: 0},
-    {...pick, fields: {...pick.fields, email: 'private'}}, {...pick, fields: {...pick.fields, phone: undefined}}]) {
+    {...pick, fields: {...pick.fields, note: 'private'}}, {...pick, fields: {...pick.fields, email: 123}}, {...pick, fields: {...pick.fields, phone: undefined}}]) {
     assert.throws(() => checkDoc({customerPick}), {status: 400});
   }
   assert.throws(() => checkDoc({language: 'it'}), {status: 400});

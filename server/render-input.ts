@@ -30,8 +30,14 @@ export function buildRenderInput(q: Quote, layout: Quote['template']['layout'], 
     shown.template = {...shown.template, layout: template ? companyDocumentLayout(template, view) : layout};
   }
   if (custom && source.doc && shown.doc) {
-    const {origin, loadingPlace, destination, transport, vehicle, shipDate, marks, showImages, leadTime, incoterm, payment, reference, stamp} = source.doc;
-    shown.doc = {origin, loadingPlace, destination, transport, vehicle, shipDate, marks, showImages, leadTime, incoterm, payment, reference, stamp, ...shown.doc};
+    const {origin, loadingPlace, destination, transport, vehicle, shipDate, marks, showImages, leadTime, incoterm, payment, paymentMethods, declaration, buyerEmail, reference, stamp} = source.doc;
+    shown.doc = {
+      origin, loadingPlace, destination, transport, vehicle, shipDate, marks, showImages, leadTime, incoterm, payment, reference, stamp,
+      ...(paymentMethods !== undefined ? {paymentMethods} : {}),
+      ...(declaration !== undefined ? {declaration} : {}),
+      ...(buyerEmail !== undefined ? {buyerEmail} : {}),
+      ...shown.doc,
+    };
     shown.schemes[0].products = shown.schemes[0].products.map((row, i, rows) => ({
       ...row, printImages: showImages === false || sharesPreviousBlock(row, rows[i - 1])
         ? [] : row.printImages?.slice(0, 3).flatMap(id => images.get(id) ?? []),

@@ -44,20 +44,20 @@ export type DocEntry = { number: string; date: string; validUntil?: string; term
 export type SellerKey = 'dongming' | 'huawang';
 export type Language = 'zh' | 'vi' | 'en' | 'es' | 'de' | 'fr';
 export const dongmingLanguages: readonly Language[] = ['zh', 'vi'];
-export type CompanyDefaults = { quotationTerms: string[]; incoterm: string; payment: string; leadTime: string };
+export type CompanyDefaults = { quotationTerms: string[]; incoterm: string; payment: string; leadTime: string; paymentMethods?: string; declaration?: string };
 // A seller company kept in the workspace. The two original sellers keep their old codes as ids.
 // Profiles are never deleted, only disabled; orders keep a snapshot of the profile they used.
 export type CompanyProfile = { banks?: BankAccount[]; defaultTemplateId?: string; id: string; name: string; address: string; nameEn: string; addressEn: string; nameVi: string; addressVi: string;
   contact: string; phone: string; zalo: string; whatsapp?: string; email: string; registration: string; bank: BankInfo; partner: string; partnerAddress: string;
   defaults: CompanyDefaults; logo: string; seal?: string; layout: 'formal' | 'dongming'; accent: string; language: Language; disabled: boolean };
-export type BankInfo = { beneficiary: string; account: string; bank: string; swift: string; bankAddress: string };
+export type BankInfo = { beneficiary: string; account: string; bank: string; swift: string; bankAddress: string; beneficiaryAddress?: string };
 export type BankAccount = BankInfo & { id: string; name: string; disabled: boolean };
 export type SellerProfile = { name: string; address: string; contact: string; phone: string; email: string; registration: string; bank: BankInfo };
 // A contract default is a Chinese value with its confirmed Vietnamese text.
 export type FixedText = { zh: string; vi: string };
 export type ContractDefaults = { place: FixedText; latePolicy: FixedText; law: FixedText; forum: FixedText; prepayment: string; inspectionDays: string };
 export type TemplateColumn = { key: string; label: string; visible: boolean };
-export type DocTemplate = { title: string; columns: TemplateColumn[]; terms: string[] };
+export type DocTemplate = { title: string; columns: TemplateColumn[]; terms: string[]; declaration?: string };
 export type TemplateLabels = Record<string, Partial<Record<Exclude<Language, 'zh'>, { text: string; manual: boolean }>>>;
 export type TemplateFieldMapping = { originalText: string; placeholder: string; label: string; location?: string };
 export type CustomTemplateConfig = {
@@ -72,6 +72,8 @@ export type CustomTemplateConfig = {
   fieldMappings?: TemplateFieldMapping[];
   builtinId?: string;
   bilingualLabels?: boolean;
+  showBankOnQuotation?: boolean;
+  staticLabels?: Record<string, string>;
 };
 export type CompanyTemplate = {
   id: string; companyId: string; name: string; revision: number; disabled: boolean;
@@ -132,11 +134,11 @@ export type CrmFollowupLog = {
   detail: string;
   owner: string;
 };
-export type CustomerFields = {name: string; address: string; contact: string; phone: string; registration: string};
+export type CustomerFields = {name: string; address: string; contact: string; phone: string; registration: string; email?: string};
 export type Customer = CustomerFields & {id: string; email: string; note: string; language?: Language; currency?: string; disabled: boolean; version: number; updated: string; crm?: CustomerCrm};
 // An order holds every field. A document view keeps the ones it prints.
-export type TradeDocument = { customerPick?: {customerId: string; version: number; fields: CustomerFields}; language?: Language; templates?: Partial<Record<DocType, CompanyTemplate>>; title?: string; packingColumns?: TemplateColumn[]; label?: string; copiedFrom?: {id: string; number: string}; docs?: Record<DocType, DocEntry>; refs?: { pi: string; sc: string; ci: string }; seller: string; sellerRegistration: string; buyerAddress: string; buyerRegistration: string;
-  bank?: BankInfo; validUntil?: string; incoterm?: string; payment?: string; leadTime?: string; showImages?: boolean;
+export type TradeDocument = { customerPick?: {customerId: string; version: number; fields: CustomerFields}; language?: Language; templates?: Partial<Record<DocType, CompanyTemplate>>; title?: string; packingColumns?: TemplateColumn[]; label?: string; copiedFrom?: {id: string; number: string}; docs?: Record<DocType, DocEntry>; refs?: { pi: string; sc: string; ci: string }; seller: string; sellerRegistration: string; buyerAddress: string; buyerRegistration: string; buyerEmail?: string;
+  bank?: BankInfo; validUntil?: string; incoterm?: string; payment?: string; paymentMethods?: string; leadTime?: string; declaration?: string; showImages?: boolean;
   stage?: OrderStage; stamp?: boolean;
   reference?: string; transport?: string; loadingPlace?: string; destination?: string; vehicle?: string; shipDate?: string; origin?: string; marks?: string;
   place?: string; prepayment?: string; balance?: string; inspectionDays?: string; latePolicy?: string; law?: string; forum?: string; supplement?: string; knownVi?: FixedText[] };
