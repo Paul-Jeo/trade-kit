@@ -209,6 +209,11 @@
   cursor: pointer;
 }
 
+.ic-trigger-option.is-disabled {
+  color: var(--muted);
+  cursor: not-allowed;
+}
+
 .ic-modal-actions {
   display: flex;
   align-items: center;

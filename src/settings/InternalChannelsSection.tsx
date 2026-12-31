@@ -49,6 +49,7 @@ interface ChannelDraft {
   triggers: InternalImTrigger[];
   webhookUrl: string;
   botId: string;
+  targetChatId: string;
   signingSecret: string;
   hasExistingSecret: boolean;
 }
@@ -62,6 +63,7 @@ function emptyDraft(): ChannelDraft {
     triggers: ['morning_digest'],
     webhookUrl: '',
     botId: '',
+    targetChatId: '',
     signingSecret: '',
     hasExistingSecret: false,
   };
@@ -77,6 +79,7 @@ function draftFromChannel(ch: InternalImChannel): ChannelDraft {
     triggers: [...ch.triggers],
     webhookUrl: ch.webhookUrl ?? '',
     botId: ch.botId ?? '',
+    targetChatId: ch.targetChatId ?? '',
     signingSecret: '',
     hasExistingSecret: ch.hasSecret,
   };
@@ -92,6 +95,7 @@ function toChannelInput(ch: InternalImChannel): InternalImChannelInput {
     triggers: [...ch.triggers],
     ...(ch.webhookUrl ? {webhookUrl: ch.webhookUrl} : {}),
     ...(ch.botId ? {botId: ch.botId} : {}),
+    ...(ch.targetChatId ? {targetChatId: ch.targetChatId} : {}),
     ...(ch.hasSecret ? {signingSecret: INTERNAL_IM_SECRET_MASK} : {}),
   };
 }
@@ -215,7 +219,10 @@ export function InternalChannelsSection({active = true}: {active?: boolean}) {
       triggers: editing.triggers,
       ...(editing.mode === 'webhook' || editing.provider !== 'wecom'
         ? {webhookUrl: editing.webhookUrl.trim()}
-        : {botId: editing.botId.trim()}),
+        : {
+            botId: editing.botId.trim(),
+            ...(editing.targetChatId.trim() ? {targetChatId: editing.targetChatId.trim()} : {}),
+          }),
       ...(editing.signingSecret.trim()
         ? {signingSecret: editing.signingSecret.trim()}
         : editing.hasExistingSecret
@@ -354,7 +361,7 @@ export function InternalChannelsSection({active = true}: {active?: boolean}) {
     setError('');
     try {
       const res = await apiJson<{ok: boolean; bindings: InternalImMemberBinding[]}>(
-        `/api/settings/internal-channels/bindings/${encodeURIComponent(binding.externalUserId)}`,
+        `/api/settings/internal-channels/bindings/${encodeURIComponent(binding.provider)}/${encodeURIComponent(binding.externalUserId)}`,
         {method: 'DELETE', body: JSON.stringify({})},
       );
       setBindings(Array.isArray(res.bindings) ? res.bindings : []);
@@ -367,6 +374,7 @@ export function InternalChannelsSection({active = true}: {active?: boolean}) {
   }
 
   function toggleDraftTrigger(trigger: InternalImTrigger) {
+    if (trigger === 'approval_card') return;
     setEditing(prev => {
       if (!prev) return prev;
       const has = prev.triggers.includes(trigger);
@@ -383,18 +391,18 @@ export function InternalChannelsSection({active = true}: {active?: boolean}) {
         title="内部协同"
         help="接入企业微信、飞书或钉钉内部群与机器人；多人群自动脱敏成本价、核价公式、利润率、收款账号与严禁外发资料，且绝不自动向海外买家外发消息。"
         actions={
-          <>
-            <Btn disabled={digestBusy} onClick={() => void handleSendDigest()}>
-              <PaperPlaneTilt size={14} aria-hidden="true"/>
-              {digestBusy ? '正在推送…' : '推送今日协同晨报'}
-            </Btn>
-            {canManage && (
+          canManage ? (
+            <>
+              <Btn disabled={digestBusy} onClick={() => void handleSendDigest()}>
+                <PaperPlaneTilt size={14} aria-hidden="true"/>
+                {digestBusy ? '正在推送…' : '推送今日协同晨报'}
+              </Btn>
               <Btn primary onClick={() => { setFormError(''); setEditing(emptyDraft()); }}>
                 <Plus size={14} aria-hidden="true"/>
                 添加通道
               </Btn>
-            )}
-          </>
+            </>
+          ) : undefined
         }
       />
 
@@ -630,6 +638,13 @@ export function InternalChannelsSection({active = true}: {active?: boolean}) {
                     onChange={v => setEditing(prev => (prev ? {...prev, signingSecret: v} : prev))}
                     placeholder={editing.hasExistingSecret ? '已配置，留空保持不变' : '填写企业微信机器人 Secret'}
                   />
+                  <Input
+                    className="span-2"
+                    label="目标内部群 ChatID（主动推送选填）"
+                    value={editing.targetChatId}
+                    onChange={v => setEditing(prev => (prev ? {...prev, targetChatId: v} : prev))}
+                    placeholder="用于主动播报与连通自检，留空时仅支持群内 @机器人 查询"
+                  />
                 </>
               ) : (
                 <>
@@ -656,16 +671,23 @@ export function InternalChannelsSection({active = true}: {active?: boolean}) {
             <div className="form-field">
               <span>触发场景</span>
               <div className="ic-triggers">
-                {INTERNAL_IM_TRIGGERS.map(trigger => (
-                  <label key={trigger} className="ic-trigger-option">
-                    <input
-                      type="checkbox"
-                      checked={editing.triggers.includes(trigger)}
-                      onChange={() => toggleDraftTrigger(trigger)}
-                    />
-                    <span>{INTERNAL_IM_TRIGGER_LABELS[trigger]}</span>
-                  </label>
-                ))}
+                {INTERNAL_IM_TRIGGERS.map(trigger => {
+                  const upcoming = trigger === 'approval_card';
+                  return (
+                    <label
+                      key={trigger}
+                      className={`ic-trigger-option${upcoming ? ' is-disabled' : ''}`}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={editing.triggers.includes(trigger)}
+                        disabled={upcoming}
+                        onChange={() => toggleDraftTrigger(trigger)}
+                      />
+                      <span>{INTERNAL_IM_TRIGGER_LABELS[trigger]}</span>
+                    </label>
+                  );
+                })}
               </div>
             </div>
 

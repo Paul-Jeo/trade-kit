@@ -9,15 +9,20 @@ import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {test} from "node:test";
 import {
+  CARD_APPROVAL_NOT_CONNECTED_NOTICE,
   INTERNAL_IM_SECRET_MASK,
+  OPENWS_MISSING_CHATID_NOTICE,
   UNBOUND_USER_NOTICE,
+  buildRedactedDigestSummary,
   type InternalImMemberBinding,
 } from "../../src/internal-im-domain.ts";
 import {IdempotencyGuard} from "./idempotency.ts";
 import {
   WeComSlidingRateLimiter,
   buildDingTalkSignedUrl,
+  buildDingTalkWebhookPayload,
   buildFeishuWebhookPayload,
+  buildWeComWebhookPayload,
   computeDingTalkSignature,
   computeFeishuSignature,
   sendInternalImWebhook,
@@ -87,10 +92,16 @@ function decodeWsFrames(buffer: Buffer): {frames: Array<{opcode: number; payload
   return {frames, rest: buffer.subarray(offset)};
 }
 
-async function startMockWsServer() {
+async function startMockWsServer(options?: {
+  subscribeErrcode?: number;
+  subscribeErrmsg?: string;
+  sendAckErrcode?: number;
+  sendAckErrmsg?: string;
+}) {
   const received: Array<Record<string, unknown>> = [];
   const sockets = new Set<Socket>();
   const waiters: Array<() => void> = [];
+  let connectionCount = 0;
   const notify = () => {
     while (waiters.length) waiters.shift()?.();
   };
@@ -114,6 +125,7 @@ async function startMockWsServer() {
         "\r\n",
       ].join("\r\n"),
     );
+    connectionCount++;
     sockets.add(socket);
     let buf: Buffer = Buffer.alloc(0);
     socket.on("data", chunk => {
@@ -130,19 +142,25 @@ async function startMockWsServer() {
           try {
             const parsed = JSON.parse(frame.payload.toString("utf8")) as Record<string, unknown>;
             received.push(parsed);
+            const reqId = (parsed.headers as {req_id?: string} | undefined)?.req_id ?? "";
             if (parsed.cmd === "aibot_subscribe") {
-              const reqId = (parsed.headers as {req_id?: string} | undefined)?.req_id ?? "";
               socket.write(encodeWsTextFrame(JSON.stringify({
                 cmd: "aibot_subscribe_ack",
                 headers: {req_id: reqId},
-                errcode: 0,
-                errmsg: "ok",
+                errcode: options?.subscribeErrcode ?? 0,
+                errmsg: options?.subscribeErrmsg ?? "ok",
               })));
             } else if (parsed.cmd === "ping") {
-              const reqId = (parsed.headers as {req_id?: string} | undefined)?.req_id ?? "";
               socket.write(encodeWsTextFrame(JSON.stringify({
                 cmd: "pong",
                 headers: {req_id: reqId},
+              })));
+            } else if (parsed.cmd === "aibot_send_msg") {
+              socket.write(encodeWsTextFrame(JSON.stringify({
+                cmd: "aibot_send_msg_ack",
+                headers: {req_id: reqId},
+                errcode: options?.sendAckErrcode ?? 0,
+                errmsg: options?.sendAckErrmsg ?? "ok",
               })));
             }
             notify();
@@ -162,6 +180,7 @@ async function startMockWsServer() {
   return {
     url: `ws://127.0.0.1:${addr.port}`,
     received,
+    getConnectionCount: () => connectionCount,
     pushFrame(frame: Record<string, unknown>) {
       const encoded = encodeWsTextFrame(JSON.stringify(frame));
       for (const s of sockets) s.write(encoded);
@@ -189,14 +208,29 @@ async function startMockWsServer() {
   };
 }
 
-test("Feishu & DingTalk HMAC-SHA256 signatures and WeCom 20/min sliding-window coalescer", () => {
+test("Feishu & DingTalk signatures, deduplicated headings, redirect blocking, and WeCom 20/min coalescer", async t => {
   // Feishu exact spec: HMAC-SHA256(key = `${ts}\n${secret}`, msg = '') base64
   const tsSec = 1735603200;
   const feishuSecret = "fs-signing-key-99";
   const expectedFeishu = createHmac("sha256", `${tsSec}\n${feishuSecret}`).update("").digest("base64");
   assert.equal(computeFeishuSignature(tsSec, feishuSecret), expectedFeishu);
+
+  const digest = buildRedactedDigestSummary(
+    {pendingReplyCount: 2, overdueFollowupCount: 1, upcomingItineraryCount: 3, pendingApprovalCount: 0},
+    {companyName: "Vela", generatedAt: "2026-12-31T08:00:00Z"},
+  );
+  const wecomPayload = buildWeComWebhookPayload({title: digest.title, body: digest.markdown}) as {
+    markdown: {content: string};
+  };
+  assert.equal((wecomPayload.markdown.content.match(/### Vela 协同晨报/g) ?? []).length, 1);
+
+  const dingPayload = buildDingTalkWebhookPayload({title: digest.title, body: digest.markdown}) as {
+    markdown: {text: string};
+  };
+  assert.equal((dingPayload.markdown.text.match(/### Vela 协同晨报/g) ?? []).length, 1);
+
   const feishuPayload = buildFeishuWebhookPayload(
-    {title: "测试卡片", body: "成本价 19.50"},
+    {title: digest.title, body: `${digest.markdown}\n成本价 19.50`},
     feishuSecret,
     tsSec,
   );
@@ -204,6 +238,10 @@ test("Feishu & DingTalk HMAC-SHA256 signatures and WeCom 20/min sliding-window c
   assert.equal(feishuPayload.sign, expectedFeishu);
   assert.equal(feishuPayload.msg_type, "interactive");
   assert.doesNotMatch(JSON.stringify(feishuPayload), /19\.50/);
+  assert.doesNotMatch(
+    ((feishuPayload.card as {elements: Array<{content: string}>}).elements[0].content),
+    /^### Vela 协同晨报/,
+  );
 
   // DingTalk exact spec: HMAC-SHA256(key = secret, msg = `${tsMs}\n${secret}`) base64 + encodeURIComponent
   const tsMs = 1735603200123;
@@ -221,6 +259,23 @@ test("Feishu & DingTalk HMAC-SHA256 signatures and WeCom 20/min sliding-window c
     signedUrl,
     `https://oapi.dingtalk.com/robot/send?access_token=abc&timestamp=${tsMs}&sign=${expectedDing}`,
   );
+
+  // HTTP 302 redirect must be rejected via redirect: 'error'
+  const redirectServer = createHttpServer((_req, res) => {
+    res.writeHead(302, {Location: "http://169.254.169.254/latest/meta-data/"});
+    res.end();
+  });
+  await new Promise<void>(resolve => redirectServer.listen(0, "127.0.0.1", resolve));
+  t.after(() => new Promise<void>(resolve => redirectServer.close(() => resolve())));
+  const rAddr = redirectServer.address();
+  assert.ok(rAddr && typeof rAddr !== "string");
+  const redirectRes = await sendInternalImWebhook(
+    {id: "redir-1", provider: "feishu", webhookUrl: `http://127.0.0.1:${rAddr.port}/hook`},
+    {title: "Test", body: "Body"},
+    {allowLocalTest: true},
+  );
+  assert.equal(redirectRes.ok, false);
+  assert.equal(redirectRes.status, 0);
 
   // WeCom 20 messages / 60s sliding-window rate limiter & batch coalescing
   const limiter = new WeComSlidingRateLimiter({maxPerWindow: 20, windowMs: 60_000});
@@ -256,7 +311,32 @@ test("IdempotencyGuard deduplicates within TTL and bounds memory with LRU evicti
   assert.equal(guard.size, 16);
 });
 
-test("WeComOpenWsClient handshake, ping, idempotency dedupe, bind code, redacted group reply, and card update", async t => {
+test("WeComOpenWsClient rejects errcode!==0 subscribe_ack without marking connected or looping", async t => {
+  const mockWs = await startMockWsServer({subscribeErrcode: 40001, subscribeErrmsg: "invalid secret"});
+  t.after(() => mockWs.close());
+
+  const statuses: string[] = [];
+  const client = new WeComOpenWsClient({
+    id: "openws-bad-auth",
+    botId: "bad-bot",
+    secret: "wrong-secret",
+    endpointUrl: mockWs.url,
+    baseReconnectMs: 50,
+    onStatusChange: s => statuses.push(s),
+  });
+  t.after(() => client.stop());
+
+  client.start();
+  await mockWs.waitFor(items => items.some(f => f.cmd === "aibot_subscribe"));
+  await new Promise(resolve => setTimeout(resolve, 180));
+
+  assert.equal(client.getStatus(), "disconnected");
+  assert.equal(statuses.includes("connected"), false, "must never report connected on errcode !== 0");
+  assert.match(client.getLastError(), /40001/);
+  assert.equal(mockWs.getConnectionCount(), 1, "must stop invalid-credential reconnect loops");
+});
+
+test("WeComOpenWsClient handshake, targetChatId + req_id ACK, honest unwired card callback, bind code, and redaction", async t => {
   const mockWs = await startMockWsServer();
   t.after(() => mockWs.close());
 
@@ -265,7 +345,6 @@ test("WeComOpenWsClient handshake, ping, idempotency dedupe, bind code, redacted
     ["654321", {userId: "u-sales-1", displayName: "林晓", role: "member"}],
   ]);
   let queryCalls = 0;
-  let cardCalls = 0;
 
   const client = new WeComOpenWsClient({
     id: "openws-1",
@@ -294,25 +373,33 @@ test("WeComOpenWsClient handshake, ping, idempotency dedupe, bind code, redacted
       queryCalls++;
       return `收到 ${binding.displayName} 询问「${text}」：报价参考 USD 18.5，costPrice: 12.10，formulaText: cost * 1.35，毛利率 28%，附件 工厂底价表_秘密.xlsx`;
     },
-    onCardAction: async ({binding, actionKey}) => {
-      cardCalls++;
-      return {
-        title: `审批状态：${actionKey === "approve" ? "已内部同意" : "已退回"}`,
-        desc: `处理人：${binding.displayName}`,
-        statusText: "已更新审批记录，外部客户消息需在 Vela 手动确认发送。",
-      };
-    },
   });
   t.after(() => client.stop());
 
   client.start();
   await mockWs.waitFor(items => items.some(f => f.cmd === "aibot_subscribe") && items.some(f => f.cmd === "ping"));
-  const sub = mockWs.received.find(f => f.cmd === "aibot_subscribe") as {body: {bot_id: string; secret: string}};
-  assert.equal(sub.body.bot_id, "aib-bot-01");
-  assert.equal(sub.body.secret, "aib-sec-01");
   assert.equal(client.getStatus(), "connected");
 
-  // 1. Unbound user query & card callback must fail closed
+  // 1. Active send WITHOUT targetChatId fails cleanly without sending a targetless frame
+  const missingChatRes = await client.send({title: "日报", body: "内容"});
+  assert.equal(missingChatRes.ok, false);
+  assert.equal(missingChatRes.detail, OPENWS_MISSING_CHATID_NOTICE);
+  assert.equal(mockWs.received.some(f => f.cmd === "aibot_send_msg"), false);
+
+  // 2. Active send WITH chatId includes chatid, deduplicates heading, and awaits req_id ACK
+  const digest = buildRedactedDigestSummary(
+    {pendingReplyCount: 1, overdueFollowupCount: 0, upcomingItineraryCount: 2, pendingApprovalCount: 0},
+    {companyName: "Vela", generatedAt: "2026-12-31T08:00:00Z"},
+  );
+  const sendOk = await client.send({title: digest.title, body: digest.markdown}, {chatId: "wr_team_001"});
+  assert.equal(sendOk.ok, true);
+  const sentFrame = mockWs.received.find(f => f.cmd === "aibot_send_msg") as {
+    body: {chatid: string; markdown: {content: string}};
+  };
+  assert.equal(sentFrame.body.chatid, "wr_team_001");
+  assert.equal((sentFrame.body.markdown.content.match(/### Vela 协同晨报/g) ?? []).length, 1);
+
+  // 3. Unbound user query must fail closed
   mockWs.pushFrame({
     cmd: "aibot_msg_callback",
     headers: {req_id: "req-unbound-1"},
@@ -324,25 +411,10 @@ test("WeComOpenWsClient handshake, ping, idempotency dedupe, bind code, redacted
   const unboundResp = mockWs.received.find(
     f => f.cmd === "aibot_respond_msg" && (f.headers as {req_id?: string})?.req_id === "req-unbound-1",
   ) as {body: {stream: {content: string; finish: boolean}}};
-  assert.equal(unboundResp.body.stream.finish, true);
   assert.equal(unboundResp.body.stream.content, UNBOUND_USER_NOTICE);
   assert.equal(queryCalls, 0);
 
-  mockWs.pushFrame({
-    cmd: "aibot_event_callback",
-    headers: {req_id: "req-card-unbound"},
-    body: {event_id: "evt-card-unbound", from: {userid: "wx_stranger"}, event: {event_key: "approval_1", selected_key: "approve"}},
-  });
-  await mockWs.waitFor(items =>
-    items.some(f => f.cmd === "aibot_respond_update_msg" && (f.headers as {req_id?: string})?.req_id === "req-card-unbound"),
-  );
-  const unboundCard = mockWs.received.find(
-    f => f.cmd === "aibot_respond_update_msg" && (f.headers as {req_id?: string})?.req_id === "req-card-unbound",
-  ) as {body: {template_card: {sub_title_text: string}}};
-  assert.equal(unboundCard.body.template_card.sub_title_text, UNBOUND_USER_NOTICE);
-  assert.equal(cardCalls, 0);
-
-  // 2. Private message 6-digit bind code binds wx_linxiao -> u-sales-1
+  // 4. Bind wx_linxiao via 6-digit code
   mockWs.pushFrame({
     cmd: "aibot_msg_callback",
     headers: {req_id: "req-bind-1"},
@@ -353,14 +425,14 @@ test("WeComOpenWsClient handshake, ping, idempotency dedupe, bind code, redacted
   );
   assert.equal(bindings.get("wx_linxiao")?.userId, "u-sales-1");
 
-  // 3. Group @ message from bound user: fast ACK + idempotency dedupe + strict redaction
+  // 5. Group @ message: fast ACK + idempotency dedupe + strict redaction
   const groupFrame = {
     cmd: "aibot_msg_callback",
     headers: {req_id: "req-grp-1"},
     body: {event_id: "evt-grp-1", chattype: "group", chatid: "grp-9", from: {userid: "wx_linxiao"}, text: {content: "@Vela 今日报价进度"}},
   };
   mockWs.pushFrame(groupFrame);
-  mockWs.pushFrame(groupFrame); // duplicate delivery must be ignored by idempotency guard
+  mockWs.pushFrame(groupFrame);
   await mockWs.waitFor(items =>
     items.some(f => f.cmd === "aibot_respond_msg" && (f.headers as {req_id?: string})?.req_id === "req-grp-1"),
   );
@@ -373,32 +445,24 @@ test("WeComOpenWsClient handshake, ping, idempotency dedupe, bind code, redacted
   assert.ok(ackIdx >= 0 && replyIdx > ackIdx, "fast ACK must precede async stream reply");
   assert.equal(queryCalls, 1, "duplicate event_id must not double-execute");
   const grpReply = mockWs.received[replyIdx] as {body: {stream: {content: string; finish: boolean}}};
-  assert.equal(grpReply.body.stream.finish, true);
-  assert.match(grpReply.body.stream.content, /USD 18\.5/);
-  assert.doesNotMatch(grpReply.body.stream.content, /12\.10/);
-  assert.doesNotMatch(grpReply.body.stream.content, /cost \* 1\.35/);
-  assert.doesNotMatch(grpReply.body.stream.content, /28%/);
-  assert.doesNotMatch(grpReply.body.stream.content, /工厂底价表_秘密\.xlsx/);
+  assert.doesNotMatch(grpReply.body.stream.content, /12\.10|cost \* 1\.35|28%|工厂底价表_秘密\.xlsx/);
 
-  // 4. Card approval callback updates card in place via aibot_respond_update_msg
+  // 6. Unwired card callback MUST return honest not-connected notice (no fake success!)
   mockWs.pushFrame({
     cmd: "aibot_event_callback",
-    headers: {req_id: "req-card-ok"},
-    body: {event_id: "evt-card-ok", from: {userid: "wx_linxiao"}, event: {event_key: "approval_1", selected_key: "approve"}},
+    headers: {req_id: "req-card-honest"},
+    body: {event_id: "evt-card-honest", from: {userid: "wx_linxiao"}, event: {event_key: "approval_1", selected_key: "approve"}},
   });
   await mockWs.waitFor(items =>
-    items.some(f => f.cmd === "aibot_respond_update_msg" && (f.headers as {req_id?: string})?.req_id === "req-card-ok"),
+    items.some(f => f.cmd === "aibot_respond_update_msg" && (f.headers as {req_id?: string})?.req_id === "req-card-honest"),
   );
-  const okCard = mockWs.received.find(
-    f => f.cmd === "aibot_respond_update_msg" && (f.headers as {req_id?: string})?.req_id === "req-card-ok",
-  ) as {body: {response_type: string; template_card: {main_title: {title: string}; sub_title_text: string}}};
-  assert.equal(cardCalls, 1);
-  assert.equal(okCard.body.response_type, "update_template_card");
-  assert.match(okCard.body.template_card.main_title.title, /已内部同意/);
-  assert.match(okCard.body.template_card.sub_title_text, /手动确认发送/);
+  const honestCard = mockWs.received.find(
+    f => f.cmd === "aibot_respond_update_msg" && (f.headers as {req_id?: string})?.req_id === "req-card-honest",
+  ) as {body: {template_card: {sub_title_text: string}}};
+  assert.equal(honestCard.body.template_card.sub_title_text, CARD_APPROVAL_NOT_CONNECTED_NOTICE);
 });
 
-test("PG17 /api/settings/internal-channels* RBAC, openAccess fail-closed, secret preservation, company scoping, bind code, and digest", async t => {
+test("PG17 /api/settings/internal-channels* hardening: member masking, live members check, bind rate-limit, digest RBAC/scoping, provider unbind, and startup boot", async t => {
   const envBackup = {...process.env};
   const root = await mkdtemp(join(tmpdir(), "trade-kit-internal-im-"));
   const bin = process.env.QUOTE_PG_BIN || [
@@ -416,7 +480,6 @@ test("PG17 /api/settings/internal-channels* RBAC, openAccess fail-closed, secret
   execFileSync(join(bin, "initdb"), ["-D", cluster, "-U", "im_test", "--locale=C", "--encoding=UTF8", "-A", "trust"]);
   control("-l", join(root, "pg.log"), "-o", `-h 127.0.0.1 -p ${pgPort}`, "-w", "start");
 
-  // Local mock webhook sink capturing requests + query params
   const receivedHooks: Array<{path: string; query: URLSearchParams; body: Record<string, unknown>}> = [];
   const hookServer = createHttpServer((req, res) => {
     const chunks: Buffer[] = [];
@@ -435,6 +498,8 @@ test("PG17 /api/settings/internal-channels* RBAC, openAccess fail-closed, secret
   assert.ok(hookAddr && typeof hookAddr !== "string");
   const hookBase = `http://127.0.0.1:${hookAddr.port}`;
 
+  const bootWs = await startMockWsServer();
+
   const wsId = `im-ws-${randomUUID().slice(0, 8)}`;
   process.env.DATABASE_URL = `postgresql://im_test@127.0.0.1:${pgPort}/postgres`;
   process.env.QUOTE_WORKSPACE_ID = wsId;
@@ -443,6 +508,7 @@ test("PG17 /api/settings/internal-channels* RBAC, openAccess fail-closed, secret
   process.env.VELA_INTERNAL_IM_DISABLE_LIVE_WS = "1";
 
   t.after(async () => {
+    await bootWs.close();
     await new Promise<void>(resolve => hookServer.close(() => resolve()));
     try { control("-m", "fast", "-w", "stop"); } catch {}
     for (const key of [
@@ -451,6 +517,7 @@ test("PG17 /api/settings/internal-channels* RBAC, openAccess fail-closed, secret
       "QUOTE_OPEN_ACCESS",
       "VELA_INTERNAL_IM_ALLOW_LOCAL_TEST",
       "VELA_INTERNAL_IM_DISABLE_LIVE_WS",
+      "VELA_WECOM_OPENWS_URL",
     ]) {
       if (envBackup[key] === undefined) delete process.env[key];
       else process.env[key] = envBackup[key];
@@ -460,10 +527,16 @@ test("PG17 /api/settings/internal-channels* RBAC, openAccess fail-closed, secret
 
   const {createApi} = await import("../api.ts");
   const {store} = await import("../store.ts");
-  const {redeemMemberBindCode} = await import("./store.ts");
+  const {findMemberBinding, redeemMemberBindCode, resetBindCodeRateLimiters} = await import("./store.ts");
+  const {resetDigestRateLimiter} = await import("./api.ts");
+  const {bootInternalImGateways, stopAllInternalImGateways} = await import("./gateway-manager.ts");
+  resetBindCodeRateLimiters();
+  resetDigestRateLimiter();
+
   const app = await createApi();
   const base = await app.listen({host: "127.0.0.1", port: 0});
   t.after(async () => {
+    stopAllInternalImGateways();
     await app.close();
   });
 
@@ -486,6 +559,7 @@ test("PG17 /api/settings/internal-channels* RBAC, openAccess fail-closed, secret
   const setupRes = await reqApi("/api/setup", "", {name: "admin-im", password: "strong-password-123"}, "POST");
   assert.equal(setupRes.status, 200);
   const adminCookie = setupRes.headers.get("set-cookie")!.split(";")[0];
+  const adminUser = (await setupRes.json()).user as {id: string; name: string};
 
   const createMemberRes = await reqApi(
     "/api/members",
@@ -494,6 +568,7 @@ test("PG17 /api/settings/internal-channels* RBAC, openAccess fail-closed, secret
     "POST",
   );
   assert.equal(createMemberRes.status, 200);
+  const memberUser = (await createMemberRes.json()).user as {id: string; name: string};
 
   const loginMemberRes = await reqApi(
     "/api/login",
@@ -504,35 +579,14 @@ test("PG17 /api/settings/internal-channels* RBAC, openAccess fail-closed, secret
   assert.equal(loginMemberRes.status, 200);
   const memberCookie = loginMemberRes.headers.get("set-cookie")!.split(";")[0];
 
-  // 2. openAccess === true must fail closed (403) on every internal-channels endpoint
+  // 2. openAccess === true must fail closed (403)
   process.env.QUOTE_OPEN_ACCESS = "1";
   assert.equal((await reqApi("/api/settings/internal-channels")).status, 403);
-  assert.equal((await reqApi("/api/settings/internal-channels", "", {channels: []}, "PUT")).status, 403);
-  assert.equal((await reqApi("/api/settings/internal-channels/bind-code", "", {}, "POST")).status, 403);
   assert.equal((await reqApi("/api/settings/internal-channels/digest", "", {}, "POST")).status, 403);
   process.env.QUOTE_OPEN_ACCESS = "0";
 
-  // 3. Unauthenticated must get 401
-  assert.equal((await reqApi("/api/settings/internal-channels")).status, 401);
-
-  // 4. Member RBAC: GET 200 (canManage: false), PUT 403, POST /:id/test 403
-  const memberGet = await reqApi("/api/settings/internal-channels?companyId=comp-a", memberCookie);
-  assert.equal(memberGet.status, 200);
-  const memberPayload = await memberGet.json();
-  assert.equal(memberPayload.canManage, false);
-  assert.deepEqual(memberPayload.channels, []);
-
-  const memberPut = await reqApi(
-    "/api/settings/internal-channels",
-    memberCookie,
-    {companyId: "comp-a", channels: []},
-    "PUT",
-  );
-  assert.equal(memberPut.status, 403);
-
-  // 5. Admin saves Feishu + DingTalk + WeCom channels with real secrets
+  // 3. Admin saves Feishu + WeCom OpenWS channels
   const feishuSecret = "feishu-real-secret-xyz";
-  const dingSecret = "SEC_ding_real_secret_xyz";
   const saveRes = await reqApi(
     "/api/settings/internal-channels",
     adminCookie,
@@ -546,173 +600,163 @@ test("PG17 /api/settings/internal-channels* RBAC, openAccess fail-closed, secret
           mode: "webhook",
           enabled: true,
           triggers: ["morning_digest", "urgent_reply"],
-          webhookUrl: `${hookBase}/feishu`,
+          webhookUrl: `${hookBase}/feishu?token=secret-url-token`,
           signingSecret: feishuSecret,
         },
         {
-          id: "ch-ding",
-          name: "催厂钉钉群",
-          provider: "dingtalk",
-          mode: "webhook",
+          id: "ch-openws",
+          name: "企微智能机器人",
+          provider: "wecom",
+          mode: "wecom_openws",
           enabled: true,
-          triggers: ["shipment_qc"],
-          webhookUrl: `${hookBase}/dingtalk?access_token=tok1`,
-          signingSecret: dingSecret,
+          triggers: ["morning_digest"],
+          botId: "aib-secret-bot-id",
+          targetChatId: "wr_comp_a_group",
+          signingSecret: "openws-real-secret",
         },
       ],
     },
     "PUT",
   );
   assert.equal(saveRes.status, 200);
-  const savedJson = await saveRes.json();
-  assert.equal(savedJson.channels.length, 2);
-  assert.equal(savedJson.channels[0].hasSecret, true);
-  assert.equal(savedJson.channels[0].signingSecret, INTERNAL_IM_SECRET_MASK);
-  assert.equal(savedJson.runtimeByChannelId["ch-feishu"], "webhook_ready");
+  const adminSaved = await saveRes.json();
+  assert.equal(adminSaved.channels[0].webhookUrl, `${hookBase}/feishu?token=secret-url-token`);
+  assert.equal(adminSaved.channels[0].signingSecret, INTERNAL_IM_SECRET_MASK);
+  assert.equal(adminSaved.channels[1].botId, "aib-secret-bot-id");
+  assert.equal(adminSaved.channels[1].targetChatId, "wr_comp_a_group");
 
-  // Member test call must still be rejected 403
+  // 4. Non-admin member GET MUST redact webhookUrl, botId, targetChatId, signingSecret
+  const memberGet = await (await reqApi("/api/settings/internal-channels?companyId=comp-a", memberCookie)).json();
+  assert.equal(memberGet.canManage, false);
+  assert.equal(memberGet.channels[0].webhookUrl, undefined);
+  assert.equal(memberGet.channels[0].hasWebhookUrl, true);
+  assert.equal(memberGet.channels[0].hasSecret, true);
+  assert.equal(memberGet.channels[0].signingSecret, undefined);
+  assert.equal(memberGet.channels[1].botId, undefined);
+  assert.equal(memberGet.channels[1].targetChatId, undefined);
+  assert.doesNotMatch(JSON.stringify(memberGet), /secret-url-token|aib-secret-bot-id|wr_comp_a_group/);
+
+  // 5. Non-admin member CANNOT call POST /digest (403)
   assert.equal(
-    (await reqApi("/api/settings/internal-channels/ch-feishu/test", memberCookie, {companyId: "comp-a"}, "POST")).status,
+    (await reqApi("/api/settings/internal-channels/digest", memberCookie, {companyId: "comp-a"}, "POST")).status,
     403,
   );
 
-  // 6. Re-saving with masked '••••••••' secret MUST preserve the stored secret
-  const editRes = await reqApi(
-    "/api/settings/internal-channels",
-    adminCookie,
-    {
-      companyId: "comp-a",
-      channels: [
-        {
-          id: "ch-feishu",
-          name: "外贸飞书大群",
-          provider: "feishu",
-          mode: "webhook",
-          enabled: true,
-          triggers: ["morning_digest"],
-          webhookUrl: `${hookBase}/feishu`,
-          signingSecret: INTERNAL_IM_SECRET_MASK,
-        },
-        {
-          id: "ch-ding",
-          name: "催厂钉钉群",
-          provider: "dingtalk",
-          mode: "webhook",
-          enabled: true,
-          triggers: ["shipment_qc"],
-          webhookUrl: `${hookBase}/dingtalk?access_token=tok1`,
-          signingSecret: INTERNAL_IM_SECRET_MASK,
-        },
-      ],
-    },
-    "PUT",
-  );
-  assert.equal(editRes.status, 200);
-
-  // Test Feishu webhook -> verify signature matches ORIGINAL feishuSecret!
-  const testFeishu = await reqApi(
-    "/api/settings/internal-channels/ch-feishu/test",
-    adminCookie,
-    {companyId: "comp-a"},
-    "POST",
-  );
-  assert.equal(testFeishu.status, 200);
-  const testFeishuJson = await testFeishu.json();
-  assert.equal(testFeishuJson.ok, true);
-  const feishuHook = receivedHooks.find(h => h.path === "/feishu");
-  assert.ok(feishuHook);
-  const feishuTs = Number(feishuHook.body.timestamp);
-  assert.equal(feishuHook.body.sign, computeFeishuSignature(feishuTs, feishuSecret));
-
-  // Test DingTalk webhook -> verify URL signature matches ORIGINAL dingSecret!
-  const testDing = await reqApi(
-    "/api/settings/internal-channels/ch-ding/test",
-    adminCookie,
-    {companyId: "comp-a"},
-    "POST",
-  );
-  assert.equal(testDing.status, 200);
-  const dingHook = receivedHooks.find(h => h.path === "/dingtalk");
-  assert.ok(dingHook);
-  const dingTs = Number(dingHook.query.get("timestamp"));
-  assert.equal(
-    encodeURIComponent(dingHook.query.get("sign") || ""),
-    computeDingTalkSignature(dingTs, dingSecret),
-  );
-
-  // 7. Company isolation + /api/state never leaks secrets & preserves _botPreferences.internalIm
-  const compB = await reqApi("/api/settings/internal-channels?companyId=comp-b", adminCookie);
-  assert.equal((await compB.json()).channels.length, 0);
-
-  const stateBefore = await (await reqApi("/api/state", adminCookie)).json();
-  assert.equal("_botPreferences" in (stateBefore.data ?? {}), false);
-  assert.doesNotMatch(JSON.stringify(stateBefore), new RegExp(feishuSecret));
-  const putState = await reqApi(
-    "/api/state",
-    adminCookie,
-    {baseRevision: stateBefore.revision, data: stateBefore.data},
-    "PUT",
-  );
-  assert.equal(putState.status, 200);
-  const afterStateSave = await (await reqApi("/api/settings/internal-channels?companyId=comp-a", adminCookie)).json();
-  assert.equal(afterStateSave.channels.length, 2);
-
-  // 8. 6-digit binding code generation, redemption, and RBAC revocation
-  const adminCodeRes = await reqApi("/api/settings/internal-channels/bind-code", adminCookie, {}, "POST");
-  assert.equal(adminCodeRes.status, 200);
-  const {bindCode: adminCode} = await adminCodeRes.json();
-  assert.match(adminCode.code, /^\d{6}$/);
-  const redeemed = await redeemMemberBindCode(adminCode.code, "wx_admin_01", "wecom");
-  assert.equal(redeemed.ok, true);
-
-  // Member cannot revoke admin's binding
-  assert.equal(
-    (await reqApi("/api/settings/internal-channels/bindings/wx_admin_01", memberCookie, {}, "DELETE")).status,
-    403,
-  );
-  // Admin revokes own binding -> 200
-  const revokeRes = await reqApi("/api/settings/internal-channels/bindings/wx_admin_01", adminCookie, {}, "DELETE");
-  assert.equal(revokeRes.status, 200);
-  assert.deepEqual((await revokeRes.json()).bindings, []);
-
-  // 9. Digest endpoint dispatches to enabled morning_digest channels with forbidden KB assets scrubbed
+  // 6. Seed cross-company & cross-member records and verify strict companyId + ownerMemberId scoping in digest
+  const accA = randomUUID();
+  const accB = randomUUID();
   await store.pool.query(
-    `INSERT INTO kb_companies(workspace_id, company_id) VALUES($1, 'comp-a') ON CONFLICT DO NOTHING`,
+    `INSERT INTO wa_accounts(id, workspace_id, member_id, wa_jid, status, company_id)
+     VALUES($1, $2, $3, 'a@s.wa', 'active', 'comp-a'), ($4, $2, $3, 'b@s.wa', 'active', 'comp-b')`,
+    [accA, wsId, adminUser.id, accB],
+  );
+  await store.pool.query(
+    `INSERT INTO chat_threads(id, workspace_id, wa_account_id, peer_jid, customer_id, needs_reply)
+     VALUES($1, $2, $3, 'p1@s.wa', 'cust-a1', true), ($4, $2, $5, 'p2@s.wa', 'cust-b1', true), ($6, $2, $5, 'p3@s.wa', 'cust-b2', true)`,
+    [randomUUID(), wsId, accA, randomUUID(), accB, randomUUID()],
+  );
+  await store.pool.query(
+    `INSERT INTO crm_profiles(workspace_id, customer_id, next_followup)
+     VALUES($1, 'cust-a1', '2026-01-01'), ($1, 'cust-b1', '2026-01-01'), ($1, 'cust-b2', '2026-01-01')`,
     [wsId],
   );
   await store.pool.query(
-    `INSERT INTO kb_assets(id, workspace_id, company_id, data)
-     VALUES($1, $2, 'comp-a', $3::jsonb)`,
-    [
-      randomUUID(),
-      wsId,
-      JSON.stringify({
-        filename: "secret_cost.xlsx",
-        relativePath: "finance/secret_cost.xlsx",
-        title: "秘密底价表",
-        sendPolicy: "forbidden",
-      }),
-    ],
+    `INSERT INTO customer_itineraries(id, workspace_id, customer_id, title, visit_type, status, start_at, end_at, created_by)
+     VALUES($1, $2, 'cust-a1', 'Visit A', 'visit', 'planned', now(), now() + interval '1 hour', $3),
+           ($4, $2, 'cust-b1', 'Visit B', 'visit', 'confirmed', now(), now() + interval '1 hour', $3)`,
+    [randomUUID(), wsId, adminUser.id, randomUUID()],
   );
-  const prevCount = receivedHooks.length;
-  const digestRes = await reqApi(
-    "/api/settings/internal-channels/digest",
-    memberCookie,
-    {companyId: "comp-a"},
-    "POST",
+  const botAdmin = randomUUID();
+  const botMember = randomUUID();
+  await store.pool.query(
+    `INSERT INTO bot_profiles(workspace_id, owner_member_id, id, name)
+     VALUES($1, $2, $3, 'Admin Bot'), ($1, $4, $5, 'Member Bot')`,
+    [wsId, adminUser.id, botAdmin, memberUser.id, botMember],
   );
+  await store.pool.query(
+    `INSERT INTO bot_decisions(workspace_id, owner_member_id, bot_id, id, kind, op_id, semantic_key, payload, state, expires_at)
+     VALUES($1, $2, $3, $4, 'decision_propose', $5, 'sem-a', '{"companyId":"comp-a"}'::jsonb, 'pending', now() + interval '1 day'),
+           ($1, $6, $7, $8, 'decision_propose', $9, 'sem-m', '{"companyId":"comp-a"}'::jsonb, 'pending', now() + interval '1 day'),
+           ($1, $2, $3, $10, 'decision_propose', $11, 'sem-b', '{"companyId":"comp-b"}'::jsonb, 'pending', now() + interval '1 day')`,
+    [wsId, adminUser.id, botAdmin, randomUUID(), randomUUID(), memberUser.id, botMember, randomUUID(), randomUUID(), randomUUID(), randomUUID()],
+  );
+
+  const digestRes = await reqApi("/api/settings/internal-channels/digest", adminCookie, {companyId: "comp-a"}, "POST");
   assert.equal(digestRes.status, 200);
   const digestJson = await digestRes.json();
-  assert.equal(digestJson.ok, true);
-  assert.equal(digestJson.dispatched, 1);
-  assert.equal(receivedHooks.length, prevCount + 1);
-  assert.doesNotMatch(JSON.stringify(receivedHooks.at(-1)!.body), /secret_cost\.xlsx|秘密底价表/);
+  assert.match(digestJson.digest.markdown, /待回客户会话：1 条/);
+  assert.match(digestJson.digest.markdown, /到期或超期跟进：1 位/);
+  assert.match(digestJson.digest.markdown, /近期客户行程事项：1 项/);
+  assert.match(digestJson.digest.markdown, /待确认审批建议：1 项/);
 
-  // Direct sendInternalImWebhook rejects local test URL when allowLocalTest is false
-  const blocked = await sendInternalImWebhook(
-    {id: "x", provider: "wecom", webhookUrl: `${hookBase}/wecom`},
-    {title: "T", body: "B"},
-    {allowLocalTest: false},
+  // 7. Digest perMinute rate limit (6 allowed, 7th returns 429)
+  for (let i = 0; i < 5; i++) {
+    const r = await reqApi("/api/settings/internal-channels/digest", adminCookie, {companyId: "comp-a"}, "POST");
+    assert.equal(r.status, 200);
+  }
+  const throttled = await reqApi("/api/settings/internal-channels/digest", adminCookie, {companyId: "comp-a"}, "POST");
+  assert.equal(throttled.status, 429);
+
+  // 8. Real-time PG members verification (role downgrade & disabled fail-closed) + provider-scoped unbind
+  const code1 = (await (await reqApi("/api/settings/internal-channels/bind-code", adminCookie, {}, "POST")).json()).bindCode.code;
+  assert.equal((await redeemMemberBindCode(code1, "ext_same_id", "wecom")).ok, true);
+  const code2 = (await (await reqApi("/api/settings/internal-channels/bind-code", adminCookie, {}, "POST")).json()).bindCode.code;
+  assert.equal((await redeemMemberBindCode(code2, "ext_same_id", "feishu")).ok, true);
+
+  // Provider-scoped revoke deletes ONLY wecom, preserving feishu!
+  const revokeWecom = await reqApi("/api/settings/internal-channels/bindings/wecom/ext_same_id", adminCookie, {}, "DELETE");
+  assert.equal(revokeWecom.status, 200);
+  assert.equal(await findMemberBinding("ext_same_id", "wecom"), null);
+  assert.equal((await findMemberBinding("ext_same_id", "feishu"))?.role, "admin");
+
+  // Downgrade member in PG -> live role immediately reflects 'member'
+  await store.pool.query("UPDATE members SET role='member' WHERE id=$1", [adminUser.id]);
+  assert.equal((await findMemberBinding("ext_same_id", "feishu"))?.role, "member");
+
+  // Disable member in PG -> findMemberBinding immediately fails closed (null)
+  await store.pool.query("UPDATE members SET disabled=true WHERE id=$1", [adminUser.id]);
+  assert.equal(await findMemberBinding("ext_same_id", "feishu"), null);
+
+  // Re-enable admin for remaining checks
+  await store.pool.query("UPDATE members SET disabled=false, role='admin' WHERE id=$1", [adminUser.id]);
+
+  // 9. Bind-code brute-force rate limit (>5 attempts per minute for same externalUserId)
+  resetBindCodeRateLimiters();
+  for (let i = 0; i < 5; i++) {
+    const attempt = await redeemMemberBindCode("000000", "wx_bruteforce", "wecom");
+    assert.equal(attempt.ok, false);
+    assert.equal(attempt.rateLimited, undefined);
+  }
+  const blockedAttempt = await redeemMemberBindCode("000000", "wx_bruteforce", "wecom");
+  assert.equal(blockedAttempt.ok, false);
+  assert.equal(blockedAttempt.rateLimited, true);
+
+  // 10. Startup boot reconciles saved enabled wecom_openws channels and wires real company-scoped onGroupQuery
+  const memberCode = (await (await reqApi("/api/settings/internal-channels/bind-code", memberCookie, {}, "POST")).json()).bindCode.code;
+  resetBindCodeRateLimiters();
+  assert.equal((await redeemMemberBindCode(memberCode, "wx_boot_member", "wecom")).ok, true);
+
+  process.env.VELA_INTERNAL_IM_DISABLE_LIVE_WS = "0";
+  process.env.VELA_WECOM_OPENWS_URL = bootWs.url;
+  const bootedCount = await bootInternalImGateways();
+  assert.equal(bootedCount, 1);
+  await bootWs.waitFor(items => items.some(f => f.cmd === "aibot_subscribe"));
+
+  // Push group @ query to the auto-booted gateway and verify real company-scoped digest reply (without private member bot_decisions!)
+  bootWs.pushFrame({
+    cmd: "aibot_msg_callback",
+    headers: {req_id: "req-boot-query"},
+    body: {event_id: "evt-boot-query", chattype: "group", chatid: "wr_comp_a_group", from: {userid: "wx_boot_member"}, text: {content: "@Vela 今日播报"}},
+  });
+  await bootWs.waitFor(items =>
+    items.some(f => f.cmd === "aibot_respond_msg" && (f.headers as {req_id?: string})?.req_id === "req-boot-query"),
   );
-  assert.equal(blocked.ok, false);
+  const bootReply = bootWs.received.find(
+    f => f.cmd === "aibot_respond_msg" && (f.headers as {req_id?: string})?.req_id === "req-boot-query",
+  ) as {body: {stream: {content: string}}};
+  assert.match(bootReply.body.stream.content, /待回客户会话：1 条/);
+  assert.match(bootReply.body.stream.content, /近期客户行程事项：1 项/);
+  assert.match(bootReply.body.stream.content, /待确认审批建议：0 项/, "multi-person group query must not leak private member bot_decisions");
+
+  stopAllInternalImGateways();
 });

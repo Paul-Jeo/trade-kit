@@ -1,5 +1,6 @@
 import {createHmac} from "node:crypto";
 import {
+  composeMarkdownWithTitle,
   redactInternalImGroupText,
   validateInternalWebhookUrl,
   type InternalImProvider,
@@ -91,7 +92,7 @@ export function buildWeComWebhookPayload(message: InternalImOutboundMessage): Re
     };
   }
   const detailLines = clean.details.map(item => `> ${item.key}：${item.value}`);
-  const content = [`### ${clean.title}`, clean.body, ...detailLines].filter(Boolean).join("\n");
+  const content = composeMarkdownWithTitle(clean.title, clean.body, detailLines, "\n");
   return {
     msgtype: "markdown",
     markdown: {content},
@@ -104,8 +105,12 @@ export function buildFeishuWebhookPayload(
   timestampSec = Math.floor(Date.now() / 1000),
 ): Record<string, unknown> {
   const clean = redactOutbound(message);
+  const headingPrefix = `### ${clean.title}`;
+  const strippedBody = clean.body.startsWith(`${headingPrefix}\n`)
+    ? clean.body.slice(headingPrefix.length + 1).trim()
+    : clean.body;
   const detailLines = clean.details.map(item => `**${item.key}**：${item.value}`);
-  const mdBody = [clean.body, ...detailLines].filter(Boolean).join("\n");
+  const mdBody = [strippedBody, ...detailLines].filter(Boolean).join("\n");
   const payload: Record<string, unknown> = {
     msg_type: "interactive",
     card: {
@@ -133,7 +138,7 @@ export function buildFeishuWebhookPayload(
 export function buildDingTalkWebhookPayload(message: InternalImOutboundMessage): Record<string, unknown> {
   const clean = redactOutbound(message);
   const detailLines = clean.details.map(item => `- **${item.key}**：${item.value}`);
-  const text = [`### ${clean.title}`, clean.body, ...detailLines].filter(Boolean).join("\n\n");
+  const text = composeMarkdownWithTitle(clean.title, clean.body, detailLines, "\n\n");
   if (message.kind === "card" && message.actionUrl) {
     return {
       msgtype: "actionCard",
@@ -265,6 +270,7 @@ async function postWebhookJson(
       method: "POST",
       headers: {"Content-Type": "application/json; charset=utf-8"},
       body: JSON.stringify(payload),
+      redirect: "error",
       signal: AbortSignal.timeout(timeoutMs),
     });
   } catch (error) {

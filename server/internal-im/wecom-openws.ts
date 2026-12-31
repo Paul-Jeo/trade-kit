@@ -1,6 +1,9 @@
 import {randomUUID} from "node:crypto";
 import {
+  CARD_APPROVAL_NOT_CONNECTED_NOTICE,
+  OPENWS_MISSING_CHATID_NOTICE,
   UNBOUND_USER_NOTICE,
+  composeMarkdownWithTitle,
   parseBindCommand,
   redactInternalImGroupText,
   type InternalImMemberBinding,
@@ -16,7 +19,7 @@ export interface InternalChannelAdapter {
   start(): void;
   stop(): void;
   getStatus(): InternalImRuntimeStatus;
-  send(message: InternalImOutboundMessage): Promise<InternalImSendResult>;
+  send(message: InternalImOutboundMessage, options?: {chatId?: string}): Promise<InternalImSendResult>;
 }
 
 export interface WeComOpenWsQueryInput {
@@ -44,10 +47,12 @@ export interface WeComOpenWsClientOptions {
   id: string;
   botId: string;
   secret: string;
+  targetChatId?: string;
   endpointUrl?: string;
   pingIntervalMs?: number;
   baseReconnectMs?: number;
   maxReconnectMs?: number;
+  sendAckTimeoutMs?: number;
   idempotencyGuard?: IdempotencyGuard;
   forbiddenRefsProvider?: () => Promise<string[]>;
   onVerifyBindCode?: (code: string, externalUserId: string) => Promise<{ok: boolean; message: string}>;
@@ -65,6 +70,11 @@ interface OpenWsFrame {
   errmsg?: string;
 }
 
+interface PendingSendAck {
+  timer: ReturnType<typeof setTimeout>;
+  resolve: (result: InternalImSendResult) => void;
+}
+
 const DEFAULT_WECOM_OPENWS_ENDPOINT = "wss://openws.work.weixin.qq.com";
 
 export class WeComOpenWsClient implements InternalChannelAdapter {
@@ -73,10 +83,12 @@ export class WeComOpenWsClient implements InternalChannelAdapter {
 
   private readonly botId: string;
   private readonly secret: string;
+  private readonly targetChatId: string;
   private readonly endpointUrl: string;
   private readonly pingIntervalMs: number;
   private readonly baseReconnectMs: number;
   private readonly maxReconnectMs: number;
+  private readonly sendAckTimeoutMs: number;
   private readonly idempotency: IdempotencyGuard;
   private readonly options: WeComOpenWsClientOptions;
 
@@ -87,15 +99,19 @@ export class WeComOpenWsClient implements InternalChannelAdapter {
   private stopped = true;
   private status: InternalImRuntimeStatus = "disconnected";
   private subscribeReqId = "";
+  private lastError = "";
+  private readonly pendingSends = new Map<string, PendingSendAck>();
 
   constructor(options: WeComOpenWsClientOptions) {
     this.id = options.id;
     this.botId = options.botId;
     this.secret = options.secret;
+    this.targetChatId = options.targetChatId?.trim() ?? "";
     this.endpointUrl = options.endpointUrl || DEFAULT_WECOM_OPENWS_ENDPOINT;
     this.pingIntervalMs = Math.max(50, options.pingIntervalMs ?? 30_000);
     this.baseReconnectMs = Math.max(50, options.baseReconnectMs ?? 1_000);
     this.maxReconnectMs = Math.max(this.baseReconnectMs, options.maxReconnectMs ?? 30_000);
+    this.sendAckTimeoutMs = Math.max(100, options.sendAckTimeoutMs ?? 5_000);
     this.idempotency = options.idempotencyGuard ?? new IdempotencyGuard();
     this.options = options;
   }
@@ -110,15 +126,21 @@ export class WeComOpenWsClient implements InternalChannelAdapter {
     return this.status;
   }
 
+  getLastError(): string {
+    return this.lastError;
+  }
+
   start(): void {
     if (!this.stopped) return;
     this.stopped = false;
+    this.lastError = "";
     this.connect();
   }
 
   stop(): void {
     this.stopped = true;
     this.clearTimers();
+    this.failAllPendingSends("长连接已停止，未能确认投递回执");
     const socket = this.ws;
     this.ws = null;
     if (socket) {
@@ -139,6 +161,14 @@ export class WeComOpenWsClient implements InternalChannelAdapter {
     if (this.reconnectTimer) {
       clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
+    }
+  }
+
+  private failAllPendingSends(detail: string): void {
+    for (const [reqId, pending] of this.pendingSends.entries()) {
+      clearTimeout(pending.timer);
+      this.pendingSends.delete(reqId);
+      pending.resolve({ok: false, status: 503, detail});
     }
   }
 
@@ -207,6 +237,7 @@ export class WeComOpenWsClient implements InternalChannelAdapter {
     socket.addEventListener("close", () => {
       if (this.ws === socket) this.ws = null;
       this.clearTimers();
+      this.failAllPendingSends("长连接已断开，未能确认投递回执");
       this.setStatus("disconnected");
       if (!this.stopped) this.scheduleReconnect();
     });
@@ -230,14 +261,54 @@ export class WeComOpenWsClient implements InternalChannelAdapter {
   }
 
   private handleInboundFrame(frame: OpenWsFrame): void {
-    const reqId = frame.headers?.req_id || randomUUID();
-    if (
-      frame.cmd === "aibot_subscribe_ack" ||
-      (frame.headers?.req_id && frame.headers.req_id === this.subscribeReqId && (frame.errcode ?? 0) === 0)
-    ) {
-      this.setStatus("connected");
+    const incomingReqId = frame.headers?.req_id;
+
+    // 1. Resolve pending outbound aibot_send_msg ACK frames by matching req_id
+    if (incomingReqId && this.pendingSends.has(incomingReqId)) {
+      const pending = this.pendingSends.get(incomingReqId)!;
+      clearTimeout(pending.timer);
+      this.pendingSends.delete(incomingReqId);
+      const errcode = typeof frame.errcode === "number" ? frame.errcode : 0;
+      if (errcode === 0) {
+        pending.resolve({ok: true, status: 200, detail: "已通过长连接推送并收到回执"});
+      } else {
+        pending.resolve({
+          ok: false,
+          status: 502,
+          detail: `企微长连接投递失败 (${errcode})：${frame.errmsg || "未知错误"}`,
+        });
+      }
       return;
     }
+
+    // 2. Enforce (errcode ?? 0) === 0 strictly on aibot_subscribe_ack and matching subscribe req_id
+    const isSubscribeAck =
+      frame.cmd === "aibot_subscribe_ack" ||
+      (Boolean(incomingReqId) && incomingReqId === this.subscribeReqId);
+    if (isSubscribeAck) {
+      const errcode = typeof frame.errcode === "number" ? frame.errcode : 0;
+      if (errcode === 0) {
+        this.lastError = "";
+        this.setStatus("connected");
+      } else {
+        this.lastError = `订阅鉴权失败 (${errcode})：${frame.errmsg || "请检查 BotID 与 Secret"}`;
+        this.stopped = true;
+        this.clearTimers();
+        this.failAllPendingSends(this.lastError);
+        this.setStatus("disconnected");
+        const socket = this.ws;
+        this.ws = null;
+        if (socket) {
+          try {
+            socket.close(1008, "subscribe auth failed");
+          } catch {
+            /* ignore close race */
+          }
+        }
+      }
+      return;
+    }
+
     if (frame.cmd === "pong") {
       return;
     }
@@ -245,6 +316,7 @@ export class WeComOpenWsClient implements InternalChannelAdapter {
       return;
     }
 
+    const reqId = incomingReqId || randomUUID();
     // Fast <300ms ACK before async processing to prevent duplicate platform retries.
     this.sendFrame({
       cmd: "aibot_ack",
@@ -257,7 +329,7 @@ export class WeComOpenWsClient implements InternalChannelAdapter {
     const dedupeKey = String(
       body.event_id ??
       body.msgid ??
-      frame.headers?.req_id ??
+      incomingReqId ??
       `${frame.cmd}:${JSON.stringify(body).slice(0, 128)}`,
     );
     if (!this.idempotency.tryAcquire(dedupeKey)) {
@@ -387,12 +459,12 @@ export class WeComOpenWsClient implements InternalChannelAdapter {
     const taskId = String(body.task_id ?? eventObj?.task_id ?? "");
 
     try {
-      const result = this.options.onCardAction
+      const result: WeComOpenWsCardActionResult = this.options.onCardAction
         ? await this.options.onCardAction({binding, eventKey, actionKey, taskId, rawBody: body})
         : {
-            title: "已记录内部审批意见",
+            title: "卡片直批尚未接入待办落库",
             desc: `处理人：${binding.displayName}`,
-            statusText: "状态已更新；外部客户消息需在 Vela 聊天工作台人工确认后发送，不会自动外发。",
+            statusText: CARD_APPROVAL_NOT_CONNECTED_NOTICE,
           };
       const forbiddenRefs = this.options.forbiddenRefsProvider
         ? await this.options.forbiddenRefsProvider().catch(() => [])
@@ -411,9 +483,24 @@ export class WeComOpenWsClient implements InternalChannelAdapter {
     }
   }
 
-  async send(message: InternalImOutboundMessage): Promise<InternalImSendResult> {
+  async send(
+    message: InternalImOutboundMessage,
+    options?: {chatId?: string},
+  ): Promise<InternalImSendResult> {
     if (this.status !== "connected") {
-      return {ok: false, status: 503, detail: "企业微信智能机器人长连接尚未在线"};
+      return {
+        ok: false,
+        status: 503,
+        detail: this.lastError || "企业微信智能机器人长连接尚未在线",
+      };
+    }
+    const chatId = (options?.chatId ?? this.targetChatId).trim();
+    if (!chatId) {
+      return {
+        ok: false,
+        status: 400,
+        detail: OPENWS_MISSING_CHATID_NOTICE,
+      };
     }
     const safeTitle = redactInternalImGroupText(message.title, {
       isPrivateAdminSession: message.isPrivateAdminSession === true,
@@ -423,18 +510,31 @@ export class WeComOpenWsClient implements InternalChannelAdapter {
       isPrivateAdminSession: message.isPrivateAdminSession === true,
       forbiddenRefs: message.forbiddenRefs,
     });
-    const sent = this.sendFrame({
-      cmd: "aibot_send_msg",
-      headers: {req_id: randomUUID()},
-      body: {
-        msgtype: "markdown",
-        markdown: {
-          content: `### ${safeTitle}\n${safeBody}`,
+    const content = composeMarkdownWithTitle(safeTitle, safeBody, [], "\n");
+    const reqId = randomUUID();
+
+    return new Promise<InternalImSendResult>(resolve => {
+      const timer = setTimeout(() => {
+        this.pendingSends.delete(reqId);
+        resolve({ok: false, status: 504, detail: "等待企微长连接回执超时"});
+      }, this.sendAckTimeoutMs);
+      timer.unref?.();
+      this.pendingSends.set(reqId, {timer, resolve});
+
+      const sent = this.sendFrame({
+        cmd: "aibot_send_msg",
+        headers: {req_id: reqId},
+        body: {
+          chatid: chatId,
+          msgtype: "markdown",
+          markdown: {content},
         },
-      },
+      });
+      if (!sent) {
+        clearTimeout(timer);
+        this.pendingSends.delete(reqId);
+        resolve({ok: false, status: 503, detail: "长连接通道不可写"});
+      }
     });
-    return sent
-      ? {ok: true, status: 200, detail: "已通过长连接推送"}
-      : {ok: false, status: 503, detail: "长连接通道不可写"};
   }
 }

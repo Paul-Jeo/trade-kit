@@ -9402,10 +9402,11 @@ test('PAUL-44 internal IM channels settings: add WeCom/Feishu, bind code, test c
   await panel.waitFor();
   await panel.getByText('暂未配置内部协同通道').waitFor();
 
-  // 1. Add WeCom Webhook channel
+  // 1. Add WeCom Webhook channel (and verify unwired approval_card checkbox is disabled)
   await panel.getByRole('button', {name: '添加通道'}).click();
   const dialog = page.getByRole('dialog', {name: '添加内部协同通道'});
   await dialog.waitFor();
+  assert.equal(await dialog.getByLabel('待办卡片提醒（远程直批下期开放）').isDisabled(), true);
   await dialog.getByLabel(/通道名称/).fill('外贸企微群');
   await dialog.getByLabel(/Webhook 地址/).fill('https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=wecom-key-01');
   await dialog.getByRole('button', {name: '保存通道'}).click();

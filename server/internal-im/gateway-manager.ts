@@ -1,8 +1,14 @@
-import type {InternalImRuntimeStatus} from "../../src/internal-im-domain.ts";
+import {
+  buildRedactedDigestSummary,
+  type InternalImRuntimeStatus,
+} from "../../src/internal-im-domain.ts";
 import {openAccess} from "../auth.ts";
+import {workspaceId as defaultWorkspaceId} from "../store.ts";
 import {
   collectForbiddenAssetRefs,
+  collectWorkspaceDigestMetrics,
   findMemberBinding,
+  loadAllInternalImCompanyChannels,
   redeemMemberBindCode,
   type InternalImStoredChannel,
 } from "./store.ts";
@@ -20,7 +26,7 @@ function channelKey(workspaceId: string, companyId: string, channelId: string): 
 }
 
 function clientFingerprint(ch: InternalImStoredChannel, endpoint: string): string {
-  return `${ch.botId ?? ""}:${ch.signingSecret ?? ""}:${endpoint}`;
+  return `${ch.botId ?? ""}:${ch.signingSecret ?? ""}:${ch.targetChatId ?? ""}:${endpoint}`;
 }
 
 export function stopAllInternalImGateways(): void {
@@ -34,6 +40,7 @@ export function reconcileInternalImGateways(
   workspaceId: string,
   companyId: string,
   channels: readonly InternalImStoredChannel[],
+  companyName = "",
 ): void {
   if (openAccess()) {
     stopAllInternalImGateways();
@@ -73,13 +80,41 @@ export function reconcileInternalImGateways(
       id: ch.id,
       botId: ch.botId!,
       secret: ch.signingSecret!,
+      targetChatId: ch.targetChatId,
       endpointUrl: endpoint,
-      forbiddenRefsProvider: () => collectForbiddenAssetRefs(),
+      forbiddenRefsProvider: () => collectForbiddenAssetRefs(companyId),
       onVerifyBindCode: (code, extId) => redeemMemberBindCode(code, extId, "wecom"),
       onLookupBinding: extId => findMemberBinding(extId, "wecom"),
+      onGroupQuery: async ({binding, isGroup}) => {
+        const {metrics, forbiddenRefs} = await collectWorkspaceDigestMetrics(companyId, {
+          ownerMemberId: isGroup ? undefined : binding.userId,
+        });
+        const digest = buildRedactedDigestSummary(metrics, {
+          isPrivateAdminSession: !isGroup && binding.role === "admin",
+          companyName,
+          forbiddenRefs,
+        });
+        return digest.markdown;
+      },
     });
     clients.set(key, {fingerprint: fp, client});
     client.start();
+  }
+}
+
+export async function bootInternalImGateways(): Promise<number> {
+  if (openAccess() || process.env.VELA_INTERNAL_IM_DISABLE_LIVE_WS === "1") {
+    if (openAccess()) stopAllInternalImGateways();
+    return 0;
+  }
+  try {
+    const groups = await loadAllInternalImCompanyChannels();
+    for (const group of groups) {
+      reconcileInternalImGateways(defaultWorkspaceId, group.companyId, group.channels, group.companyName);
+    }
+    return clients.size;
+  } catch {
+    return 0;
   }
 }
 

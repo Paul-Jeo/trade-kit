@@ -27,9 +27,11 @@ export interface InternalImChannel {
   enabled: boolean;
   triggers: InternalImTrigger[];
   webhookUrl?: string;
+  hasWebhookUrl: boolean;
   signingSecret?: string;
   hasSecret: boolean;
   botId?: string;
+  targetChatId?: string;
   updatedAt: string;
   lastDelivery?: InternalImDeliveryRecord;
 }
@@ -44,6 +46,7 @@ export interface InternalImChannelInput {
   webhookUrl?: string;
   signingSecret?: string;
   botId?: string;
+  targetChatId?: string;
 }
 
 export interface InternalImMemberBinding {
@@ -84,7 +87,7 @@ export interface InternalImDigestItem {
 export interface InternalImDigestMetrics {
   pendingReplyCount: number;
   overdueFollowupCount: number;
-  upcomingShipmentCount: number;
+  upcomingItineraryCount: number;
   pendingApprovalCount: number;
   items?: InternalImDigestItem[];
 }
@@ -117,7 +120,7 @@ export const INTERNAL_IM_TRIGGER_LABELS: Record<InternalImTrigger, string> = {
   morning_digest: '每日协同晨报',
   urgent_reply: '高优急回提醒',
   shipment_qc: '催厂与出货核验',
-  approval_card: '手机卡片审批',
+  approval_card: '待办卡片提醒（远程直批下期开放）',
 };
 
 export const INTERNAL_IM_STATUS_LABELS: Record<InternalImRuntimeStatus, string> = {
@@ -130,6 +133,12 @@ export const INTERNAL_IM_STATUS_LABELS: Record<InternalImRuntimeStatus, string> 
 
 export const UNBOUND_USER_NOTICE =
   '请先在 Vela「设置 → 内部协同」生成 6 位绑定码并私聊发送「绑定 123456」完成成员身份核验';
+
+export const CARD_APPROVAL_NOT_CONNECTED_NOTICE =
+  '当前版本暂未接入远程审批落库，请前往 Vela 工作台处理';
+
+export const OPENWS_MISSING_CHATID_NOTICE =
+  '请先在通道配置填写目标内部群 ChatID，或通过群内 @机器人 被动查询';
 
 const CONTROL_CHARS_RE = /[\u0000-\u001f\u007f-\u009f]/;
 const BIND_COMMAND_RE = /^(?:@[^\s]+\s+)*绑定\s*[:：]?\s*(\d{6})$/;
@@ -226,10 +235,13 @@ export function isMaskedSecret(value: string | undefined): boolean {
 }
 
 export function maskInternalImChannel(
-  stored: Omit<InternalImChannel, 'hasSecret'> & {signingSecret?: string},
+  stored: Omit<InternalImChannel, 'hasSecret' | 'hasWebhookUrl'> & {signingSecret?: string},
   lastDelivery?: InternalImDeliveryRecord,
+  options?: {includeCredentials?: boolean},
 ): InternalImChannel {
+  const includeCredentials = options?.includeCredentials === true;
   const hasSecret = Boolean(stored.signingSecret && stored.signingSecret.trim());
+  const hasWebhookUrl = Boolean(stored.webhookUrl && stored.webhookUrl.trim());
   return {
     id: stored.id,
     name: stored.name,
@@ -237,9 +249,11 @@ export function maskInternalImChannel(
     mode: stored.mode,
     enabled: stored.enabled,
     triggers: [...stored.triggers],
-    ...(stored.webhookUrl ? {webhookUrl: stored.webhookUrl} : {}),
-    ...(stored.botId ? {botId: stored.botId} : {}),
-    signingSecret: hasSecret ? INTERNAL_IM_SECRET_MASK : '',
+    ...(includeCredentials && stored.webhookUrl ? {webhookUrl: stored.webhookUrl} : {}),
+    hasWebhookUrl,
+    ...(includeCredentials && stored.botId ? {botId: stored.botId} : {}),
+    ...(includeCredentials && stored.targetChatId ? {targetChatId: stored.targetChatId} : {}),
+    ...(includeCredentials ? {signingSecret: hasSecret ? INTERNAL_IM_SECRET_MASK : ''} : {}),
     hasSecret,
     updatedAt: stored.updatedAt,
     ...(lastDelivery ? {lastDelivery} : {}),
@@ -256,6 +270,7 @@ export interface NormalizedChannelInput {
   webhookUrl?: string;
   signingSecret?: string;
   botId?: string;
+  targetChatId?: string;
 }
 
 export function validateInternalImChannelInput(
@@ -305,6 +320,7 @@ export function validateInternalImChannelInput(
 
   let webhookUrl: string | undefined;
   let botId: string | undefined;
+  let targetChatId: string | undefined;
   const rawSecret = typeof input.signingSecret === 'string' ? input.signingSecret.trim() : '';
   if (rawSecret.length > 512 || CONTROL_CHARS_RE.test(rawSecret)) {
     return {ok: false, error: '密钥格式无效'};
@@ -319,6 +335,11 @@ export function validateInternalImChannelInput(
     if (!botId || botId.length > 128 || CONTROL_CHARS_RE.test(botId)) {
       return {ok: false, error: '请填写有效的企业微信机器人 BotID'};
     }
+    const rawChatId = typeof input.targetChatId === 'string' ? input.targetChatId.trim() : '';
+    if (rawChatId.length > 128 || CONTROL_CHARS_RE.test(rawChatId)) {
+      return {ok: false, error: '目标内部群 ChatID 格式无效'};
+    }
+    if (rawChatId) targetChatId = rawChatId;
     const effectiveSecret = rawSecret || (options?.hasExistingSecret ? INTERNAL_IM_SECRET_MASK : '');
     if (!effectiveSecret) {
       return {ok: false, error: '企业微信长连接必须填写 Secret'};
@@ -336,6 +357,7 @@ export function validateInternalImChannelInput(
       triggers: INTERNAL_IM_TRIGGERS.filter(t => triggerSet.has(t)),
       ...(webhookUrl ? {webhookUrl} : {}),
       ...(botId ? {botId} : {}),
+      ...(targetChatId ? {targetChatId} : {}),
       ...(rawSecret ? {signingSecret: rawSecret} : {}),
     },
   };
@@ -391,6 +413,26 @@ export function redactInternalImGroupText(
   return output.trim();
 }
 
+export function composeMarkdownWithTitle(
+  title: string,
+  body: string,
+  extraLines: readonly string[] = [],
+  separator = '\n',
+): string {
+  const cleanTitle = title.trim();
+  const cleanBody = body.trim();
+  const heading = cleanTitle ? `### ${cleanTitle}` : '';
+  const hasLeadingHeading = Boolean(
+    heading && (cleanBody === heading || cleanBody.startsWith(`${heading}\n`) || cleanBody.startsWith(`${heading}\r\n`)),
+  );
+  const parts = [
+    ...(heading && !hasLeadingHeading ? [heading] : []),
+    ...(cleanBody ? [cleanBody] : []),
+    ...extraLines.filter(Boolean),
+  ];
+  return parts.join(separator);
+}
+
 export function buildRedactedDigestSummary(
   metrics: InternalImDigestMetrics,
   options?: {
@@ -410,7 +452,7 @@ export function buildRedactedDigestSummary(
   const lines: string[] = [
     `待回客户会话：${Math.max(0, Math.floor(metrics.pendingReplyCount))} 条`,
     `到期或超期跟进：${Math.max(0, Math.floor(metrics.overdueFollowupCount))} 位`,
-    `近期出货与行程事项：${Math.max(0, Math.floor(metrics.upcomingShipmentCount))} 项`,
+    `近期客户行程事项：${Math.max(0, Math.floor(metrics.upcomingItineraryCount))} 项`,
     `待确认审批建议：${Math.max(0, Math.floor(metrics.pendingApprovalCount))} 项`,
   ];
 

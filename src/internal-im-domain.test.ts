@@ -3,6 +3,7 @@ import test from 'node:test';
 import {
   INTERNAL_IM_SECRET_MASK,
   buildRedactedDigestSummary,
+  composeMarkdownWithTitle,
   isMaskedSecret,
   maskInternalImChannel,
   parseBindCommand,
@@ -58,7 +59,7 @@ test('validateInternalWebhookUrl enforces per-provider HTTPS allowlist and block
   );
 });
 
-test('validateInternalImChannelInput validates modes, secrets, and triggers', () => {
+test('validateInternalImChannelInput validates modes, targetChatId, secrets, and credential masking by role', () => {
   const openwsNonWecom = validateInternalImChannelInput({
     name: '飞书长连接',
     provider: 'feishu',
@@ -75,42 +76,61 @@ test('validateInternalImChannelInput validates modes, secrets, and triggers', ()
     provider: 'wecom',
     mode: 'wecom_openws',
     enabled: true,
-    triggers: ['approval_card'],
+    triggers: ['morning_digest'],
     botId: 'aib-001',
   });
   assert.equal(openwsMissingSecret.ok, false);
 
-  const openwsExistingSecret = validateInternalImChannelInput(
+  const openwsWithTarget = validateInternalImChannelInput(
     {
       name: '企微助手',
       provider: 'wecom',
       mode: 'wecom_openws',
       enabled: true,
-      triggers: ['approval_card', 'morning_digest'],
+      triggers: ['shipment_qc', 'morning_digest'],
       botId: 'aib-001',
+      targetChatId: 'wr_group_001',
       signingSecret: INTERNAL_IM_SECRET_MASK,
     },
     {hasExistingSecret: true},
   );
-  assert.equal(openwsExistingSecret.ok, true);
-  if (openwsExistingSecret.ok) {
-    assert.deepEqual(openwsExistingSecret.value.triggers, ['morning_digest', 'approval_card']);
+  assert.equal(openwsWithTarget.ok, true);
+  if (openwsWithTarget.ok) {
+    assert.deepEqual(openwsWithTarget.value.triggers, ['morning_digest', 'shipment_qc']);
+    assert.equal(openwsWithTarget.value.targetChatId, 'wr_group_001');
   }
 
-  const masked = maskInternalImChannel({
+  const stored = {
     id: 'ch-1',
     name: '销售群',
-    provider: 'feishu',
-    mode: 'webhook',
+    provider: 'feishu' as const,
+    mode: 'webhook' as const,
     enabled: true,
-    triggers: ['morning_digest'],
+    triggers: ['morning_digest' as const],
     webhookUrl: 'https://open.feishu.cn/open-apis/bot/v2/hook/hook-1234',
+    botId: 'aib-hidden',
+    targetChatId: 'chat-hidden',
     signingSecret: 'top-secret',
     updatedAt: '2026-12-31T00:00:00.000Z',
-  });
-  assert.equal(masked.hasSecret, true);
-  assert.equal(masked.signingSecret, INTERNAL_IM_SECRET_MASK);
-  assert.equal(isMaskedSecret(masked.signingSecret), true);
+  };
+
+  // Non-admin (default): strips webhookUrl, botId, targetChatId, signingSecret
+  const memberDto = maskInternalImChannel(stored);
+  assert.equal(memberDto.hasSecret, true);
+  assert.equal(memberDto.hasWebhookUrl, true);
+  assert.equal(memberDto.webhookUrl, undefined);
+  assert.equal(memberDto.botId, undefined);
+  assert.equal(memberDto.targetChatId, undefined);
+  assert.equal(memberDto.signingSecret, undefined);
+
+  // Admin: sees webhookUrl/botId/targetChatId while signingSecret stays masked
+  const adminDto = maskInternalImChannel(stored, undefined, {includeCredentials: true});
+  assert.equal(adminDto.webhookUrl, stored.webhookUrl);
+  assert.equal(adminDto.botId, stored.botId);
+  assert.equal(adminDto.targetChatId, stored.targetChatId);
+  assert.equal(adminDto.hasSecret, true);
+  assert.equal(adminDto.signingSecret, INTERNAL_IM_SECRET_MASK);
+  assert.equal(isMaskedSecret(adminDto.signingSecret), true);
 });
 
 test('parseBindCommand extracts 6-digit bind code with or without mention prefix', () => {
@@ -151,12 +171,12 @@ test('redactInternalImGroupText strips costPrice, formulaText, margin, bank acco
   );
 });
 
-test('buildRedactedDigestSummary omits forbidden items and redacts sensitive fields in group scope', () => {
+test('buildRedactedDigestSummary uses accurate itinerary label, omits forbidden items, and deduplicates headings', () => {
   const digest = buildRedactedDigestSummary(
     {
       pendingReplyCount: 3,
       overdueFollowupCount: 2,
-      upcomingShipmentCount: 1,
+      upcomingItineraryCount: 1,
       pendingApprovalCount: 4,
       items: [
         {
@@ -175,7 +195,13 @@ test('buildRedactedDigestSummary omits forbidden items and redacts sensitive fie
   );
   assert.match(digest.title, /Vela 光伏/);
   assert.match(digest.markdown, /待回客户会话：3 条/);
+  assert.match(digest.markdown, /近期客户行程事项：1 项/);
+  assert.doesNotMatch(digest.markdown, /出货与行程/);
   assert.doesNotMatch(digest.markdown, /10\.5/);
   assert.doesNotMatch(digest.markdown, /22%/);
   assert.doesNotMatch(digest.markdown, /工厂底价核价表/);
+
+  const composed = composeMarkdownWithTitle(digest.title, digest.markdown);
+  const headingMatches = composed.match(/### Vela 协同晨报/g) ?? [];
+  assert.equal(headingMatches.length, 1, 'must not emit duplicate ### heading');
 });

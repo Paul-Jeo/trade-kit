@@ -33,6 +33,7 @@ export const CORE_FILE_TEST_GLOBS = {
   'src/kb-types.ts': 'src/kb/**/*.test.{ts,mjs}',
   'src/prospect-types.ts': prospecting,
   'src/prospect-rules.ts': prospecting,
+  'src/internal-im-domain.ts': 'src/settings/**/*.test.{ts,mjs}',
   'desktop/boundaries.mjs': 'desktop/*.test.mjs',
 };
 

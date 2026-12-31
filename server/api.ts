@@ -5,13 +5,13 @@ import { relative, resolve, sep } from "node:path";
 import { existsSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 import { apiModules } from "./api-registry.ts";
-import { stopAllInternalImGateways } from "./internal-im/gateway-manager.ts";
+import { bootInternalImGateways, stopAllInternalImGateways } from "./internal-im/gateway-manager.ts";
 import { cleanupExpiredSessions } from "./session-cleanup.ts";
 import { store } from "./store.ts";
 
 const fingerprint = /^assets\/[^/]+-[A-Za-z0-9_-]{8}\.(?:m?js|css|woff2?|ttf|svg|png|jpe?g|webp|ico)$/;
 
-export async function createApi() {
+export async function createApi(options?: { bootInternalIm?: boolean }) {
   const app = Fastify({ logger: false, bodyLimit: 80 * 1024 * 1024 });
   await app.register(middie);
   app.use("/api", (_req, res, next) => {
@@ -74,10 +74,13 @@ export async function createApi() {
     await cleanup;
     await store.close();
   });
+  if (options?.bootInternalIm || process.env.VELA_INTERNAL_IM_BOOT_ON_START === "1") {
+    await bootInternalImGateways();
+  }
   return app;
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const app = await createApi();
+  const app = await createApi({ bootInternalIm: true });
   const address = await app.listen({
     host: process.env.QUOTE_API_HOST || "127.0.0.1",
     port: Number(process.env.PORT) || 3000,
