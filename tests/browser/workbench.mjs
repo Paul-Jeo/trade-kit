@@ -1102,16 +1102,24 @@ test('company settings keep validation alerts above the fold and wrap long bank 
   await sidebar.locator('.sb-nav').getByRole('link', {name: '公司资料'}).click();
   await page.waitForURL(/\/settings\?section=companies/);
 
-  // Settings center uses max-width: 980px centered alignment at 1440px and stays centered with 312px Global Bot sidebar
+  // Settings center uses --paper-stage backdrop + centered 980px --surface sheet with --paper-shadow at 1440px and with 312px Global Bot sidebar
   const settingsCenterDesktop = await page.evaluate(() => {
-    const main = document.querySelector('.main-shell').getBoundingClientRect();
-    const el = document.querySelector('.settings-page').getBoundingClientRect();
-    const style = getComputedStyle(document.querySelector('.settings-page'));
+    const mainEl = document.querySelector('.main-shell');
+    const main = mainEl.getBoundingClientRect();
+    const pageEl = document.querySelector('.settings-page');
+    const el = pageEl.getBoundingClientRect();
+    const style = getComputedStyle(pageEl);
+    const panelEl = document.querySelector('.settings-section > div:not([hidden]) > .panel');
+    const panelStyle = getComputedStyle(panelEl);
     return {
       maxWidth: style.maxWidth,
       width: Math.round(el.width),
       leftGap: Math.round(el.left - main.left),
       rightGap: Math.round(main.right - el.right),
+      stageBg: getComputedStyle(mainEl).backgroundColor,
+      panelBg: panelStyle.backgroundColor,
+      panelShadow: panelStyle.boxShadow,
+      panelRadius: panelStyle.borderRadius,
       overflowX: document.documentElement.scrollWidth - document.documentElement.clientWidth,
     };
   });
@@ -1121,6 +1129,9 @@ test('company settings keep validation alerts above the fold and wrap long bank 
     Math.abs(settingsCenterDesktop.leftGap - settingsCenterDesktop.rightGap) <= 2,
     `expected centered settings-page: leftGap=${settingsCenterDesktop.leftGap}, rightGap=${settingsCenterDesktop.rightGap}`,
   );
+  assert.notEqual(settingsCenterDesktop.stageBg, settingsCenterDesktop.panelBg, 'settings stage --paper-stage must contrast against --surface panel');
+  assert.notEqual(settingsCenterDesktop.panelShadow, 'none', 'settings panel must render --paper-shadow on desktop');
+  assert.equal(settingsCenterDesktop.panelRadius, '10px');
   assert.equal(settingsCenterDesktop.overflowX, 0);
 
   await page.keyboard.press('Control+.');
@@ -1158,9 +1169,18 @@ test('company settings keep validation alerts above the fold and wrap long bank 
     const overflowX = document.documentElement.scrollWidth - document.documentElement.clientWidth;
     const buttons = [...document.querySelectorAll('.st-subitem-head .btn')];
     const lastBtn = buttons.at(-1)?.getBoundingClientRect();
-    return {overflowX, btnRight: lastBtn ? Math.round(lastBtn.right) : 0};
+    const panelEl = document.querySelector('.settings-section > div:not([hidden]) > .panel');
+    const panelStyle = getComputedStyle(panelEl);
+    return {
+      overflowX,
+      btnRight: lastBtn ? Math.round(lastBtn.right) : 0,
+      panelShadow: panelStyle.boxShadow,
+      panelRadius: panelStyle.borderRadius,
+    };
   });
   assert.equal(metrics.overflowX, 0);
+  assert.equal(metrics.panelShadow, 'none', '390px mobile settings must drop paper shadow');
+  assert.equal(metrics.panelRadius, '0px', '390px mobile settings must drop rounded corners');
   assert.ok(metrics.btnRight > 0 && metrics.btnRight <= 390, `stop button right: ${metrics.btnRight}`);
 });
 
@@ -7154,6 +7174,7 @@ test('TradeGuide static docs workbench: sidebar tree, copy script, script-only m
       roadmapInsideSheet: Boolean(roadmap && roadmap.left >= sheetRect.left - 1 && roadmap.right <= sheetRect.right + 1),
       stageBg: getComputedStyle(scrollEl).backgroundColor,
       sheetBg: getComputedStyle(sheet).backgroundColor,
+      sheetShadow: getComputedStyle(sheet).boxShadow,
       hasExpandableTradeGuideBtn: Boolean(sb.querySelector('[data-sb-group-trigger="trade-guide"]')),
     };
   });
@@ -7164,7 +7185,8 @@ test('TradeGuide static docs workbench: sidebar tree, copy script, script-only m
   assert.equal(initialLayout.sheetMaxWidth, '900px');
   assert.ok(initialLayout.sheetWidth <= 900, `sheet width must not exceed 900px, got ${initialLayout.sheetWidth}`);
   assert.equal(initialLayout.roadmapInsideSheet, true, '8-step roadmap must align 100% inside 900px paper sheet');
-  assert.notEqual(initialLayout.stageBg, initialLayout.sheetBg, 'outer --bg gray stage must contrast against --surface white sheet');
+  assert.notEqual(initialLayout.stageBg, initialLayout.sheetBg, 'outer --paper-stage backdrop must contrast against --surface white sheet');
+  assert.notEqual(initialLayout.sheetShadow, 'none', 'desktop TradeGuide paper sheet must render --paper-shadow');
   assert.equal(initialLayout.hasExpandableTradeGuideBtn, false, '外贸知识库 must be a single direct entry without sub-popover');
 
   // Verify 256px directory shows all 4 sections + 23 articles and switches across all 4 sections cleanly
@@ -7426,11 +7448,13 @@ test('TradeGuide static docs workbench: sidebar tree, copy script, script-only m
     return {
       overflowX: document.documentElement.scrollWidth - document.documentElement.clientWidth,
       borderRadius: sheetStyle.borderRadius,
+      boxShadow: sheetStyle.boxShadow,
       scrollPaddingLeft: scrollStyle.paddingLeft,
     };
   });
   assert.equal(mobileSheet.overflowX, 0, '390px mobile TradeGuide must have 0 horizontal overflow');
   assert.equal(mobileSheet.borderRadius, '0px', '390px mobile sheet must drop rounded corners');
+  assert.equal(mobileSheet.boxShadow, 'none', '390px mobile sheet must drop paper shadow');
   assert.equal(mobileSheet.scrollPaddingLeft, '0px', '390px mobile reader must drop outer gray padding');
   await docsTrigger.click();
   await page.locator('#tg-directory-drawer.is-open').waitFor();

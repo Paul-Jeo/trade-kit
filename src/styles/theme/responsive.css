@@ -113,6 +113,13 @@
     animation: calmFadeIn var(--t-base) var(--e-in) both;
   }
   .workbench-shell .page { padding: 16px 14px 28px; max-width: 100%; overflow-x: clip; }
+  .workbench-shell .main-shell:has(.order-page),
+  .workbench-shell .main-shell:has(.pdf-history),
+  .workbench-shell .main-shell:has(.prefill-review-page) { background: var(--surface); }
+  .workbench-shell .order-page { width: 100%; max-width: none; margin: 0; border: 0; border-radius: 0; box-shadow: none; padding: 16px 14px 28px; }
+  .workbench-shell .pdf-history,
+  .workbench-shell .prefill-review-page .panel,
+  .account-screen .account-card { border-radius: var(--r-md); box-shadow: none; }
   .persistence-panel { margin: 12px 14px 0; }
   .ov-section-head, .ov-action-row, .ov-buyer-row, .ov-funnel-list { padding-inline: 14px; }
   .workbench-form { padding: 16px 14px 32px; }

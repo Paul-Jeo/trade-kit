@@ -1,7 +1,7 @@
 /* 免登录公网客户只读报价分享页（Stripe 纸质单据美学） */
 .share-screen {
   min-height: calc(100dvh - var(--desktop-titlebar-height, 0px));
-  background: var(--bg);
+  background: var(--paper-stage);
   color: var(--ink);
   padding: 20px 20px 48px;
   box-sizing: border-box;
@@ -13,7 +13,8 @@
   padding: 28px;
   background: var(--surface);
   border: 1px solid var(--sep);
-  border-radius: var(--r-md);
+  border-radius: 10px;
+  box-shadow: var(--paper-shadow);
   text-align: center;
 }
 .share-topbar {
@@ -36,8 +37,8 @@
   background: #ffffff;
   color: #0d253d;
   border: 1px solid var(--sep);
-  border-radius: 2px;
-  box-shadow: var(--shadow-paper);
+  border-radius: 10px;
+  box-shadow: var(--paper-shadow);
   padding: 36px 40px;
 }
 .share-paper-head {
@@ -102,8 +103,9 @@
 .share-terms h2 { margin: 0 0 8px; font-size: 13px; color: #0d253d; }
 
 @media (max-width: 640px) {
-  .share-screen { padding: 14px 12px 32px; }
-  .share-paper { padding: 20px 16px; }
+  .share-screen { background: var(--surface); padding: 0 0 32px; }
+  .share-topbar { padding: 12px 16px 0; }
+  .share-paper { border: 0; border-radius: 0; box-shadow: none; padding: 16px; }
   .share-paper-head { flex-direction: column; gap: 12px; }
   .share-doc-meta { text-align: left; }
   .share-party-grid { grid-template-columns: 1fr; gap: 14px; }

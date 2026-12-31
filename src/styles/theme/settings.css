@@ -2,13 +2,22 @@
    Chatwoot v4 风格设置中心（统一页头 + 两栏横带 + 紧凑行列表 · 零卡片套娃）
    ========================================================================== */
 
+.workbench-shell .main-shell:has(.settings-page) {
+  background: var(--paper-stage);
+}
+
 .workbench-shell .settings-page {
   max-width: 980px;
   margin: 0 auto;
 }
 
+.workbench-shell .settings-section > div:not(:has(> .panel)),
 .workbench-shell .settings-section > div > .panel,
 .workbench-shell .settings-section > .panel {
+  background: var(--surface);
+  border: 1px solid var(--sep);
+  border-radius: 10px;
+  box-shadow: var(--paper-shadow);
   padding: 24px 28px;
 }
 
@@ -393,8 +402,18 @@
 }
 
 @media (max-width: 760px) {
+  .workbench-shell .main-shell:has(.settings-page) {
+    background: var(--surface);
+  }
+  .workbench-shell .settings-page {
+    padding: 0;
+  }
+  .workbench-shell .settings-section > div:not(:has(> .panel)),
   .workbench-shell .settings-section > div > .panel,
   .workbench-shell .settings-section > .panel {
+    border: 0;
+    border-radius: 0;
+    box-shadow: none;
     padding: 16px;
   }
   .st-list-row {

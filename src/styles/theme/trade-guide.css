@@ -16,7 +16,7 @@
 .tg-workbench {
   flex: 1 1 auto; min-height: 0; min-width: 0;
   display: flex; flex-direction: row;
-  background: var(--bg); color: var(--ink);
+  background: var(--paper-stage); color: var(--ink);
   overflow: hidden; position: relative;
 }
 .tg-tabular { font-variant-numeric: tabular-nums; }
@@ -152,7 +152,7 @@
 .tg-main {
   flex: 1 1 auto; min-width: 0; min-height: 0;
   display: flex; flex-direction: column;
-  background: var(--bg); position: relative; overflow: hidden;
+  background: var(--paper-stage); position: relative; overflow: hidden;
 }
 
 .tg-topbar {
@@ -201,13 +201,14 @@
 .tg-reader-scroll {
   flex: 1 1 auto; min-width: 0; min-height: 0;
   overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain;
-  padding: 24px 48px 48px 32px; background: var(--bg);
+  padding: 24px 48px 48px 32px; background: var(--paper-stage);
   scrollbar-width: thin; scrollbar-color: var(--sep-strong) transparent;
 }
 .tg-article { width: 100%; min-width: 0; }
 .tg-page-sheet {
   max-width: 900px; margin: 0 auto;
   background: var(--surface); border: 1px solid var(--sep); border-radius: 10px;
+  box-shadow: var(--paper-shadow);
   padding: 34px 44px 42px; container-type: inline-size;
 }
 .tg-prose-wrap { width: 100%; min-width: 0; }
@@ -560,7 +561,7 @@
   .tg-topbar-left { gap: 8px; }
   .tg-crumbs-sec, .tg-toc-trigger-label, .tg-ticks, .tg-lb-title { display: none; }
   .tg-reader-scroll { padding: 0; background: var(--surface); }
-  .tg-page-sheet { max-width: none; border: 0; border-radius: 0; padding: 16px 16px 40px; }
+  .tg-page-sheet { max-width: none; border: 0; border-radius: 0; box-shadow: none; padding: 16px 16px 40px; }
   .tg-search-input { font-size: 16px; }
   .tg-roadmap-box { padding: 14px; }
   .tg-roadmap-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
