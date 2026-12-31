@@ -170,11 +170,13 @@ export function DesktopSettings() {
     <>
       <SettingsHeader title="桌面与托盘"/>
 
-      <SettingsBand title="系统托盘" help="托盘图标常驻并展示跨平台未读计数，右键托盘可随时退出。">
+      <SettingsBand title="系统托盘">
         <div className="desktop-pref-row">
           <div className="desktop-pref-label">
             <span>关闭窗口时最小化到系统托盘</span>
-            <span className="desktop-pref-sub">常驻托盘并显示未读计数</span>
+            <span className="desktop-pref-sub">
+              托盘图标常驻并展示跨平台未读计数，右键托盘可随时退出。
+            </span>
           </div>
           <button
             type="button"
@@ -190,11 +192,13 @@ export function DesktopSettings() {
         </div>
       </SettingsBand>
 
-      <SettingsBand title="全局老板键" help="需包含 Ctrl / Cmd / Alt / Shift 至少一个修饰键。">
+      <SettingsBand title="全局老板键">
         <div className="desktop-pref-row">
           <div className="desktop-pref-label">
             <span>启用一键隐藏 / 唤出窗口</span>
-            <span className="desktop-pref-sub">需含至少一个修饰键</span>
+            <span className="desktop-pref-sub">
+              默认关闭；需包含 Ctrl / Cmd / Alt / Shift 至少一个修饰键。
+            </span>
           </div>
           <button
             type="button"

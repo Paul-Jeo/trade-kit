@@ -1091,6 +1091,16 @@ test('collapsed sidebar popover hides desktop bridge child view and restores it 
 
 test('company settings keep validation alerts above the fold and wrap long bank names without clipping', async context => {
   const {page} = await openShellPage(context, '/settings?section=companies', {width: 1440, height: 900});
+  const sidebar = page.locator('#app-sidebar');
+  assert.equal(await page.locator('.st-subnav').count(), 0);
+  assert.equal(await sidebar.locator('.sb-footer').getByRole('button', {name: '设置'}).count(), 0);
+  const settingsGroupBtn = sidebar.locator('.sb-nav').getByRole('button', {name: '设置', exact: true});
+  assert.equal(await settingsGroupBtn.getAttribute('aria-expanded'), 'true');
+  await sidebar.locator('.sb-nav').getByRole('link', {name: '成员'}).click();
+  await page.waitForURL(/\/settings\?section=members/);
+  assert.equal(await page.locator('.st-subnav').count(), 0);
+  await sidebar.locator('.sb-nav').getByRole('link', {name: '公司资料'}).click();
+  await page.waitForURL(/\/settings\?section=companies/);
   await page.getByRole('button', {name: '新建公司资料'}).click();
   await page.getByLabel('中文地址').fill('河北省沙河市开发区');
   await page.getByRole('button', {name: '保存公司资料'}).first().click();
@@ -2922,9 +2932,9 @@ test('M2 global right Bot sidebar, navigation convergence, fused chat Bot panel,
   const navOrder = await page.evaluate(() =>
     Array.from(document.querySelectorAll('#app-sidebar .sb-nav .sb-row .sb-row-label')).map(el => el.textContent?.trim()),
   );
-  assert.deepEqual(navOrder, ['概览', '聊天', '获客', '客户', '订单', 'Bots', '资料库', '外贸知识库']);
+  assert.deepEqual(navOrder, ['概览', '聊天', '获客', '客户', '订单', 'Bots', '资料库', '外贸知识库', '设置']);
   assert.equal(await page.locator('#app-sidebar .sb-nav .sb-sep').count(), 1);
-  await page.locator('#app-sidebar .sb-footer').getByRole('button', {name: '设置'}).waitFor({state: 'visible'});
+  assert.equal(await page.locator('#app-sidebar .sb-footer').getByRole('button', {name: '设置'}).count(), 0);
   await page.locator('[data-shell-right-toggle="header"]').waitFor({state: 'visible'});
   assert.equal(await countVisibleRightToggles(page), 1);
 
@@ -7082,7 +7092,7 @@ test('TradeGuide static docs workbench: sidebar tree, copy script, script-only m
   const navOrder = await page.evaluate(() =>
     Array.from(document.querySelectorAll('#app-sidebar .sb-nav .sb-row .sb-row-label')).map(el => el.textContent?.trim()),
   );
-  assert.deepEqual(navOrder, ['概览', '聊天', '获客', '客户', '订单', 'Bots', '资料库', '外贸知识库']);
+  assert.deepEqual(navOrder, ['概览', '聊天', '获客', '客户', '订单', 'Bots', '资料库', '外贸知识库', '设置']);
 
   // Expand 资料库 and verify 企业知识库 keeps /knowledge route
   await sidebar.getByRole('button', {name: '资料库'}).click();

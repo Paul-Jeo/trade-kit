@@ -78,15 +78,15 @@ test('activePrimarySection maps workspace routes to top-level sections', () => {
   assert.equal(activePrimarySection('/unknown'), 'overview');
 });
 
-test('primaryNavItems respects converged 5+3 Linear order, zones, feature flags, and openAccess hiding', () => {
+test('primaryNavItems respects converged 5+4 Linear order with sidebar settings, zones, feature flags, and openAccess hiding', () => {
   const normal = primaryNavItems({phase2Enabled: true, phase3Enabled: true});
   assert.deepEqual(
     normal.map(item => item.id),
-    ['overview', 'chat', 'prospecting', 'customers', 'orders', 'bots', 'library', 'trade-guide'],
+    ['overview', 'chat', 'prospecting', 'customers', 'orders', 'bots', 'library', 'trade-guide', 'settings'],
   );
   assert.deepEqual(
     normal.map(item => item.zone),
-    ['primary', 'primary', 'primary', 'primary', 'primary', 'tools', 'tools', 'tools'],
+    ['primary', 'primary', 'primary', 'primary', 'primary', 'tools', 'tools', 'tools', 'tools'],
   );
   assert.deepEqual(normal[0], {id: 'overview', to: '/', label: '概览', zone: 'primary'});
   assert.deepEqual(normal[1], {id: 'chat', to: '/chat', label: '聊天', zone: 'primary'});
@@ -96,13 +96,20 @@ test('primaryNavItems respects converged 5+3 Linear order, zones, feature flags,
   assert.deepEqual(normal[5], {id: 'bots', to: '/bots', label: 'Bots', zone: 'tools'});
   assert.deepEqual(normal[6], {id: 'library', to: '/library', label: '资料库', zone: 'tools'});
   assert.deepEqual(normal[7], {id: 'trade-guide', to: '/trade-guide', label: '外贸知识库', zone: 'tools'});
+  assert.deepEqual(normal[8], {id: 'settings', to: '/settings', label: '设置', zone: 'tools'});
 
   const open = primaryNavItems({phase2Enabled: true, phase3Enabled: true, openAccess: true});
-  assert.deepEqual(open.map(item => item.id), ['overview', 'chat', 'customers', 'orders', 'library']);
+  assert.deepEqual(open.map(item => item.id), ['overview', 'chat', 'customers', 'orders', 'library', 'settings']);
   assert.equal(open.some(item => item.id === 'trade-guide'), false);
 
+  const withoutSettings = primaryNavItems({phase2Enabled: true, phase3Enabled: true, hasSettings: false});
+  assert.deepEqual(
+    withoutSettings.map(item => item.id),
+    ['overview', 'chat', 'prospecting', 'customers', 'orders', 'bots', 'library', 'trade-guide'],
+  );
+
   const minimal = primaryNavItems({phase2Enabled: false, phase3Enabled: false});
-  assert.deepEqual(minimal.map(item => item.id), ['overview', 'chat', 'prospecting', 'orders', 'bots', 'trade-guide']);
+  assert.deepEqual(minimal.map(item => item.id), ['overview', 'chat', 'prospecting', 'orders', 'bots', 'trade-guide', 'settings']);
 });
 
 test('expandable groups and subnav item maps cover chat, customers, orders, library, trade-guide, and settings', () => {

@@ -731,39 +731,35 @@
   font-variant-numeric: tabular-nums;
 }
 
-/* ===== 侧边栏底部实用栏：账号 + 设置 + 退出（单行紧凑零冗余） ===== */
+/* ===== 侧边栏底部：账号信息 ===== */
 .sb-footer {
   flex: 0 0 auto;
   padding: var(--sp-1);
   border-top: 1px solid var(--sep);
   display: flex;
-  align-items: center;
-  justify-content: space-between;
+  flex-direction: column;
   gap: 6px;
 }
 
 .app-sidebar.is-collapsed .sb-footer {
-  flex-direction: column;
   align-items: center;
   padding: var(--sp-1) 6px;
-  gap: 4px;
 }
 
 .sb-account {
   display: flex;
   align-items: center;
   gap: var(--sp-1);
-  flex: 1 1 auto;
   min-width: 0;
   height: var(--ctrl-h);
   padding: 0 4px;
 }
 
 .app-sidebar.is-collapsed .sb-account {
-  flex: 0 0 auto;
-  justify-content: center;
-  padding: 0;
-  width: var(--ctrl-h);
+  flex-direction: column;
+  height: auto;
+  gap: 4px;
+  padding: 2px 0;
 }
 
 .sb-avatar {
@@ -791,25 +787,13 @@
   white-space: nowrap;
 }
 
-.sb-footer-actions {
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-  flex-shrink: 0;
-}
-
-.app-sidebar.is-collapsed .sb-footer-actions {
-  flex-direction: column;
-}
-
-.sb-footer-btn,
 .sb-logout-btn {
   flex-shrink: 0;
   width: 28px;
   height: 28px;
 }
 
-/* ===== 折叠窄轨与底栏设置悬浮子菜单（position: fixed 避免裁切） ===== */
+/* ===== 折叠窄轨悬浮子菜单（position: fixed 避免裁切） ===== */
 .sb-popover {
   position: fixed;
   left: calc(var(--sidebar-collapsed-w) + 6px);
@@ -823,10 +807,6 @@
   border: 1px solid var(--sep-strong);
   background: var(--surface);
   box-shadow: var(--shadow-pop);
-}
-
-.sb-popover.is-from-expanded {
-  left: calc(var(--sidebar-w) + 6px);
 }
 
 .sb-popover-title {

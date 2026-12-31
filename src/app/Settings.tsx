@@ -1,4 +1,4 @@
-import {Link, Navigate, useSearchParams} from 'react-router-dom';
+import {Navigate, useSearchParams} from 'react-router-dom';
 import {McpServersSettings} from '../bots/McpServersSettings';
 import {ProviderAccountsSettings} from '../bots/ProviderAccountsSettings';
 import {CompanySettings} from '../settings/CompanySettings';
@@ -7,7 +7,7 @@ import {Members, useSession} from '../shared/Accounts';
 import {isDesktopApp} from '../shared/desktop-titlebar';
 import {useCompany} from '../shared/current-company';
 import {SettingsSectionScope} from '../shared/SettingsFrame';
-import {resolveSettingsSection, settingsPath, settingsSections} from './navigation';
+import {resolveSettingsSection} from './navigation';
 
 export default function Settings() {
   const [searchParams] = useSearchParams();
@@ -21,7 +21,6 @@ export default function Settings() {
   const isAdmin = user.role === 'admin';
   const allowAi = !openAccess;
   const desktop = isDesktopApp();
-  const sections = settingsSections({isAdmin, openAccess, standalone, desktop});
   const section = resolveSettingsSection(searchParams.get('section'), {isAdmin, openAccess, standalone, desktop});
   if (!section) {
     return <Navigate to="/" replace/>;
@@ -30,20 +29,6 @@ export default function Settings() {
   return (
     <div className="page settings-page">
       <h1 className="sr-only">设置</h1>
-      {sections.length > 1 && (
-        <nav className="st-subnav" aria-label="设置分区">
-          {sections.map(item => (
-            <Link
-              key={item.id}
-              to={settingsPath(item.id)}
-              className={`st-subnav-tab${section === item.id ? ' is-active' : ''}`}
-              aria-current={section === item.id ? 'page' : undefined}
-            >
-              {item.label}
-            </Link>
-          ))}
-        </nav>
-      )}
       <div className="settings-section">
         {isAdmin && (
           <div hidden={section !== 'companies'}>
