@@ -4,7 +4,6 @@ import type {CompanyProfile, Data} from '../domain.ts';
 
 // The company in use is remembered per browser; the server does not know who is using it.
 const KEY = 'trade-kit-current-company';
-export const CURRENT_COMPANY_CHANGED_EVENT = 'trade-kit-company-changed' as const;
 export function readCurrentCompany() { try { return normalizeCompanyId(localStorage.getItem(KEY) ?? ''); } catch { return ''; } }
 export function saveCurrentCompany(id: string) { try { if (id) localStorage.setItem(KEY, normalizeCompanyId(id)); else localStorage.removeItem(KEY); } catch { /* storage may be blocked */ } }
 // A remembered company that was disabled or no longer exists sends the user back to the picker.

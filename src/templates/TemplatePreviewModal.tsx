@@ -4,7 +4,7 @@ import {languageNames} from '../companies';
 import {customTemplateFor, docTypes} from '../company-templates';
 import {docTypeNames, type CompanyTemplate, type DocType, type Language} from '../domain';
 import {Badge, Btn, Modal} from '../shared/ui';
-import {SandboxHtmlSheet, TemplatePdfButton, TemplatePreviewPages, useTemplatePreview} from './TemplatePreview';
+import {TemplatePdfButton, TemplatePreviewPages, useTemplatePreview} from './TemplatePreview';
 import {templateKindLabel, templatePrimaryDoc} from './thumbnails';
 
 export function TemplatePreviewModal({template, isPreset, isDefault, canEdit, busy, onClose, onEdit, onCopy, onSetDefault}: {
@@ -41,13 +41,9 @@ export function TemplatePreviewModal({template, isPreset, isDefault, canEdit, bu
       </div>
     </div>
     <div className="tpl-lightbox-stage">
-      {preview.isSandbox && preview.sandboxHtml ? (
-        <SandboxHtmlSheet html={preview.sandboxHtml} landscape={template.paper === 'landscape'} title={`${template.name} · ${docTypeNames[docType]}样张`} zoomed/>
-      ) : (
-        <TemplatePreviewPages preview={preview} statusText={`正在生成「${docTypeNames[docType]} · ${languageNames[language]}」样张…`}
-          skeletonLabel="正在加载样张" navLabel="翻页" errorIconSize={24} navIconSize={15}
-          pageNode={page => <figure className="tpl-stage-sheet"><img src={page.src} alt={`${template.name} · ${docTypeNames[docType]}样张`}/></figure>}/>
-      )}
+      <TemplatePreviewPages preview={preview} statusText={`正在生成「${docTypeNames[docType]} · ${languageNames[language]}」样张…`}
+        skeletonLabel="正在加载样张" navLabel="翻页" errorIconSize={24} navIconSize={15}
+        pageNode={page => <figure className="tpl-stage-sheet"><img src={page.src} alt={`${template.name} · ${docTypeNames[docType]}样张`}/></figure>}/>
     </div>
     <div className="tpl-lightbox-footer">
       <div className="tpl-lightbox-meta">

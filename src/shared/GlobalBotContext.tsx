@@ -17,8 +17,7 @@ import {
 } from '../bot-types.ts';
 import type {BotChatAttachmentInput, BotProviderSummary} from '../bot-desktop-bridge.ts';
 import {PROVIDER_META} from '../bot-models.ts';
-import {botDesktopClient, probeBotDesktopBridge} from './bot-desktop-client.ts';
-import {attachmentMeta, limitBotImages} from '../bot-attachments.ts';
+import {botDesktopClient} from './bot-desktop-client.ts';
 import {
   BOTS_INVALIDATE_EVENT,
   BOTS_SESSION_RESET_EVENTS,
@@ -52,7 +51,7 @@ import {
   type ProviderModelPickerChange,
 } from './provider-model-picker-state.ts';
 import {readableError} from './ui-errors.ts';
-import {botTurns, buildTurnTrace, type ScopedRunningTurn} from './bot-turns.ts';
+import {botTurns, type ScopedRunningTurn} from './bot-turns.ts';
 
 export interface GlobalBotContextValue {
   enabled: boolean;
@@ -81,7 +80,6 @@ export interface GlobalBotContextValue {
   updateModelOverride: (scopeKey: string, change: ProviderModelPickerChange) => void;
   resolveChatForScope: (scopeKey: string | null) => BotChatThread | null;
   loadScopedChat: (scopeKey: string | null) => Promise<void>;
-  isScopeLoaded: (scopeKey: string | null) => boolean;
   loadingScopeKey: string | null;
   scopeErrorByKey: Record<string, string>;
   runningTurnsByChat: Record<string, ScopedRunningTurn>;
@@ -135,7 +133,6 @@ export function GlobalBotProvider({
     createScopedBotSessionStore(sessionKey),
   );
   const [loadingScopeKey, setLoadingScopeKey] = useState<string | null>(null);
-  const [loadedScopeIds, setLoadedScopeIds] = useState<Record<string, boolean>>({});
   const [scopeErrorByKey, setScopeErrorByKey] = useState<Record<string, string>>({});
   const runningTurnsByChat = useSyncExternalStore(botTurns.subscribe, botTurns.snapshot);
 
@@ -172,7 +169,6 @@ export function GlobalBotProvider({
     setWorkspaceLoading(false);
     setWorkspaceError('');
     setLoadingScopeKey(null);
-    setLoadedScopeIds({});
     setScopeErrorByKey({});
     botTurns.reset();
     setScopedStore(prev => resetScopedStoreIfSessionChanged(prev, nextSessionKey));
@@ -272,7 +268,6 @@ export function GlobalBotProvider({
       const bot = activeBotRef.current;
       if (!bot) return;
       const normalizedKey = scopeKey ?? '__home__';
-      const scopeLoadId = `${bot.id}:${normalizedKey}`;
       activeScopeKeyRef.current = normalizedKey;
       const requestSessionKey = sessionKeyRef.current;
       const requestSeq = ++scopeFetchSeqRef.current;
@@ -328,19 +323,6 @@ export function GlobalBotProvider({
             }));
           }
         }
-        if (
-          shouldApplyScopedChatFetch({
-            requestSessionKey,
-            currentSessionKey: sessionKeyRef.current,
-            requestScopeKey: normalizedKey,
-            currentScopeKey: activeScopeKeyRef.current,
-            requestSeq,
-            latestSeq: scopeFetchSeqRef.current,
-            aborted: !enabledRef.current,
-          })
-        ) {
-          setLoadedScopeIds(prev => (prev[scopeLoadId] ? prev : {...prev, [scopeLoadId]: true}));
-        }
       } catch (err) {
         if (
           shouldApplyScopedChatFetch({
@@ -370,14 +352,6 @@ export function GlobalBotProvider({
     [],
   );
 
-  const isScopeLoaded = useCallback(
-    (scopeKey: string | null): boolean => {
-      if (!activeBot) return false;
-      return Boolean(loadedScopeIds[`${activeBot.id}:${scopeKey ?? '__home__'}`]);
-    },
-    [activeBot, loadedScopeIds],
-  );
-
   const getQueueForScope = (key: string) => {
     let q = scopeQueuesRef.current.get(key);
     if (!q) {
@@ -403,17 +377,16 @@ export function GlobalBotProvider({
       prompt: string;
       contextSummary?: string;
     }): Promise<BotChatThread | null> => {
-      const pending = scopedStoreRef.current.attachmentsByScope[attachmentKey] ?? [];
-      const attachments = limitBotImages(pending, !probeBotDesktopBridge());
+      const attachments = scopedStoreRef.current.attachmentsByScope[attachmentKey] ?? [];
       const trimmed = prompt.trim() || (attachments.length ? '请查看附件。' : '');
       if (!trimmed || !enabledRef.current) return null;
       const bot = activeBotRef.current;
       if (!bot) {
-        setScopeErrorByKey(prev => ({...prev, [storageScopeKey]: '未找到可用数字员工，请先前往数字员工工作台确认。'}));
+        setScopeErrorByKey(prev => ({...prev, [storageScopeKey]: '未找到可用 Bot，请先前往 Bots 页面确认。'}));
         return null;
       }
       if (bot.paused) {
-        setScopeErrorByKey(prev => ({...prev, [storageScopeKey]: `「${bot.name}」当前已暂停，请先在数字员工设置中启用。`}));
+        setScopeErrorByKey(prev => ({...prev, [storageScopeKey]: `「${bot.name}」当前已暂停，请先在 Bots 设置中启用。`}));
         return null;
       }
 
@@ -465,7 +438,7 @@ export function GlobalBotProvider({
             role: 'user',
             content: trimmed,
             status: 'done',
-            ...(attachments.length > 0 && {attachments: attachments.map(attachmentMeta)}),
+            ...(attachments.length > 0 && {attachments: attachments.map(({name, size, mimeType}) => ({name, size, mimeType}))}),
           });
           if (!shouldPersistScopedTurnReply({turnSessionKey, currentSessionKey: sessionKeyRef.current})) {
             botTurns.finish(turn);
@@ -479,7 +452,7 @@ export function GlobalBotProvider({
           }));
           setScopedStore(prev => {
             const next = prev.draftByScope[storageScopeKey]?.trim() === prompt.trim() ? setScopedDraft(prev, storageScopeKey, '') : prev;
-            return prev.attachmentsByScope[attachmentKey] === pending ? setScopedAttachments(next, attachmentKey, []) : next;
+            return prev.attachmentsByScope[attachmentKey] === attachments ? setScopedAttachments(next, attachmentKey, []) : next;
           });
         } catch (err) {
           botTurns.finish(turn);
@@ -552,7 +525,7 @@ export function GlobalBotProvider({
           if (!result.ok && result.code === 'busy') {
             setScopedStore(prev => {
               const next = prev.draftByScope[storageScopeKey] ? prev : setScopedDraft(prev, storageScopeKey, prompt);
-              return next.attachmentsByScope[attachmentKey]?.length ? next : setScopedAttachments(next, attachmentKey, pending);
+              return next.attachmentsByScope[attachmentKey]?.length ? next : setScopedAttachments(next, attachmentKey, attachments);
             });
             setScopeErrorByKey(prev => ({...prev, [storageScopeKey]: '上一条还在处理，消息已保留。'}));
             return currentChat;
@@ -563,15 +536,12 @@ export function GlobalBotProvider({
           const replyText = result.ok
             ? (result.text || '（已完成，无文本回复）')
             : readableError(result.error, `未能获得回复，请检查 ${PROVIDER_META[effective.provider].name} 账号状态后重试。`);
-          const latestTurn = botTurns.snapshot()[currentChat.id] ?? turn;
-          const trace = buildTurnTrace(latestTurn, result.usage);
           const savedReply = await appendBotChatMessage(currentChat.id, {
             role: 'assistant',
             content: replyText,
             status: result.ok ? 'done' : 'error',
             codexThreadId: result.codexThreadId,
             expectedProfileVersion: bot.profileVersion,
-            ...(trace ? {trace} : {}),
           });
           if (shouldPersistScopedTurnReply({turnSessionKey, currentSessionKey: sessionKeyRef.current})) {
             setChats(prev => prev.map(c => (c.id === savedReply.chat.id ? savedReply.chat : c)));
@@ -664,7 +634,6 @@ export function GlobalBotProvider({
       updateModelOverride,
       resolveChatForScope,
       loadScopedChat,
-      isScopeLoaded,
       loadingScopeKey,
       scopeErrorByKey,
       runningTurnsByChat,
@@ -697,7 +666,6 @@ export function GlobalBotProvider({
       updateModelOverride,
       resolveChatForScope,
       loadScopedChat,
-      isScopeLoaded,
       loadingScopeKey,
       scopeErrorByKey,
       runningTurnsByChat,

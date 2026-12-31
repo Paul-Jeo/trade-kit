@@ -4,7 +4,7 @@ import { orderStages, validDecimal, type Quote } from "../../src/domain.ts";
 import { docTypes } from "../../src/company-templates.ts";
 import { fail, keys, text, id, arr, records, validCurrency, textFields, bool, integer, image, options, extras } from "./fields.ts";
 import { orderProductKeys, orderProduct } from "./products.ts";
-import { customerPickFields } from "./customers.ts";
+import { customerFieldKeys, customerFields } from "./customers.ts";
 import { checkQuoteCompanies, bank, company } from "./companies.ts";
 import { template, companyTemplate, templateColumns, fixedText } from "./templates.ts";
 
@@ -17,12 +17,11 @@ const orderTexts = [
   "transport", "loadingPlace", "destination", "vehicle", "shipDate", "marks", "place", "prepayment",
   "inspectionDays", "latePolicy", "law", "forum", "supplement",
 ];
-const optionalOrderTexts = ["buyerEmail", "declaration", "paymentMethods"];
 const order = (q: any) => {
   if (q.docType !== "order") fail("单据类型无效");
   const v = q.doc;
   keys(v, ["seller", "bank", "showImages", "knownVi", "docs", "label", "copiedFrom", "templates",
-    "title", "packingColumns", "customerPick", "language", "stage", "stamp", ...orderTexts, ...optionalOrderTexts]);
+    "title", "packingColumns", "customerPick", "language", "stage", "stamp", ...orderTexts]);
   if (v.language !== undefined && !languages.includes(v.language)) fail("订单默认语言无效");
   if (v.stamp !== undefined) bool(v.stamp);
   if (v.stage !== undefined && !orderStages.includes(v.stage)) fail("订单阶段无效");
@@ -31,7 +30,8 @@ const order = (q: any) => {
     keys(pick, ["customerId", "version", "fields"]);
     id(pick.customerId);
     integer(pick.version, 1);
-    customerPickFields(pick.fields);
+    keys(pick.fields, customerFieldKeys);
+    customerFields(pick.fields);
   }
   if (v.title !== undefined) text(v.title);
   if (v.packingColumns !== undefined) templateColumns(v.packingColumns, "packing");
@@ -56,7 +56,6 @@ const order = (q: any) => {
   }
   id(v.seller);
   orderTexts.forEach((k) => text(v[k]));
-  optionalOrderTexts.forEach((k) => { if (v[k] !== undefined) text(v[k]); });
   if (v.bank !== undefined || !q.companyTemplate) bank(v.bank);
   bool(v.showImages);
   arr(v.knownVi, 20).forEach(fixedText);

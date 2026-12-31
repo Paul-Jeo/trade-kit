@@ -10,6 +10,7 @@ import {
 import {useLocation, useNavigate} from 'react-router-dom';
 import {
   ArrowUp,
+  Paperclip,
   Play,
   Stop,
 } from '@phosphor-icons/react';
@@ -21,9 +22,8 @@ import {
   LinearGrip6Icon,
   LinearPlusIcon,
 } from '../shared/LinearIcons';
-import {BotMessageAttachments, useBotAttachments} from '../shared/BotAttachments';
-import {BotExecutionTraceBar} from '../shared/BotExecutionTraceBar';
-import {BotStarterCards, resolveStarterCards} from '../shared/BotStarterCards';
+import {BotAttachments, clipboardFiles, readBrowserFileAttachment} from '../shared/BotAttachments';
+import {readableError} from '../shared/ui-errors';
 import {BotMarkdown} from '../shared/BotMarkdown';
 import {BotOrchestrationPanel} from '../shared/BotOrchestrationPanel';
 import {useCompany} from '../shared/current-company';
@@ -85,7 +85,6 @@ export function GlobalBotSidebar({
     bots,
     activeBot,
     selectBot,
-    chats,
     messagesByChat,
     workspaceLoaded,
     workspaceLoading,
@@ -103,7 +102,6 @@ export function GlobalBotSidebar({
     updateModelOverride,
     resolveChatForScope,
     loadScopedChat,
-    isScopeLoaded,
     loadingScopeKey,
     scopeErrorByKey,
     runningTurnsByChat,
@@ -134,32 +132,32 @@ export function GlobalBotSidebar({
   const activeChat = resolveChatForScope(activeScopeKey);
   const activeMessages = activeChat ? (messagesByChat[activeChat.id] ?? []) : [];
   const runningTurn = activeChat ? (runningTurnsByChat[activeChat.id] ?? null) : null;
-  const otherRunningTurns = Object.values(runningTurnsByChat).filter(t => t.chatId !== activeChat?.id);
-  const otherRunningCount = otherRunningTurns.length;
-  const primaryOtherRunning = otherRunningTurns[0] ?? null;
-  const starterCards = useMemo(
-    () =>
-      resolveStarterCards({
-        surface: 'sidebar',
-        bot: activeBot,
-        scopeKey: activeScopeKey,
-        pathname: location.pathname,
-      }),
-    [activeBot, activeScopeKey, location.pathname],
-  );
+  const otherRunningCount = Object.values(runningTurnsByChat).filter(t => t.chatId !== activeChat?.id).length;
 
   const draft = getDraft(storageScopeKey);
   const attachmentKey = JSON.stringify([sessionKey, activeBot?.id, storageScopeKey]);
   const attachments = getAttachments(attachmentKey);
-  const files = useBotAttachments(attachmentKey, attachments, items => updateAttachments(attachmentKey, items));
-  const {reading} = files;
+  const picker = useRef<HTMLInputElement>(null);
+  const [reading, setReading] = useState(false);
   const [notice, setNotice] = useState('');
   useEffect(() => { setNotice(''); }, [attachmentKey, runningTurn?.turnGen, otherRunningCount]);
-  const normalizedScopeKey = activeScopeKey ?? '__home__';
-  const scopeError = scopeErrorByKey[normalizedScopeKey] ?? scopeErrorByKey[storageScopeKey] ?? '';
-  const isLoadingScope =
-    loadingScopeKey === normalizedScopeKey ||
-    (workspaceLoaded && Boolean(activeBot) && !isScopeLoaded(activeScopeKey) && !scopeError);
+  const addImages = async (files: File[]) => {
+    if (!files.length || reading) return;
+    setNotice('');
+    setReading(true);
+    try {
+      if (files.length + attachments.length > 6) throw new Error('每条消息最多添加 6 张图片。');
+      if (files.some(file => !/^image\/(png|jpeg|webp)$/.test(file.type))) throw new Error('请选择 PNG、JPG 或 WebP 图片。');
+      const incoming = await Promise.all(files.map(readBrowserFileAttachment));
+      updateAttachments(attachmentKey, [...attachments, ...incoming]);
+    } catch (err) {
+      setNotice(readableError(err instanceof Error ? err.message : '', '读取图片失败，请重试。'));
+    } finally {
+      setReading(false);
+    }
+  };
+  const scopeError = scopeErrorByKey[storageScopeKey] ?? '';
+  const isLoadingScope = loadingScopeKey === (activeScopeKey ?? '__home__');
 
   const modelOverride = getModelOverride(storageScopeKey);
   const effectiveModel = useMemo(
@@ -258,20 +256,16 @@ export function GlobalBotSidebar({
     }
   };
 
-  const handleSend = (overridePrompt?: string) => {
-    const rawText = overridePrompt ?? draft;
-    const trimmed = rawText.trim();
+  const handleSend = () => {
+    const trimmed = draft.trim();
     if ((!trimmed && !attachments.length) || reading) return;
     if (runningTurn || otherRunningCount) {
       setNotice('上一条还在处理，消息已保留。');
       return;
     }
     setNotice('');
-    if (overridePrompt !== undefined) {
-      updateDraft(storageScopeKey, overridePrompt);
-    }
     const parsedAutopilot = parseAutopilotChatCommand(trimmed);
-    if (!attachments.length && parsedAutopilot.matched && (activeBot || !workspaceLoaded)) {
+    if (!attachments.length && parsedAutopilot.matched && activeBot) {
       updateDraft(storageScopeKey, '');
       setAutopilotOpen(true);
       setAutopilotPreset({
@@ -280,7 +274,6 @@ export function GlobalBotSidebar({
         autoRun: Boolean(parsedAutopilot.productName),
         nonce: Date.now(),
       });
-      if (!workspaceLoaded) void ensureWorkspaceLoaded();
       return;
     }
     void sendScopedMessage({
@@ -293,12 +286,6 @@ export function GlobalBotSidebar({
         ? [effectiveContext.label, effectiveContext.summary].filter(Boolean).join('；')
         : undefined,
     });
-  };
-
-  const handleJumpRunningTurn = () => {
-    if (!primaryOtherRunning) return;
-    const targetChat = chats.find(c => c.id === primaryOtherRunning.chatId);
-    navigate(buildExpandToBotsUrl(targetChat?.botId ?? activeBot?.id, primaryOtherRunning.chatId));
   };
 
   const handleComposerKeyDown = (event: ReactKeyboardEvent<HTMLTextAreaElement>) => {
@@ -321,7 +308,7 @@ export function GlobalBotSidebar({
       <aside
         ref={panelRef}
         className={`global-bot-sidebar is-dock-${dock}${resizing ? ' is-resizing' : ''}`}
-        aria-label="全局数字员工侧栏"
+        aria-label="全局 Bot 侧栏"
         data-scope-key={storageScopeKey}
         data-dock={dock}
       >
@@ -330,7 +317,7 @@ export function GlobalBotSidebar({
           role="separator"
           tabIndex={0}
           aria-orientation="vertical"
-          aria-label="拖动调整数字员工侧栏宽度"
+          aria-label="拖动调整 Bot 侧栏宽度"
           aria-valuemin={GLOBAL_BOT_MIN_WIDTH}
           aria-valuemax={GLOBAL_BOT_MAX_WIDTH}
           aria-valuenow={width}
@@ -350,7 +337,7 @@ export function GlobalBotSidebar({
             {bots.length > 1 ? (
               <select
                 className="gbot-bot-select"
-                aria-label="切换数字员工"
+                aria-label="切换 Bot"
                 value={activeBot?.id ?? ''}
                 onChange={e => selectBot(e.target.value)}
               >
@@ -359,7 +346,7 @@ export function GlobalBotSidebar({
                 ))}
               </select>
             ) : (
-              <span className="gbot-bot-name">{activeBot?.name ?? '数字员工'}</span>
+              <span className="gbot-bot-name">{activeBot?.name ?? 'Vela Bot'}</span>
             )}
           </div>
 
@@ -376,8 +363,8 @@ export function GlobalBotSidebar({
             <button
               type="button"
               className="icon-btn gbot-head-btn"
-              title="展开到数字员工完整工作台"
-              aria-label="展开到数字员工工作台"
+              title="展开到 Bots 完整工作台"
+              aria-label="展开到 Bots 工作台"
               onClick={handleExpandToBots}
             >
               <LinearExpandOutIcon size={15}/>
@@ -385,8 +372,8 @@ export function GlobalBotSidebar({
             <button
               type="button"
               className="icon-btn gbot-head-btn"
-              title="收起数字员工侧栏"
-              aria-label="收起数字员工侧栏"
+              title="收起 Bot 侧栏"
+              aria-label="收起 Bot 侧栏"
               onClick={onClose}
             >
               <LinearCloseIcon size={15}/>
@@ -456,24 +443,9 @@ export function GlobalBotSidebar({
           </div>
         )}
 
-        {otherRunningCount > 0 && primaryOtherRunning && (
-          <div className="gbot-bg-bar bot-bg-capsule" role="status" data-bg-running-capsule="true">
-            <button
-              type="button"
-              className="bot-bg-capsule-jump"
-              onClick={handleJumpRunningTurn}
-            >
-              <span className="bot-bg-capsule-dot" aria-hidden="true"/>
-              <span>后台有 {otherRunningCount} 个对话仍在运行 · 查看</span>
-            </button>
-            <button
-              type="button"
-              className="bot-bg-capsule-stop"
-              aria-label="停止后台运行"
-              onClick={() => void cancelScopedTurn(primaryOtherRunning.chatId)}
-            >
-              停止
-            </button>
+        {otherRunningCount > 0 && (
+          <div className="gbot-bg-bar" role="status">
+            <span>后台有 {otherRunningCount} 个对话仍在运行中</span>
           </div>
         )}
 
@@ -493,8 +465,8 @@ export function GlobalBotSidebar({
               <span>{workspaceError}</span>
               <Btn quiet onClick={() => void ensureWorkspaceLoaded()}>重试</Btn>
             </div>
-          ) : !workspaceLoaded ? (
-            <div className="gbot-empty" role="status">正在连接数字员工…</div>
+          ) : workspaceLoading && !workspaceLoaded ? (
+            <div className="gbot-empty" role="status">正在连接 Bot…</div>
           ) : scopeError ? (
             <div className="gbot-alert" role="alert">
               <span>{scopeError}</span>
@@ -503,14 +475,8 @@ export function GlobalBotSidebar({
           ) : isLoadingScope && activeMessages.length === 0 ? (
             <div className="gbot-empty" role="status">正在读取对话…</div>
           ) : activeMessages.length === 0 && !runningTurn ? (
-            <div className="gbot-empty is-starter">
+            <div className="gbot-empty">
               <p>{detached ? '通用对话' : (effectiveContext?.label ?? '当前页')}</p>
-              <BotStarterCards
-                compact
-                cards={starterCards}
-                disabled={reading || !activeBot}
-                onSelect={prompt => handleSend(prompt)}
-              />
             </div>
           ) : (
             <div className="gbot-feed">
@@ -521,18 +487,17 @@ export function GlobalBotSidebar({
                 >
                   {msg.role === 'user' ? (
                     <div className="gbot-msg-user pre-wrap">
-                      <BotMessageAttachments items={msg.attachments}/>
+                      {msg.attachments?.map((item, index) => <div key={index}>{item.name}</div>)}
                       {msg.content}
                     </div>
                   ) : (
                     <div className="gbot-msg-assistant">
                       <div className="gbot-msg-head">
-                        <span>{activeBot?.name ?? '数字员工'}</span>
+                        <span>{activeBot?.name ?? 'Vela Bot'}</span>
                         <time className="bot-tabular">
                           {msg.createdAt.slice(11, 16)}
                         </time>
                       </div>
-                      <BotExecutionTraceBar trace={msg.trace}/>
                       <BotMarkdown content={msg.content}/>
                     </div>
                   )}
@@ -541,10 +506,9 @@ export function GlobalBotSidebar({
               {runningTurn && (
                 <div className="gbot-msg is-assistant is-running" role="status">
                   <div className="gbot-msg-head">
-                    <span>{activeBot?.name ?? '数字员工'}</span>
+                    <span>{activeBot?.name ?? 'Vela Bot'}</span>
                     <span>{runningTurn.status}</span>
                   </div>
-                  <BotExecutionTraceBar liveSteps={runningTurn.toolCalls} liveStatus={runningTurn.status}/>
                   {runningTurn.streamText && <BotMarkdown content={runningTurn.streamText}/>}
                 </div>
               )}
@@ -555,8 +519,13 @@ export function GlobalBotSidebar({
 
         <div className="gbot-dock">
           {notice && <div className="gbot-alert" role="status">{notice}</div>}
-          <div className="gbot-composer-box" {...files.dropHandlers}>
-            {files.tray}
+          <div className="gbot-composer-box">
+            <input type="file" hidden multiple aria-label="选择图片" accept="image/png,image/jpeg,image/webp" ref={picker}
+              onChange={e => {
+                void addImages(Array.from(e.target.files ?? []));
+                e.target.value = '';
+              }}/>
+            <BotAttachments items={attachments} onChange={items => updateAttachments(attachmentKey, items)}/>
             <textarea
               ref={composerRef}
               className="gbot-composer-input"
@@ -564,17 +533,25 @@ export function GlobalBotSidebar({
               value={draft}
               onChange={e => updateDraft(storageScopeKey, e.target.value)}
               onKeyDown={handleComposerKeyDown}
-              onPaste={files.onPaste}
+              onPaste={e => {
+                const files = clipboardFiles(e.clipboardData);
+                if (!files.length) return;
+                e.preventDefault();
+                void addImages(files);
+              }}
               placeholder={
                 !desktopOnline
                   ? GLOBAL_BOT_OFFLINE_COPY.placeholder
                   : '问进展、草拟邮件或核对单证'
               }
-              aria-label="向数字员工发送消息"
+              aria-label="向 Bot 发送消息"
             />
             <div className="gbot-composer-bar">
               <div className="gbot-composer-bar-left">
-                {files.button}
+                <button type="button" className="icon-btn" aria-label="添加图片" title="添加图片"
+                  disabled={reading} onClick={() => picker.current?.click()}>
+                  <Paperclip size={14} aria-hidden="true"/>
+                </button>
                 <span className="gbot-scope-hint">
                   {detached ? '通用会话' : '上下文已隔离'}
                 </span>
@@ -610,7 +587,7 @@ export function GlobalBotSidebar({
                     disabled={reading || (!draft.trim() && !attachments.length) || !activeBot}
                     title="发送（Enter）"
                     aria-label="发送消息"
-                    onClick={() => handleSend()}
+                    onClick={handleSend}
                   >
                     <ArrowUp size={14} weight="bold" aria-hidden="true"/>
                   </button>

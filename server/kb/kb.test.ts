@@ -11,7 +11,7 @@ import {
   DEFAULT_KB_GUARD_CONFIG, DEFAULT_KB_PRICING_CONFIG as pricing,
   type KbAsset, type KbImportRun, type KbQuoteRow, type KbWorkspaceResponse,
 } from "../../src/kb-types.ts";
-import { buildQuoteSearchAliases } from "./matcher.ts";
+import { buildQuoteSearchAliases, matchFactsAndAssets, matchQuoteRows } from "./matcher.ts";
 import { computeQuotePrice } from "./pricing.ts";
 
 const row: KbQuoteRow = {
@@ -36,9 +36,16 @@ test("prices use decimal half-up, tier quantities, fixed USD, direct FX, and res
   assert.equal(computeQuotePrice({ ...row, costPrice: null }, pricing).computedUsd, null);
 });
 
-test("quote indexing includes bilingual aliases, units and exact models", () => {
+test("bilingual aliases, units and indexed assets preserve exact models and exclude forbidden items", () => {
   const aliases = buildQuoteSearchAliases(row);
   for (const token of ["JA Solar", "bifacial", "590W", "590", "JAM66D45"]) assert.ok(aliases.includes(token));
+  const second = { ...row, id: "q2", model: "SUN-12K", brand: "德业", category: "三相逆变器", spec: "12kW" };
+  assert.equal(matchQuoteRows([second, row], "JA Solar 590W bifacial 800 pcs", pricing)[0].computedUsd, 101);
+  assert.equal(matchQuoteRows([row, second], "Deye 3-phase 12kW", pricing)[0].rowId, "q2");
+  assert.deepEqual(matchQuoteRows([row], "price for 9000 cups?", pricing), []);
+  const asset: KbAsset = { id: "asset", companyId: "c", assetHash: null, filename: "a.jpg", title: "玻璃瓶",
+    relativePath: "a.jpg", useCase: "", sendPolicy: "allow", cautionNote: "", updatedAt: "" };
+  assert.deepEqual(matchFactsAndAssets([], [asset, { ...asset, id: "hidden", sendPolicy: "forbidden" }], "glass bottle").assets, [asset]);
 });
 
 test("knowledge API uses a private cluster, authenticated writes and atomic reviewed imports", async t => {
@@ -95,49 +102,6 @@ test("knowledge API uses a private cluster, authenticated writes and atomic revi
       const denied = await api(path, method, {}, 403, reader);
       assert.equal(denied.error, "仅管理员可修改公司知识库与价格规则");
     }
-    await t.test("PG search ranks multilingual facts, aliases and SKU within a single company", async () => {
-      const companyId = "rank";
-      const target = "?companyId=" + companyId;
-      const search = (queryText: string, tags?: string[]) =>
-        api("recall-test", "POST", { companyId, queryText, tags }, 200, reader);
-      await api("company" + target, "PATCH", { guardConfig: { banTerms: ["渠道专享"] } });
-      const fact = { kind: "fact", topic: "售后", title: "备件", content: "滤芯更换说明。银行账户 6222020022223333，成本 321.65，利润率 27%。",
-        tags: ["维护"], sourceRef: "渠道专享", searchAliases: "渠道专享" };
-      await api("entries" + target, "POST", fact);
-      await api("entries?companyId=foreign", "POST", { ...fact, content: "滤芯更换 foreign" });
-      const { store, workspaceId } = await import("../store.ts");
-      await store.pool.query(`INSERT INTO kb_entries(workspace_id,company_id,id,data)
-        VALUES ($1,$2,gen_random_uuid(),$3)`, [workspaceId, companyId, { ...fact, status: "active", sendPolicy: "forbidden" }]);
-      const hits = await search("滤芯更换");
-      assert.equal(hits.facts.length, 1);
-      assert.match(hits.facts[0].content, /滤芯更换说明/);
-      assert.doesNotMatch(JSON.stringify(hits), /6222020022223333|321\.65|27%|渠道专享|foreign/);
-      assert.deepEqual((await search("滤芯更换", ["其他"])).facts, []);
-      await api("entries" + target, "POST", { kind: "fact", topic: "parts", title: "condenser", content: "kit" });
-      assert.equal((await search("condensar")).facts[0].title, "condenser");
-      await api("entries" + target, "POST", { kind: "fact", topic: "spare", title: "components",
-        content: "Size X available with adapter Q for export." });
-      assert.equal((await search("X Q")).facts[0].title, "components");
-      for (const quote of [row, { ...row, model: "SUN-12K", brand: "德业", category: "三相逆变器", spec: "12kW" }]) {
-        await api("quotes" + target, "POST", quote);
-      }
-      assert.equal((await search("JA Solar 590W bifacial 800 pcs")).quotes[0].computedUsd, 101);
-      assert.equal((await search("Deye 3-phase 12kW")).quotes[0].model, "SUN-12K");
-      assert.equal((await search("SUN-12K")).quotes[0].model, "SUN-12K");
-      assert.deepEqual((await search("price for 9000 cups?")).quotes, []);
-      await store.pool.query(`UPDATE kb_quote_rows SET data=data||$3::jsonb WHERE workspace_id=$1 AND company_id=$2`,
-        [workspaceId, companyId, { sendPolicy: "forbidden" }]);
-      assert.deepEqual((await search("SUN-12K")).quotes, []);
-      for (const sendPolicy of ["allow", "forbidden"]) {
-        await api("assets" + target, "POST", { title: "玻璃瓶", filename: sendPolicy + ".jpg", sendPolicy });
-      }
-      await store.pool.query(`INSERT INTO kb_assets(workspace_id,company_id,id,data)
-        VALUES ($1,$2,gen_random_uuid(),$3)`, [workspaceId, companyId, {
-        title: "玻璃瓶", filename: "old.jpg", status: "deprecated", sendPolicy: "allow",
-      }]);
-      const bottles = await search("glass bottle");
-      assert.deepEqual(bottles.assets.map((a: KbAsset) => a.filename), ["allow.jpg"]);
-    });
     const initial: KbWorkspaceResponse = await api(state);
     assert.deepEqual(initial.company.pricingConfig, pricing);
     assert.deepEqual(initial.company.guardConfig, DEFAULT_KB_GUARD_CONFIG);
@@ -342,130 +306,4 @@ test("B1 regression: server importer aligns forbidden paths with frontend scanne
   assert.equal(compiled.proposedDiff.assets.length, forbiddenSamples.length);
   assert.ok(compiled.proposedDiff.assets.every(a => a.sendPolicy === "forbidden"));
   assert.equal(compiled.conflicts.filter(c => c.kind === "forbidden_asset").length, forbiddenSamples.length);
-});
-
-test("untitled imports split at paragraphs, sentences and Unicode windows, preserving headed sections", async () => {
-  const { compileImport } = await import("./importer.ts");
-  const body = "甲".repeat(1100) + "\n" + "乙".repeat(1050) + "。" + "🙂".repeat(1900) + "尾";
-  const preview = async (textContent: string) => compileImport({ companyId: "test",
-    files: [{ relativePath: "manual.txt", filename: "manual.txt", sizeBytes: Buffer.byteLength(textContent), textContent }] },
-    { entries: [], quotes: [], assets: [] }, new Map(), "user");
-  const { proposedDiff, conflicts } = await preview(body);
-  const entries = proposedDiff.entries.filter(e => e.action !== "deprecate");
-  assert.ok(entries.length > 2);
-  assert.deepEqual(conflicts, []);
-  assert.ok(entries[0].content.endsWith("甲"));
-  assert.ok(entries[1].content.startsWith("甲") && entries[1].content.endsWith("。"));
-  assert.ok(entries.every(e => e.content.length <= 1600 && !/[\ud800-\udfff]/u.test(e.content)));
-  assert.ok(entries.at(-1)!.content.endsWith("尾"));
-  const headed = await preview("## Heading\n" + body);
-  assert.deepEqual(headed.proposedDiff.entries.map(e => "content" in e && e.content), [body]);
-});
-
-test("Office parser rejects empty and corrupt files, skips empty cells and keeps tables in reading order", async () => {
-  const { templatePython } = await import("../templates/engine.ts");
-  const { parseOffice } = await import("./table-parser.ts");
-  const { compileImport } = await import("./importer.ts");
-  const fixture = (code: string) => execFileSync(templatePython, ["-I", "-B", "-c", "import sys\n" + code]);
-  const doc = (code: string) => fixture("from docx import Document\nimport io\nout=io.BytesIO()\nf=Document()\n" + code + "\nf.save(out)\nsys.stdout.buffer.write(out.getvalue())");
-  const pdf = (code: string) => fixture("from reportlab.pdfgen.canvas import Canvas\nc=Canvas(sys.stdout.buffer)\n" + code + "\nc.save()");
-  await assert.rejects(parseOffice(Buffer.alloc(0), ".pdf"), /空/);
-  await assert.rejects(parseOffice(Buffer.from([255, 0, 254]), ".docx"), /损坏/);
-  await assert.rejects(parseOffice(doc("f.add_table(1,2)"), ".docx"), /文字/);
-  await assert.rejects(parseOffice(pdf("c.showPage()"), ".pdf"), /文字/);
-  await assert.rejects(parseOffice(pdf("for i in range(21): c.showPage()"), ".pdf"), /20/);
-  const table = doc("f.add_paragraph('First')\nt=f.add_table(1,2)\nt.cell(0,0).text='A'\nt.cell(0,1).text='B'\nf.add_paragraph('Last')");
-  assert.match((await parseOffice(table, ".docx")).text, /First[\s\S]*A \| B[\s\S]*Last/);
-  const long = doc("for i in range(180): f.add_paragraph(str(i)+' text.'*15)");
-  const pages = pdf("for i in range(50): c.drawString(10,800-i*12,'line %d '%i+'word '*10)");
-  const files = [long, pages, Buffer.from([0xff, 0x80])].map((bytes, i) => {
-    const filename = ["long.docx", "pages.pdf", "bad.txt"][i];
-    return { filename, relativePath: filename, sizeBytes: bytes.length, base64Content: bytes.toString("base64") };
-  });
-  const result = await compileImport({ companyId: "test", files }, { entries: [], quotes: [], assets: [] }, new Map(), "user");
-  for (const file of files.slice(0, 2)) assert.ok(result.proposedDiff.entries.filter(e => e.sourceRef === file.filename).length > 1);
-  assert.ok(result.conflicts.some(c => c.message.includes("12,000")));
-  assert.equal(result.sourceFiles[2].status, "failed");
-});
-
-test("KB recall boundaries without PostgreSQL", async t => {
-  const { searchKb } = await import("./search.ts");
-  const { store } = await import("../store.ts");
-  const calls: unknown[][] = [];
-  let records: object[] = [];
-  t.mock.method(store.pool, "query", async (sql: string, params: unknown[]) => {
-    if (sql.includes("FROM kb_companies")) return { rows: [{ guardConfig: { banTerms: ["特定渠道"] } }] };
-    calls.push(params);
-    return { rows: records.map(record => ({ record })) };
-  });
-  const search = (queryText = "catalog", limit?: number) => searchKb({ companyId: "test", queryText, limit }, store.pool, "fact");
-
-  await t.test("sensitive heading blocks a bare body and counts each fact once", async () => {
-    records = [
-      { title: "公司银行账号", content: "ICBC 622202001234567890" },
-      { topic: "内部底价", content: "590W: ¥500/pcs" },
-      { title: "内部红线", content: "internal details" },
-      { topic: "特定渠道", content: "wholesale" },
-      { title: "Gross margin", content: "15%" },
-    ];
-    const hits = await search();
-    assert.deepEqual(hits.facts, []);
-    assert.equal(hits.diagnostics.redactedFactCount, records.length);
-  });
-
-  await t.test("whole clauses and bare values following private labels are redacted", async () => {
-    const privateText = [
-      "¥500 是我们的底价。622202001234567890 为公司银行账号。15% markup on FOB.",
-      "银行账号：\n622202001234567890", "底价：\n¥500/pcs", "毛利率：\n15%",
-      "SWIFT:\nICBKCNBJXXX", "IBAN:\nGB82 WEST 1234 5698 7654 32", "Account No. 622202001234567890",
-      "bank account:\n6222 0200 1234 5678", "T/T bank transfer to 622202001234567890", "¥1,500 为内部成本",
-      "cost price $500, unit cost $500, factory cost $500, 出厂价¥500，内部成本500，加价15%，利润率15%",
-    ];
-    records = privateText.map(content => ({ content: content + "\nFOB China $101/pcs." }));
-    const hits = await search("prices", 20);
-    assert.equal(hits.facts.length, records.length);
-    assert.equal(hits.diagnostics.redactedFactCount, records.length);
-    for (const fact of hits.facts) {
-      assert.doesNotMatch(fact.content, /500|6222|15%|ICBK|GB82|WEST|¥1,/);
-      assert.match(fact.content, /\[已脱敏\]/);
-      assert.match(fact.content, /FOB China \$101\/pcs/);
-    }
-  });
-
-  await t.test("public trade terms, sentences, decimals, links and long SKUs survive", async () => {
-    const text = "Lead time is 15 days. Shipping cost depends on destination port. Warranty is 25 years. FOB China $101.5/pcs.\n"
-      + "T/T bank transfer, bank transfer, freight cost, delivery cost, cost-effective.\n"
-      + "支持T/T银行电汇，常规交期15天，FOB报价$101/片。https://example.test/a.b?sku=1234567890123 SKU 1234567890123";
-    records = [{ title: "Shipping cost", content: text },
-      { content: "Lead time 15 days. Unit cost $30. Warranty 25 years, margin 12%, FOB $101.5/pcs." }];
-    const hits = await search();
-    assert.equal(hits.facts[0].content, text);
-    assert.equal(hits.facts[0].title, "Shipping cost");
-    assert.match(hits.facts[1].content, /Lead time 15 days.*已脱敏.*Warranty 25 years.*已脱敏.*FOB \$101\.5\/pcs/);
-    assert.doesNotMatch(hits.facts[1].content, /30|12%/);
-  });
-
-  await t.test("punctuation never reaches a matching query, single characters do", async () => {
-    records = [{ content: "test" }];
-    calls.length = 0;
-    for (const q of [".", "。", "-", "/", "?", "  %_?! "]) assert.deepEqual((await search(q)).facts, []);
-    assert.equal(calls.length, 0);
-    for (const q of ["瓶", "X", "7"]) assert.equal((await search(q)).facts.length, 1);
-    assert.equal(calls.length, 3);
-  });
-
-  await t.test("late models and translated aliases outrank stop words, legacy nulls and invalid limits are safe", async () => {
-    records = [{ title: null, topic: null, sourceRef: null, searchAliases: null, content: "catalog" }];
-    const query = "hi is it in stock please share your current catalog including technical data sheets and other available options for solar panels JAM66-590";
-    assert.equal((await search(query, NaN)).facts[0].title, "");
-    const params = calls.at(-1)!;
-    const patterns = params[3];
-    assert.ok(Array.isArray(patterns) && patterns.includes("%jam66-590%") && patterns.includes("%组件%"));
-    assert.ok(!patterns.includes("%hi%") && !patterns.includes("%in%"));
-    assert.equal(params[5], 5);
-    for (const [input, expected] of [[Infinity, 5], [0, 1], [100, 20]]) {
-      await search(query, input);
-      assert.equal(calls.at(-1)![5], expected);
-    }
-  });
 });

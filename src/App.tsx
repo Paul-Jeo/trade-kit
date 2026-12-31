@@ -23,7 +23,7 @@ import {GlobalBotSidebar} from './app/GlobalBotSidebar';
 import {OrderSidebar, useMobileMenu} from './app/OrderSidebar';
 import {readSidebarCollapsed, saveSidebarCollapsed, shellOffsetPx} from './app/navigation';
 import {upgradeCompanyWorkspace} from './companies';
-import {CURRENT_COMPANY_CHANGED_EVENT, CompanyContext, readCurrentCompany, resolveCurrentCompany, saveCurrentCompany, useCompany} from './shared/current-company';
+import {CompanyContext, readCurrentCompany, resolveCurrentCompany, saveCurrentCompany, useCompany} from './shared/current-company';
 import {orderLayoutIn, orderPath} from './documents';
 import {company as initialCompany, initialWorkspace, type Quote} from './domain';
 import {phase2, phase3} from './features';
@@ -141,24 +141,7 @@ function WorkspaceApp() {
     const t = setTimeout(() => { setGoHome(false); navigate('/'); }, 0);
     return () => clearTimeout(t);
   }, [goHome, hasUnsaved]);
-  const activeCompanyId = company?.id ?? '';
-  const prevActiveCompanyIdRef = useRef(activeCompanyId);
-  useEffect(() => {
-    if (prevActiveCompanyIdRef.current && prevActiveCompanyIdRef.current !== activeCompanyId) {
-      window.dispatchEvent(new Event(CURRENT_COMPANY_CHANGED_EVENT));
-    }
-    prevActiveCompanyIdRef.current = activeCompanyId;
-  }, [activeCompanyId]);
-  const choose = (id: string) => {
-    const prevCompanyId = company?.id ?? '';
-    saveCurrentCompany(id);
-    setCompanyId(id);
-    setPicking(false);
-    setGoHome(true);
-    if (typeof window !== 'undefined' && id !== prevCompanyId) {
-      window.dispatchEvent(new Event(CURRENT_COMPANY_CHANGED_EVENT));
-    }
-  };
+  const choose = (id: string) => { saveCurrentCompany(id); setCompanyId(id); setPicking(false); setGoHome(true); };
   const switchCompany = async () => { if (await confirmDiscard()) setPicking(true); };
   const [toast, setToast] = useState<ReturnType<typeof notification> | null>(null);
   const notify: Notify = message => setToast(notification(message));
@@ -245,7 +228,7 @@ function WorkspaceApp() {
   useRegisterGlobalRightPanel(
     botsAllowed,
     globalBotOpen,
-    globalBotOpen ? '收起数字员工侧栏' : '展开数字员工侧栏',
+    globalBotOpen ? '收起 Bot 侧栏' : '展开 Bot 侧栏',
     toggleGlobalBot,
     pendingBotReviewCount,
   );

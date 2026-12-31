@@ -1,12 +1,13 @@
-import {BotMessageAttachments, useBotAttachments} from '../shared/BotAttachments';
-import {useEffect, useMemo, useRef, useState, useSyncExternalStore, type FormEvent, type KeyboardEvent} from 'react';
+import {useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent} from 'react';
 import {
   ArrowUp,
   CaretDown,
   CaretUp,
   LinkBreak,
   LinkSimple,
+  Plus,
   Stop,
+  Trash,
 } from '@phosphor-icons/react';
 import type {DesktopActiveChat} from '../chat-desktop-bridge';
 import type {
@@ -14,9 +15,7 @@ import type {
   ChatSuggestionRecord,
   ChatThread,
 } from '../chat-types';
-import {BotExecutionTraceBar} from '../shared/BotExecutionTraceBar';
 import {BotMarkdown} from '../shared/BotMarkdown';
-import {BotStarterCards, resolveStarterCards} from '../shared/BotStarterCards';
 import {botDesktopClient} from '../shared/bot-desktop-client';
 import {useGlobalBot} from '../shared/GlobalBotContext';
 import {GLOBAL_BOT_OFFLINE_COPY, resolveEffectiveScopedModel} from '../shared/global-bot-state';
@@ -26,10 +25,15 @@ import {
 } from '../shared/ProviderModelPicker';
 import {Btn, isImeComposing} from '../shared/ui';
 import {ChatFilingStatusBar} from './ChatFilingStatusBar';
-import {ChatQuickReplyPopover} from './ChatQuickReplyPopover';
 import {ChatSuggestionResultBlock} from './ChatSuggestionResultBlock';
 import type {ChatFilingViewModel} from './chat-filing-state';
-import type {ChatQuickReply, ChatWorkbenchPrefs} from './chat-prefs';
+import {
+  MAX_QUICK_REPLIES,
+  MAX_QUICK_REPLY_CONTENT_LENGTH,
+  MAX_QUICK_REPLY_TITLE_LENGTH,
+  type ChatQuickReply,
+  type ChatWorkbenchPrefs,
+} from './chat-prefs';
 import {
   MAX_SUGGESTION_INTENT_CODE_POINTS,
   suggestionGeneratingLabel,
@@ -42,9 +46,7 @@ import {
   type ChatForeignLanguage,
 } from './chat-utils';
 
-import {chatSuggestStore, type ChatBotInputMode} from './chat-suggest-store';
-
-export type {ChatBotInputMode};
+export type ChatBotInputMode = 'suggest' | 'chat';
 
 export function ChatBotTab({
   platformLabel,
@@ -79,7 +81,6 @@ export function ChatBotTab({
   onSetNewReplyContent,
   onClearQuickReplyError,
   onAddQuickReplySubmit,
-  onUpdateQuickReply,
   onDeleteQuickReply,
   onFillReply,
   onCopyField,
@@ -125,7 +126,6 @@ export function ChatBotTab({
   onSetNewReplyContent: (val: string) => void;
   onClearQuickReplyError: () => void;
   onAddQuickReplySubmit: (e: FormEvent<HTMLFormElement>) => void;
-  onUpdateQuickReply: (id: string, input: {title: string; content: string}) => boolean;
   onDeleteQuickReply: (id: string) => void;
   onFillReply: (reply: ChatQuickReply) => void;
   onCopyField: (fieldKey: string, text: string, label: string) => void;
@@ -143,11 +143,9 @@ export function ChatBotTab({
   onRetryBindingRefresh?: () => void;
 }) {
   const globalBot = useGlobalBot();
-  const suggestSnapshot = useSyncExternalStore(
-    chatSuggestStore.subscribe,
-    chatSuggestStore.getSnapshot,
-  );
+  const [mode, setMode] = useState<ChatBotInputMode>('suggest');
   const [qrOpen, setQrOpen] = useState(false);
+  const qrPopoverRef = useRef<HTMLDivElement | null>(null);
   const qrTriggerRef = useRef<HTMLButtonElement | null>(null);
   const feedEndRef = useRef<HTMLDivElement | null>(null);
 
@@ -157,22 +155,12 @@ export function ChatBotTab({
   const boundToThread = Boolean(threadId) && !detached;
   const activeScopeKey = boundToThread ? baseScopeKey : null;
   const storageScopeKey = boundToThread ? baseScopeKey : '__chat_detached__';
-  const mode: ChatBotInputMode =
-    suggestSnapshot.sessionScopeKey === globalBot.sessionKey
-      ? (suggestSnapshot.modeByScope[storageScopeKey] ?? 'suggest')
-      : 'suggest';
-  const setMode = (nextMode: ChatBotInputMode) => {
-    chatSuggestStore.setMode(storageScopeKey, nextMode, globalBot.sessionKey);
-  };
 
   const activeChat = globalBot.resolveChatForScope(activeScopeKey);
   const activeBotMessages = activeChat ? (globalBot.messagesByChat[activeChat.id] ?? []) : [];
   const runningTurn = activeChat ? (globalBot.runningTurnsByChat[activeChat.id] ?? null) : null;
   const scopeError = globalBot.scopeErrorByKey[storageScopeKey] ?? '';
   const chatDraft = globalBot.getDraft(storageScopeKey);
-  const attachmentKey = JSON.stringify([globalBot.sessionKey, globalBot.activeBot?.id, storageScopeKey]);
-  const attachments = globalBot.getAttachments(attachmentKey);
-  const files = useBotAttachments(attachmentKey, attachments, items => globalBot.updateAttachments(attachmentKey, items));
 
   const modelOverride = globalBot.getModelOverride(storageScopeKey);
   const effectiveModel = useMemo(
@@ -192,15 +180,6 @@ export function ChatBotTab({
     () => [...recentSuggestions].reverse(),
     [recentSuggestions],
   );
-  const starterCards = useMemo(
-    () =>
-      resolveStarterCards({
-        surface: 'chat',
-        bot: globalBot.activeBot,
-        threadTitle: thread ? threadDisplayTitle(thread) : undefined,
-      }),
-    [globalBot.activeBot, thread],
-  );
 
   useEffect(() => {
     if (!globalBot.enabled) return;
@@ -212,18 +191,29 @@ export function ChatBotTab({
   useEffect(() => {
     if (!globalBot.enabled || !globalBot.workspaceLoaded || !globalBot.activeBot) return;
     void globalBot.loadScopedChat(activeScopeKey);
-  }, [
-    globalBot.enabled,
-    globalBot.workspaceLoaded,
-    globalBot.activeBot?.id,
-    activeScopeKey,
-    globalBot.loadScopedChat,
-    runningTurn?.turnGen,
-  ]);
+  }, [globalBot.enabled, globalBot.workspaceLoaded, globalBot.activeBot?.id, activeScopeKey, globalBot.loadScopedChat]);
 
   useEffect(() => {
     setQrOpen(false);
   }, [threadId]);
+
+  useEffect(() => {
+    if (!qrOpen) return;
+    const onPointerDown = (event: MouseEvent) => {
+      const target = event.target as Node;
+      if (qrPopoverRef.current?.contains(target) || qrTriggerRef.current?.contains(target)) return;
+      setQrOpen(false);
+    };
+    const onKeyDown = (event: globalThis.KeyboardEvent) => {
+      if (event.key === 'Escape') setQrOpen(false);
+    };
+    document.addEventListener('mousedown', onPointerDown);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', onPointerDown);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [qrOpen]);
 
   useEffect(() => {
     if (
@@ -261,12 +251,9 @@ export function ChatBotTab({
     });
   }
 
-  function triggerBotChatSend(overridePrompt?: string) {
-    const trimmed = (overridePrompt ?? chatDraft).trim();
-    if ((!trimmed && !attachments.length) || runningTurn || files.reading) return;
-    if (overridePrompt !== undefined) {
-      globalBot.updateDraft(storageScopeKey, overridePrompt);
-    }
+  function triggerBotChatSend() {
+    const trimmed = chatDraft.trim();
+    if (!trimmed || runningTurn) return;
     const title = boundToThread && thread ? `聊天 · ${threadDisplayTitle(thread)}` : '聊天通用问询';
     const summary = boundToThread && thread
       ? `当前聊天对象：${threadDisplayTitle(thread)}（${platformLabel}${thread.peerPhone ? ` · ${thread.peerPhone}` : ''}）`
@@ -274,16 +261,10 @@ export function ChatBotTab({
     void globalBot.sendScopedMessage({
       scopeKey: activeScopeKey,
       storageScopeKey,
-      attachmentKey,
       chatTitle: title,
       prompt: trimmed,
       contextSummary: summary,
     });
-  }
-
-  function handleStarterSelect(prompt: string) {
-    setMode('chat');
-    triggerBotChatSend(prompt);
   }
 
   const isEffectiveChatMode = mode === 'chat' || !boundToThread;
@@ -330,9 +311,9 @@ export function ChatBotTab({
   const noThreadHint =
     isLiveMode && liveActiveChat
       ? liveActiveChat.isGroup
-        ? '群聊暂不提供回复建议，可切换「对话」直接向数字员工提问。'
+        ? '群聊暂不提供回复建议，可切换「对话」直接向 Bot 提问。'
         : '当前对话尚未入库，同步完成后自动启用回复建议。'
-      : '请选择左侧会话，或直接切换「对话」向数字员工提问。';
+      : '请选择左侧会话，或直接切换「对话」向 Bot 提问。';
 
   const pendingBubbleText =
     suggestionDraft.pendingIntent.trim() ||
@@ -531,17 +512,13 @@ export function ChatBotTab({
                   className={`gbot-msg is-${msg.role}${msg.status === 'error' ? ' is-error' : ''}`}
                 >
                   {msg.role === 'user' ? (
-                    <div className="gbot-msg-user pre-wrap">
-                      <BotMessageAttachments items={msg.attachments}/>
-                      {msg.content}
-                    </div>
+                    <div className="gbot-msg-user pre-wrap">{msg.content}</div>
                   ) : (
                     <div className="gbot-msg-assistant">
                       <div className="gbot-msg-head">
-                        <span>{globalBot.activeBot?.name ?? '数字员工'}</span>
+                        <span>{globalBot.activeBot?.name ?? 'Vela Bot'}</span>
                         <time className="bot-tabular">{msg.createdAt.slice(11, 16)}</time>
                       </div>
-                      <BotExecutionTraceBar trace={msg.trace}/>
                       <BotMarkdown content={msg.content}/>
                     </div>
                   )}
@@ -550,10 +527,9 @@ export function ChatBotTab({
               {runningTurn && (
                 <div className="gbot-msg is-assistant is-running" role="status">
                   <div className="gbot-msg-head">
-                    <span>{globalBot.activeBot?.name ?? '数字员工'}</span>
+                    <span>{globalBot.activeBot?.name ?? 'Vela Bot'}</span>
                     <span>{runningTurn.status}</span>
                   </div>
-                  <BotExecutionTraceBar liveSteps={runningTurn.toolCalls} liveStatus={runningTurn.status}/>
                   {runningTurn.streamText && <BotMarkdown content={runningTurn.streamText}/>}
                 </div>
               )}
@@ -564,7 +540,7 @@ export function ChatBotTab({
             contextLoading && !hasEffectiveContext ? (
               <p className="chat-rp-empty-line" role="status">正在读取历史建议…</p>
             ) : (
-              <div className="gbot-empty is-starter">
+              <div className="gbot-empty">
                 <p>
                   {!thread
                     ? noThreadHint
@@ -572,12 +548,6 @@ export function ChatBotTab({
                       ? '已脱离当前聊天，直接输入问题即可通用问询。'
                       : '输入回复意图或直接回车，按当前聊天自动匹配语种生成双语方案。'}
                 </p>
-                <BotStarterCards
-                  compact
-                  cards={starterCards}
-                  disabled={Boolean(runningTurn)}
-                  onSelect={handleStarterSelect}
-                />
               </div>
             )
           )}
@@ -586,31 +556,132 @@ export function ChatBotTab({
       </div>
 
       <div className="chat-rp-dock">
-        <ChatQuickReplyPopover
-          open={qrOpen}
-          threadId={threadId}
-          triggerRef={qrTriggerRef}
-          platformLabel={platformLabel}
-          quickReplies={chatPrefs.quickReplies}
-          quickReplyError={quickReplyError}
-          canShowFillAction={canShowFillAction}
-          canFillQuickReplyTarget={canFillQuickReplyTarget}
-          activeFill={activeFill}
-          copiedFieldKey={copiedFieldKey}
-          addingReply={addingReply}
-          newReplyTitle={newReplyTitle}
-          newReplyContent={newReplyContent}
-          onClose={() => setQrOpen(false)}
-          onSetAddingReply={onSetAddingReply}
-          onSetNewReplyTitle={onSetNewReplyTitle}
-          onSetNewReplyContent={onSetNewReplyContent}
-          onClearQuickReplyError={onClearQuickReplyError}
-          onAddQuickReplySubmit={onAddQuickReplySubmit}
-          onUpdateQuickReply={onUpdateQuickReply}
-          onDeleteQuickReply={onDeleteQuickReply}
-          onFillReply={onFillReply}
-          onCopyField={onCopyField}
-        />
+        {qrOpen && (
+          <div
+            ref={qrPopoverRef}
+            className="chat-qr-popover"
+            role="dialog"
+            aria-label="快捷话术"
+          >
+            <div className="chat-qr-popover-head">
+              <strong>快捷话术</strong>
+              <span className="chat-rp-subcount">{chatPrefs.quickReplies.length} 条</span>
+            </div>
+            {quickReplyError && (
+              <div className="chat-rp-alert" role="alert">
+                <span>{quickReplyError}</span>
+              </div>
+            )}
+            <div className="chat-qr-popover-list">
+              {chatPrefs.quickReplies.length === 0 ? (
+                <p className="chat-rp-empty-line">暂无快捷话术</p>
+              ) : (
+                <ul className="chat-rp-qr-list">
+                  {chatPrefs.quickReplies.map(reply => {
+                    const copied = copiedFieldKey === `qr:${reply.id}`;
+                    const filling = activeFill?.kind === 'quickReply' && activeFill.key === reply.id;
+                    return (
+                      <li key={reply.id} className="chat-rp-qr-item">
+                        <div className="chat-rp-qr-top">
+                          <strong className="chat-rp-qr-title" title={reply.title}>{reply.title}</strong>
+                          <div className="chat-rp-qr-actions">
+                            {canShowFillAction && (
+                              <button
+                                type="button"
+                                className="chat-rp-mini-btn"
+                                disabled={Boolean(activeFill) || !canFillQuickReplyTarget}
+                                title={!canFillQuickReplyTarget ? `请先在左侧选择 ${platformLabel} 对话` : undefined}
+                                onClick={() => onFillReply(reply)}
+                              >
+                                {filling ? '填入中…' : '填入'}
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              className="chat-rp-mini-btn"
+                              onClick={() => onCopyField(`qr:${reply.id}`, reply.content, '话术')}
+                            >
+                              {copied ? '已复制' : '复制'}
+                            </button>
+                            <button
+                              type="button"
+                              className="icon-btn chat-rp-qr-del"
+                              aria-label={`删除话术 ${reply.title}`}
+                              title="删除"
+                              onClick={() => onDeleteQuickReply(reply.id)}
+                            >
+                              <Trash size={13} aria-hidden/>
+                            </button>
+                          </div>
+                        </div>
+                        <p className="chat-rp-qr-preview">{reply.content}</p>
+                      </li>
+                    );
+                  })}
+                </ul>
+              )}
+
+              {addingReply ? (
+                <form className="chat-rp-qr-form" onSubmit={onAddQuickReplySubmit}>
+                  <label className="chat-rp-field">
+                    <span>标题</span>
+                    <input
+                      type="text"
+                      required
+                      maxLength={MAX_QUICK_REPLY_TITLE_LENGTH}
+                      value={newReplyTitle}
+                      onChange={e => onSetNewReplyTitle(e.target.value)}
+                      placeholder="如：确认付款方式"
+                      autoComplete="off"
+                    />
+                  </label>
+                  <label className="chat-rp-field">
+                    <span>内容</span>
+                    <textarea
+                      rows={2}
+                      required
+                      maxLength={MAX_QUICK_REPLY_CONTENT_LENGTH}
+                      value={newReplyContent}
+                      onChange={e => onSetNewReplyContent(e.target.value)}
+                      placeholder="输入常用回复内容…"
+                    />
+                  </label>
+                  <div className="chat-rp-form-actions">
+                    <Btn
+                      quiet
+                      onClick={() => {
+                        onSetAddingReply(false);
+                        onSetNewReplyTitle('');
+                        onSetNewReplyContent('');
+                        onClearQuickReplyError();
+                      }}
+                    >
+                      取消
+                    </Btn>
+                    <Btn
+                      type="submit"
+                      className="chat-rp-outline-btn"
+                      disabled={!newReplyTitle.trim() || !newReplyContent.trim()}
+                    >
+                      保存话术
+                    </Btn>
+                  </div>
+                </form>
+              ) : (
+                chatPrefs.quickReplies.length < MAX_QUICK_REPLIES && (
+                  <button
+                    type="button"
+                    className="chat-rp-add-qr-btn"
+                    onClick={() => onSetAddingReply(true)}
+                  >
+                    <Plus size={13} aria-hidden/>
+                    <span>新增话术</span>
+                  </button>
+                )
+              )}
+            </div>
+          </div>
+        )}
 
         <div className="chat-qr-trigger-row">
           <button
@@ -643,23 +714,21 @@ export function ChatBotTab({
         </div>
 
         <div className="chat-rp-dock-composer">
-          <div className="chat-rp-suggest-composer" {...(isEffectiveChatMode && files.dropHandlers)}>
-            {isEffectiveChatMode && files.tray}
+          <div className="chat-rp-suggest-composer">
             <textarea
               className="chat-rp-intent-input"
               rows={2}
               value={inputValue}
               onChange={e => handleComposerChange(e.target.value)}
               onKeyDown={handleComposerKeyDown}
-              onPaste={isEffectiveChatMode ? files.onPaste : undefined}
               placeholder={
                 isEffectiveChatMode
                   ? (!globalBot.desktopOnline
                       ? GLOBAL_BOT_OFFLINE_COPY.placeholder
-                      : '向数字员工提问、查客户历史或下达指令…（Enter 发送）')
+                      : '向 Bot 提问、查客户历史或下达指令…（Enter 发送）')
                   : '可选：说意图，回车直接发进流里生成建议…'
               }
-              aria-label={isEffectiveChatMode ? '向数字员工发送消息' : '回复意图'}
+              aria-label={isEffectiveChatMode ? '向 Bot 发送消息' : '回复意图'}
             />
 
             {!isEffectiveChatMode && intentCodePoints > 0 && (
@@ -695,7 +764,6 @@ export function ChatBotTab({
               </div>
 
               <div className="chat-rp-copilot-bar-right">
-                {isEffectiveChatMode && files.button}
                 <ProviderModelPicker
                   providers={globalBot.providers}
                   provider={effectiveModel.provider}
@@ -734,7 +802,7 @@ export function ChatBotTab({
                   <button
                     type="button"
                     className="chat-rp-send-btn"
-                    disabled={isEffectiveChatMode ? (files.reading || (!chatDraft.trim() && !attachments.length) || !globalBot.activeBot) : !canGenerate}
+                    disabled={isEffectiveChatMode ? (!chatDraft.trim() || !globalBot.activeBot) : !canGenerate}
                     title={isEffectiveChatMode ? '发送消息（Enter）' : '生成双语回复建议（Enter）'}
                     aria-label={isEffectiveChatMode ? '发送消息' : '生成回复方案'}
                     onClick={handlePrimarySubmit}

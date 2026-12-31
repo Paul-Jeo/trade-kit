@@ -86,7 +86,7 @@ export function translationFields(q: Quote, language: TranslationLanguage = 'vi'
   const doc=q.doc;
   // label and copiedFrom are private order metadata, never translation fields.
   add('doc/buyerAddress',['doc','buyerAddress'],doc.buyerAddress,'买方地址','translate',undefined,doc.customerPick?.customerId);
-  for(const [k,context] of [['incoterm','贸易术语及指定地点'],['payment','付款方式'],['paymentMethods','付款渠道'],['leadTime','交货期'],['declaration','单据声明或诚信条款'],['transport','运输方式'],['loadingPlace','起运地'],['destination','目的地'],['origin','原产地']] as const)add(`doc/${k}`,['doc',k],doc[k]??'',context);
+  for(const [k,context] of [['incoterm','贸易术语及指定地点'],['payment','付款方式'],['leadTime','交货期'],['transport','运输方式'],['loadingPlace','起运地'],['destination','目的地'],['origin','原产地']] as const)add(`doc/${k}`,['doc',k],doc[k]??'',context);
   // Identifiers and shipping marks must match the goods and other papers exactly.
   for(const [k,context] of [['reference','合同号或单据号'],['vehicle','车牌号或船名航次'],['marks','唛头']] as const)add(`doc/${k}`,['doc',k],doc[k]??'',context,'preserve');
   // Contract blanks: defaults confirmed in settings keep their Vietnamese; new wording is translated.
@@ -99,7 +99,6 @@ export function translationFields(q: Quote, language: TranslationLanguage = 'vi'
    add('doc/bank/bank',['doc','bank','bank'],doc.bank.bank,'开户银行名称','preserve');
    add('doc/bank/bankAddress',['doc','bank','bankAddress'],doc.bank.bankAddress,'银行地址','preserve');
    add('doc/bank/beneficiary',['doc','bank','beneficiary'],doc.bank.beneficiary,'收款人户名','preserve');
-   add('doc/bank/beneficiaryAddress',['doc','bank','beneficiaryAddress'],doc.bank.beneficiaryAddress??'','收款人地址','preserve');
   }
  }
  extras(q.extras,['extras'],'quote');

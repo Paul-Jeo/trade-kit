@@ -10,7 +10,7 @@ import {
   type CrmOpportunityStatus, type CrmTagDefinition, type CrmTagDimension,
 } from '../crm-domain';
 import {languages, languageNames} from '../companies';
-import {CUSTOMER_CURRENCIES, currencyNames, uid, type Customer, type Language} from '../domain';
+import {currencyNames, uid, type Customer, type Language} from '../domain';
 import type {CustomerInput as Draft} from '../customers';
 import {stageNames} from '../orders/OrderStage';
 import {fetchCustomerTimeline} from '../shared/crm-client';
@@ -642,7 +642,7 @@ export function CustomerDetailDrawer({
                 onChange={e => setMaster({currency: e.target.value || undefined})}
               >
                 <option value="">不指定</option>
-                {CUSTOMER_CURRENCIES.map(code => <option key={code} value={code}>{currencyNames[code]}</option>)}
+                {Object.entries(currencyNames).map(([code, name]) => <option key={code} value={code}>{name}</option>)}
               </select>
             </label>
             <label className="form-field crm-span-2">

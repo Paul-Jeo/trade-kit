@@ -1,17 +1,11 @@
 import { languages } from "../../src/companies.ts";
-import { CRM_STAGES, CRM_TIERS, isCustomerCurrency } from "../../src/domain.ts";
-import { fail, keys, text, textFields, id, arr, records, bool, integer } from "./fields.ts";
+import { CRM_STAGES, CRM_TIERS } from "../../src/domain.ts";
+import { fail, keys, text, textFields, id, arr, records, validCurrency, bool, integer } from "./fields.ts";
 
 export const customerFieldKeys = ["name", "address", "contact", "phone", "registration"];
-export const customerPickFieldKeys = [...customerFieldKeys, "email"];
 export const customerFields = (value: any) => {
   customerFieldKeys.forEach((key) => text(value[key]));
   if (!value.name.trim()) fail("请填写客户名称");
-};
-export const customerPickFields = (value: any) => {
-  keys(value, customerPickFieldKeys);
-  customerFields(value);
-  if (value.email !== undefined) text(value.email);
 };
 
 const crmTexts = [
@@ -37,7 +31,7 @@ export const customer = (value: any) => {
   bool(value.disabled);
   integer(value.version, 1);
   if (value.language !== undefined && !languages.includes(value.language)) fail("客户常用语言无效");
-  if (value.currency !== undefined && !isCustomerCurrency(value.currency)) fail("客户常用币种无效");
+  if (value.currency !== undefined && !validCurrency(value.currency)) fail("客户常用币种无效");
   if (value.crm !== undefined) customerCrm(value.crm);
 };
 

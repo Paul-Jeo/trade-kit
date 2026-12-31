@@ -1389,14 +1389,6 @@ input[inputmode="numeric"] {
   color: var(--danger);
   background: color-mix(in srgb, var(--danger) 8%, transparent);
 }
-.numbered-terms li.is-important textarea {
-  border-color: color-mix(in srgb, var(--danger) 45%, var(--sep));
-  color: var(--danger);
-}
-.numbered-terms li > .term-important-btn.is-active {
-  color: var(--danger);
-  background: var(--danger-soft);
-}
 .numbered-terms-foot {
   display: flex;
   align-items: center;

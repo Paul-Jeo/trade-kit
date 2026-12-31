@@ -40,34 +40,9 @@ function assetIndex(text: string) {
   return items;
 }
 
-function splitDocument(body: string, title: string) {
-  const parts = [];
-  const window = 1600;
-  const overlap = 120;
-  let start = 0;
-  while (start < body.length) {
-    let end = Math.min(start + window, body.length);
-    if (end < body.length) {
-      const tail = body.slice(start + window / 2, end);
-      const paragraph = tail.lastIndexOf("\n");
-      const sentence = [...tail.matchAll(/[。！？!?]|\.(?=\s)/g)].at(-1)?.index;
-      const boundary = paragraph >= 0 ? paragraph : sentence ?? tail.lastIndexOf(" ");
-      if (boundary >= 0) end = start + window / 2 + boundary + 1;
-      if (/[\ud800-\udbff]/.test(body[end - 1])) end--;
-    }
-    const content = body.slice(start, end).trim();
-    if (content) parts.push({ title: parts.length ? title + "（" + (parts.length + 1) + "）" : title, content });
-    if (end === body.length) break;
-    start = end - overlap;
-    if (/[\udc00-\udfff]/.test(body[start])) start--;
-  }
-  return parts;
-}
-
 function sections(text: string, fallback: string) {
   const result: { title: string; content: string }[] = [];
   let title = fallback;
-  let headed = false;
   let content: string[] = [];
   function flush() {
     const body = content.join("\n").trim();
@@ -76,13 +51,12 @@ function sections(text: string, fallback: string) {
   }
   for (const line of text.split(/\r?\n/)) {
     if (/^##\s+\S/.test(line)) {
-      headed = true;
       flush();
       title = line.slice(2).trim();
     } else content.push(line);
   }
   flush();
-  return !headed && result.length ? splitDocument(result[0].content, fallback) : result;
+  return result;
 }
 
 export async function compileImport(input: KbImportPreviewRequest,
@@ -184,7 +158,7 @@ export async function compileImport(input: KbImportPreviewRequest,
         }
       } else {
         const { text, note } = ext === ".pdf" || ext === ".docx" ? await parseOffice(bytes, ext, signal)
-          : { text: new TextDecoder("utf-8", { fatal: true }).decode(bytes), note: undefined };
+          : { text: bytes.toString("utf8").replace(/^\uFEFF/, ""), note: undefined };
         if (note) warn("parse_warning", note);
         const indexed = /素材索引|assets/i.test(relativePath) ? assetIndex(text) : [];
         if (indexed.length) indexed.forEach(addAsset);

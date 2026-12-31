@@ -1,5 +1,5 @@
 import { fieldDisplayValue, validOptions, type CompanyProfile, type CompanyTemplate, type DocType } from "../../src/domain.ts";
-import { validCustomTemplate, validThemeConfig } from "../templates/validation.ts";
+import { validCustomTemplate } from "../templates/validation.ts";
 import { numericIdentity } from "../../src/translation-numbers.ts";
 import { validateLayoutOptions, validateTemplateConfig } from "../template-validation.ts";
 import { languages } from "../../src/companies.ts";
@@ -26,11 +26,9 @@ export const templateColumns = (value: any, type: DocType) => {
 const labelLanguages = languages.filter(language => language !== "zh");
 export const companyTemplate = (t: any, owner?: CompanyProfile, all?: CompanyTemplate[]) => {
   keys(t, ["id", "companyId", "name", "revision", "disabled", "layout", "accent", "logo", "layoutOptions",
-    "paper", "language", "bankId", "trade", "contract", "docs", "labels", "customTemplate", "themeConfig"]);
+    "paper", "language", "bankId", "trade", "contract", "docs", "labels", "customTemplate"]);
   if (t.customTemplate !== undefined && !validCustomTemplate(t.customTemplate))
     fail("这份自定义模板无法使用，请重新导入。");
-  if (t.themeConfig !== undefined && !validThemeConfig(t.themeConfig))
-    fail("模板主题配置无效");
   id(t.id);
   id(t.companyId);
   text(t.name);
@@ -43,15 +41,13 @@ export const companyTemplate = (t: any, owner?: CompanyProfile, all?: CompanyTem
   validateLayoutOptions(obj(t.layoutOptions));
   text(t.bankId);
   if (t.bankId !== "") id(t.bankId);
-  textFields(t.trade, ["incoterm", "payment", "leadTime"], ["paymentMethods", "declaration"]);
-  for (const k of ["paymentMethods", "declaration"]) if (t.trade[k] !== undefined) text(t.trade[k]);
+  textFields(t.trade, ["incoterm", "payment", "leadTime"]);
   contractDefaults(t.contract);
   keys(t.docs, docTypes);
   for (const type of docTypes) {
     const doc = t.docs[type];
-    keys(doc, ["title", "columns", "terms", "declaration", ...(type === "quotation" ? ["layout"] : [])]);
+    keys(doc, ["title", "columns", "terms", ...(type === "quotation" ? ["layout"] : [])]);
     text(doc.title);
-    if (doc.declaration !== undefined) text(doc.declaration);
     templateColumns(doc.columns, type);
     arr(doc.terms, 100).forEach(text);
   }

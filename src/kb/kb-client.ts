@@ -1,8 +1,6 @@
 import Decimal from 'decimal.js';
 import type {
   KbAsset,
-  KbAssetImageUploadRequest,
-  KbAssetImageUploadResponse,
   KbAssetWriteInput,
   KbCompanyConfig,
   KbCompanyConfigPatch,
@@ -14,11 +12,8 @@ import type {
   KbImportPreviewRequest,
   KbImportRun,
   KbPricingConfig,
-  KbProductSyncResponse,
   KbQuoteRow,
   KbQuoteWriteInput,
-  KbRecallTestRequest,
-  KbRecallTestResponse,
   KbWorkspaceResponse,
 } from '../kb-types.ts';
 
@@ -259,40 +254,6 @@ export function discardKbImport(
 
 export function exportKbBundle(companyId: string, signal?: AbortSignal): Promise<KbExportBundle> {
   return kbRequest<KbExportBundle>(`/export${companyQuery(companyId)}`, {signal});
-}
-
-export function uploadKbImageAsset(
-  companyId: string,
-  payload: KbAssetImageUploadRequest,
-  signal?: AbortSignal,
-): Promise<KbAssetImageUploadResponse> {
-  return kbRequest<KbAssetImageUploadResponse>(`/assets/upload${companyQuery(companyId)}`, {
-    method: 'POST',
-    body: {...payload, companyId},
-    signal,
-  });
-}
-
-export function syncKbProducts(
-  companyId: string,
-  signal?: AbortSignal,
-): Promise<KbProductSyncResponse> {
-  return kbRequest<KbProductSyncResponse>(`/sync-products${companyQuery(companyId)}`, {
-    method: 'POST',
-    body: {companyId},
-    signal,
-  });
-}
-
-export function runKbRecallTest(
-  payload: KbRecallTestRequest,
-  signal?: AbortSignal,
-): Promise<KbRecallTestResponse> {
-  return kbRequest<KbRecallTestResponse>('/recall-test', {
-    method: 'POST',
-    body: payload,
-    signal,
-  });
 }
 
 export type QuotePreviewResult = {

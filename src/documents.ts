@@ -18,8 +18,8 @@ export const isOrder = (q: Quote) => q.docType === 'order';
 
 export const emptyBank = (): BankInfo => ({ beneficiary: '', account: '', bank: '', swift: '', bankAddress: '' });
 
-export function bankDetails({beneficiary, account, bank, swift, bankAddress, beneficiaryAddress}: BankAccount): BankInfo {
-  return {beneficiary, account, bank, swift, bankAddress, ...(beneficiaryAddress !== undefined ? {beneficiaryAddress} : {})};
+export function bankDetails({beneficiary, account, bank, swift, bankAddress}: BankAccount): BankInfo {
+  return {beneficiary, account, bank, swift, bankAddress};
 }
 
 function hasBankDetails(bank?: BankInfo) {
@@ -77,10 +77,7 @@ export function createOrder(template: Template, data: Data, companyId?: string, 
   const entry = (type: DocType): DocEntry => ({ number: `${docPrefixes[type]}${serial}`, date: q.date, ...(type === 'quotation' || type === 'proforma' ? { validUntil: '' } : {}), terms: chosen.docs[type].terms.filter(text => text.trim()).map(text => ({id: uid(), text})) });
   q.doc = { seller: profile.id, sellerRegistration: '', buyerAddress: '', buyerRegistration: '',
     ...(phase4.enabled ? {stage: 'quote'} : {}),
-    incoterm: chosen.trade.incoterm, payment: chosen.trade.payment, leadTime: chosen.trade.leadTime,
-    ...(chosen.trade.paymentMethods !== undefined ? {paymentMethods: chosen.trade.paymentMethods} : {}),
-    ...(chosen.trade.declaration !== undefined ? {declaration: chosen.trade.declaration} : {}),
-    showImages: true, origin: '中国', transport: '', loadingPlace: '', destination: '', vehicle: '', shipDate: '', marks: '',
+    incoterm: chosen.trade.incoterm, payment: chosen.trade.payment, leadTime: chosen.trade.leadTime, showImages: true, origin: '中国', transport: '', loadingPlace: '', destination: '', vehicle: '', shipDate: '', marks: '',
     place: c.place.zh, prepayment: c.prepayment, inspectionDays: c.inspectionDays, latePolicy: c.latePolicy.zh, law: c.law.zh, forum: c.forum.zh, supplement: '',
     // Confirmed Vietnamese for defaults travels with the order, so later setting edits do not change it.
     knownVi: [c.place, c.latePolicy, c.law, c.forum].filter(t => t.zh.trim() && t.vi.trim()).map(t => ({ zh: t.zh.trim(), vi: t.vi.trim() })),
@@ -145,26 +142,19 @@ export function documentView(order: Quote, type: DocType): DocumentView {
   s.products = type === 'contract' ? [] : type === 'quotation' ? s.products : boughtProducts(s.products);
   if (type !== 'quotation') v.company = { ...v.company, partner: '', partnerAddress: '' };
   const base = { seller: d.seller, sellerRegistration: d.sellerRegistration, buyerAddress: d.buyerAddress, buyerRegistration: d.buyerRegistration,
-    ...(d.buyerEmail !== undefined ? { buyerEmail: d.buyerEmail } : {}),
     refs: { pi: d.docs!.proforma.number, sc: d.docs!.contract.number, ci: d.docs!.commercial.number } };
-  const template = documentTemplate(v, type);
-  const showBankOnQuotation = type === 'quotation' && (
-    template?.themeConfig?.showBank === true ||
-    Boolean(customTemplateFor(template, type)?.showBankOnQuotation)
-  );
-  const optionalDoc = <K extends 'declaration' | 'paymentMethods'>(keys: readonly K[]) =>
-    Object.fromEntries(keys.flatMap(k => d[k] !== undefined ? [[k, d[k]]] : [])) as Partial<Pick<TradeDocument, K>>;
   const view: Record<DocType, () => TradeDocument> = {
-    quotation: () => ({ ...base, ...(showBankOnQuotation ? pick(d, ['bank']) : {}), ...pick(d, ['incoterm', 'payment', 'leadTime', 'showImages']), ...optionalDoc(['declaration', 'paymentMethods']), validUntil: e.validUntil ?? '' }),
-    proforma: () => ({ ...base, ...pick(d, ['bank', 'incoterm', 'payment', 'leadTime', 'showImages']), ...optionalDoc(['declaration', 'paymentMethods']), validUntil: e.validUntil ?? '' }),
-    commercial: () => ({ ...base, ...pick(d, ['bank', 'incoterm', 'payment', 'showImages', 'origin', ...shipping]), ...optionalDoc(['declaration', 'paymentMethods']) }),
-    packing: () => ({ ...base, ...pick(d, [...shipping]), ...optionalDoc(['declaration']) }),
+    quotation: () => ({ ...base, ...pick(d, ['incoterm', 'payment', 'leadTime', 'showImages']), validUntil: e.validUntil ?? '' }),
+    proforma: () => ({ ...base, ...pick(d, ['bank', 'incoterm', 'payment', 'leadTime', 'showImages']), validUntil: e.validUntil ?? '' }),
+    commercial: () => ({ ...base, ...pick(d, ['bank', 'incoterm', 'payment', 'showImages', 'origin', ...shipping]) }),
+    packing: () => ({ ...base, ...pick(d, [...shipping]) }),
     contract: () => {
       const prepayment = d.prepayment ?? '';
       const balance = prepaymentBalance(prepayment);
       return { ...base, ...pick(d, ['place', 'inspectionDays', 'latePolicy', 'law', 'forum', 'supplement', 'knownVi']), prepayment, balance };
     },
   };
+  const template = documentTemplate(v, type);
   v.doc = view[type]();
   if (template) {
     delete v.companyTemplate;
@@ -173,9 +163,8 @@ export function documentView(order: Quote, type: DocType): DocumentView {
     v.template = {...v.template, layout, accent, logo, paper, layoutOptions};
     v._companyTemplate = true;
     v._labels = template.labels;
-    const {title, columns, declaration} = template.docs[type];
+    const {title, columns} = template.docs[type];
     v.doc.title = title;
-    if (v.doc.declaration === undefined && declaration?.trim()) v.doc.declaration = declaration;
     if (type === 'packing') v.doc.packingColumns = columns.map(c => ({...c, label: c.label.trim()}));
     else if (type !== 'contract') {
       const existing = s.productColumns ?? [];

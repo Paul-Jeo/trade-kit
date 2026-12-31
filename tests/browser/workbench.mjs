@@ -307,9 +307,6 @@ test('Overview and CRM share identical snapshot counts on drilldown, reject inva
     if (pathname === '/api/bots/chats/by-scope') return route.fulfill({json: {chat: null, messages: []}});
     if (pathname === '/api/bots/decisions/pending') return route.fulfill({json: {count: 0, decisions: []}});
     if (pathname === '/api/bots/plans') return route.fulfill({json: {plans: []}});
-    if (pathname === '/api/overview/priority-queue') {
-      return route.fulfill({json: {dayKey: '2026-12-10', companyId: data.companies[0].id, counts: {all: 0, reply: 0, followup: 0, stalled_opportunity: 0, repurchase: 0, pending_draft: 0}, items: []}});
-    }
     if (pathname === '/api/state' && request.method() === 'GET') {
       stateReads++;
       return route.fulfill({json: {revision: 1, data}});
@@ -450,9 +447,6 @@ test('new customer dual-fault retries keep fixed ID and preserve CRM edits witho
     if (pathname === '/api/bots/chats/by-scope') return route.fulfill({json: {chat: null, messages: []}});
     if (pathname === '/api/bots/decisions/pending') return route.fulfill({json: {count: 0, decisions: []}});
     if (pathname === '/api/bots/plans') return route.fulfill({json: {plans: []}});
-    if (pathname === '/api/overview/priority-queue') {
-      return route.fulfill({json: {dayKey: '2026-12-10', companyId: data.companies[0].id, counts: {all: 0, reply: 0, followup: 0, stalled_opportunity: 0, repurchase: 0, pending_draft: 0}, items: []}});
-    }
     if (pathname === '/api/state' && request.method() === 'GET') {
       return route.fulfill({json: {revision: serverRevision, data: serverData}});
     }
@@ -548,9 +542,6 @@ test('master save awaits flush, disable updates active list after PUT, and drawe
     if (pathname === '/api/bots/chats/by-scope') return route.fulfill({json: {chat: null, messages: []}});
     if (pathname === '/api/bots/decisions/pending') return route.fulfill({json: {count: 0, decisions: []}});
     if (pathname === '/api/bots/plans') return route.fulfill({json: {plans: []}});
-    if (pathname === '/api/overview/priority-queue') {
-      return route.fulfill({json: {dayKey: '2026-12-10', companyId: data.companies[0].id, counts: {all: 0, reply: 0, followup: 0, stalled_opportunity: 0, repurchase: 0, pending_draft: 0}, items: []}});
-    }
     if (pathname === '/api/state' && request.method() === 'GET') {
       return route.fulfill({json: {revision: serverRevision, data: serverData}});
     }
@@ -876,9 +867,6 @@ test('CRM R2 regressions: delayed snapshot freeze, collision refresh failure, sl
     if (pathname === '/api/bots/chats/by-scope') return route.fulfill({json: {chat: null, messages: []}});
     if (pathname === '/api/bots/decisions/pending') return route.fulfill({json: {count: 0, decisions: []}});
     if (pathname === '/api/bots/plans') return route.fulfill({json: {plans: []}});
-    if (pathname === '/api/overview/priority-queue') {
-      return route.fulfill({json: {dayKey: '2026-12-10', companyId: data.companies[0].id, counts: {all: 0, reply: 0, followup: 0, stalled_opportunity: 0, repurchase: 0, pending_draft: 0}, items: []}});
-    }
     if (pathname === '/api/state' && request.method() === 'GET') {
       return route.fulfill({json: {revision: serverRevision, data: serverData}});
     }
@@ -1387,9 +1375,6 @@ test('PR 4 chat 312px right panel, AI review modal, archive modal, Copilot quick
         },
       });
     }
-    if (pathname === '/api/overview/priority-queue') {
-      return route.fulfill({json: {dayKey: '2026-12-25', companyId: data.companies[0].id, counts: {all: 0, reply: 0, followup: 0, stalled_opportunity: 0, repurchase: 0, pending_draft: 0}, items: []}});
-    }
     if (pathname.startsWith('/api/crm/')) {
       if (inClientModePhase) crmRequestsAfterClientMode.push(pathname);
       if (pathname === '/api/crm/snapshot') return route.fulfill({json: snapshot});
@@ -1650,7 +1635,7 @@ test('PR 4 chat 312px right panel, AI review modal, archive modal, Copilot quick
   assert.equal(workspaceWrites, 0);
 
   // BLOCKER #5: After saving followup draft (leaving stageHint unchecked), reopening review modal (even after tab switch) must NOT re-check or re-submit the saved draft
-  await rightPanel.getByRole('tab', {name: '数字员工'}).click();
+  await rightPanel.getByRole('tab', {name: 'Bot'}).click();
   await rightPanel.getByRole('tab', {name: '客户信息'}).click();
   await rightPanel.getByRole('button', {name: /刚聊的内容有 1 项新信息/}).click();
   await dialog.getByText('核对聊天提炼要点').waitFor();
@@ -1678,7 +1663,7 @@ test('PR 4 chat 312px right panel, AI review modal, archive modal, Copilot quick
   await dialog.waitFor({state: 'detached'});
 
   // 4. Bot tab contains upward quick-replies popover with add & render
-  await rightPanel.getByRole('tab', {name: '数字员工'}).click();
+  await rightPanel.getByRole('tab', {name: 'Bot'}).click();
   const qrTrigger = rightPanel.getByRole('button', {name: /快捷话术/});
   await qrTrigger.click();
   await rightPanel.getByRole('button', {name: '新增话术'}).click();
@@ -2375,9 +2360,6 @@ test('first-time admin on an empty database lands directly on the create-company
     if (pathname === '/api/crm/snapshot') {
       return route.fulfill({json: makeBrowserCrmSnapshot([])});
     }
-    if (pathname === '/api/overview/priority-queue') {
-      return route.fulfill({json: {dayKey: '2026-12-25', counts: {all: 0, reply: 0, followup: 0, stalled_opportunity: 0, repurchase: 0, pending_draft: 0}, items: []}});
-    }
     if (pathname === '/api/state' && req.method() === 'GET') return route.fulfill({json: state});
     if (pathname === '/api/state' && req.method() === 'PUT') {
       const body = req.postDataJSON();
@@ -2776,7 +2758,7 @@ test('Bots & Copilot Orca geometry guard: 44px headers, single focus rings, 28/3
   await page.setViewportSize({width: 1440, height: 900});
   await page.goto('https://vela.test/chat?platform=whatsapp');
   await page.locator('.chat-thread-item').first().click();
-  await page.locator('.chat-rp-tab', {hasText: '数字员工'}).click();
+  await page.locator('.chat-rp-tab', {hasText: 'Bot'}).click();
   await page.locator('.chat-rp-dock .vela-mp-trigger').waitFor();
   await assertSingleFocusRing('.chat-rp-intent-input', '.chat-rp-suggest-composer');
   const copilot = await page.evaluate(() => {
@@ -2884,13 +2866,6 @@ test('M2 global right Bot sidebar, navigation convergence, fused chat Bot panel,
       if (pathname === '/api/session') return route.fulfill({json: {configured: true, openAccess, standalone: false, user: {id: 'qa', role: 'admin', name: '测试员'}}});
       if (pathname === '/api/state' && req.method() === 'GET') return route.fulfill({json: {revision: 1, data}});
       if (pathname === '/api/crm/snapshot') return route.fulfill({json: snapshot});
-      if (pathname === '/api/overview/priority-queue') {
-        if (openAccess) {
-          errors.push(`unexpected openAccess route: ${req.method()} ${pathname}`);
-          return route.fulfill({status: 403, json: {error: 'forbidden'}});
-        }
-        return route.fulfill({json: {dayKey: '2026-12-25', companyId: data.companies[0].id, counts: {all: 0, reply: 0, followup: 0, stalled_opportunity: 0, repurchase: 0, pending_draft: 0}, items: []}});
-      }
       if (pathname.endsWith('/timeline')) return route.fulfill({json: {events: [], nextCursor: null}});
       if (pathname.endsWith('/suggestions')) return route.fulfill({json: {customerId: 'cust-a', suggestions: [], latestJob: null, documents: []}});
       if (pathname === '/api/bots/me') return route.fulfill({json: {pendingReviewCount: 2, policy: {enabled: false}, activeRun: null, killSwitch: {disabled: false, reason: ''}}});
@@ -2947,7 +2922,7 @@ test('M2 global right Bot sidebar, navigation convergence, fused chat Bot panel,
   const navOrder = await page.evaluate(() =>
     Array.from(document.querySelectorAll('#app-sidebar .sb-nav .sb-row .sb-row-label')).map(el => el.textContent?.trim()),
   );
-  assert.deepEqual(navOrder, ['概览', '聊天', '获客', '客户', '订单', '数字员工', '资料库', '外贸知识库']);
+  assert.deepEqual(navOrder, ['概览', '聊天', '获客', '客户', '订单', 'Bots', '资料库', '外贸知识库']);
   assert.equal(await page.locator('#app-sidebar .sb-nav .sb-sep').count(), 1);
   await page.locator('#app-sidebar .sb-footer').getByRole('button', {name: '设置'}).waitFor({state: 'visible'});
   await page.locator('[data-shell-right-toggle="header"]').waitFor({state: 'visible'});
@@ -3036,20 +3011,20 @@ test('M2 global right Bot sidebar, navigation convergence, fused chat Bot panel,
   await page.keyboard.press('Escape');
 
   // Expand to /bots seamlessly carries active bot + scoped chat
-  await page.locator('.global-bot-sidebar').getByRole('button', {name: '展开到数字员工工作台'}).click();
+  await page.locator('.global-bot-sidebar').getByRole('button', {name: '展开到 Bots 工作台'}).click();
   await page.waitForURL(/\/bots/);
   await page.locator('.bots-orca-shell').waitFor();
   assert.equal(await page.locator('.global-bot-sidebar').count(), 0);
   assert.equal(await countVisibleRightToggles(page), 1);
 
-  // 2. Fused /chat 312px 客户信息 | 数字员工 panel: zero double drawers, single textarea, zero fixed intent pills, no top grey bar, bind toggle & A/B draft isolation
+  // 2. Fused /chat 312px 客户信息 | Bot panel: zero double drawers, single textarea, zero fixed intent pills, no top grey bar, bind toggle & A/B draft isolation
   await page.goto('https://vela.test/chat?platform=whatsapp');
   await page.locator('.chat-thread-item', {hasText: 'Minh Solar Trading'}).click();
   assert.equal(await countVisibleRightToggles(page), 1);
   assert.equal(await page.locator('.global-bot-sidebar').count(), 0);
 
   const rightPanel = page.locator('.chat-right-panel');
-  await rightPanel.getByRole('tab', {name: '数字员工'}).click();
+  await rightPanel.getByRole('tab', {name: 'Bot'}).click();
   await rightPanel.locator('.chat-bot-pane').waitFor();
   const chatBotMetrics = await rightPanel.evaluate(el => {
     const text = el.textContent ?? '';
@@ -3089,13 +3064,11 @@ test('M2 global right Bot sidebar, navigation convergence, fused chat Bot panel,
   await openAccessPage.locator('#app-sidebar').waitFor();
   assert.equal(await openAccessPage.locator('#app-sidebar').getByRole('button', {name: /对外展示/}).count(), 0);
   assert.equal(await openAccessPage.locator('#app-sidebar').getByRole('link', {name: '获客'}).count(), 0);
-  assert.equal(await openAccessPage.locator('#app-sidebar').getByRole('link', {name: '数字员工'}).count(), 0);
+  assert.equal(await openAccessPage.locator('#app-sidebar').getByRole('link', {name: 'Bots'}).count(), 0);
   assert.equal(await openAccessPage.locator('#app-sidebar').getByRole('button', {name: '外贸知识库'}).count(), 0);
   assert.equal(await countVisibleRightToggles(openAccessPage), 0);
   await openAccessPage.goto('https://vela.test/trade-guide');
   await openAccessPage.waitForURL(/^https:\/\/vela\.test\/$/);
-  await openAccessPage.getByRole('heading', {name: '商机阶段分布'}).waitFor();
-  assert.equal(await openAccessPage.locator('[data-testid="overview-priority-queue"]').count(), 0);
   await openAccessPage.keyboard.press('Control+.');
   assert.equal(await openAccessPage.locator('.global-bot-sidebar').count(), 0);
 
@@ -5948,7 +5921,7 @@ test('UI Distill Plan A: chat 312px stream without dual-Bot binding, Bots Home a
   assert.equal(await rightPanel.getByRole('button', {name: /快捷改绑|快捷更新/}).count(), 0);
 
   // 2. Switch to Bot tab: verify 312px width, 0 overflow, all 4 removals, AND BLOCKER 6 real DOM Range measurement on GPT-5.4 & Claude Sonnet 4.6
-  await rightPanel.getByRole('tab', {name: '数字员工'}).click();
+  await rightPanel.getByRole('tab', {name: 'Bot'}).click();
   await rightPanel.locator('.chat-rp-suggestion-item.is-adopted').waitFor();
 
   async function measureModelTriggerFit() {
@@ -6174,11 +6147,10 @@ test('UI Distill Plan A: chat 312px stream without dual-Bot binding, Bots Home a
   await page.waitForFunction(() => document.querySelector('.bots-auto-switch[role="switch"][aria-label*="每日晚间聊天建档与跟进整理"]')?.getAttribute('aria-checked') === 'false');
   await page.locator('.bots-home-meta-count', {hasText: '1/2'}).waitFor();
 
-  // BotSettingsView: full access info block for full-access Bot (technical controls moved inside Admin 高级定制 drawer)
+  // BotSettingsView: full access info block for full-access Bot
   await page.locator('.bots-right-tab', {hasText: '设置'}).click();
   await page.locator('.bots-settings-view').getByText('已对 Agent 开放全部工作区数据与工具').waitFor();
-  await page.locator('[data-open-advanced-drawer="true"]').click();
-  await page.locator('[data-admin-advanced-drawer="true"] .bot-inset-row-btn', {hasText: '模块读写边界'}).click();
+  await page.locator('.bot-inset-row-btn', {hasText: '工作区能力'}).click();
   await page.locator('.bots-settings-view').getByText('访问权限：完全访问').waitFor();
   assert.equal(await page.locator('.bots-settings-view').getByText('高级数据权限').count(), 0);
 
@@ -6385,8 +6357,7 @@ test('remove-policy-gates (Bots Web mode): direct CRM run without approvedAccoun
   await settingsView.locator('.bot-inset-row-btn', {hasText: '工作流与技能'}).click();
   await settingsView.getByText('vela-quote-assistant · 需桌面端').waitFor();
   await settingsView.getByRole('button', {name: '返回设置'}).click();
-  await settingsView.locator('[data-open-advanced-drawer="true"]').click();
-  await page.locator('[data-admin-advanced-drawer="true"] .bot-inset-row-btn', {hasText: '模块读写边界'}).click();
+  await settingsView.locator('.bot-inset-row-btn', {hasText: '工作区能力'}).click();
   await settingsView.getByText('访问权限：受限访问（未完全开放）').waitFor();
   assert.equal(await settingsView.getByRole('button', {name: '授权聊天账号'}).count(), 0);
   assert.equal(await settingsView.getByText('解析聊天附件').count(), 0);
@@ -6574,7 +6545,7 @@ test('Chat prefill retries in place, syncs the workspace and opens the order dir
   await prefillBar.getByRole('button', {name: '生成单证'}).click();
   const infoFeedback = prefillBar.locator('.chat-prefill-feedback.is-info[role="status"]');
   await infoFeedback.waitFor();
-  const botsLink = infoFeedback.getByRole('link', {name: '前往数字员工查看'});
+  const botsLink = infoFeedback.getByRole('link', {name: '前往 Bots 查看'});
   await botsLink.waitFor();
   assert.equal(await botsLink.getAttribute('href'), '/bots');
 });
@@ -6831,8 +6802,8 @@ test('PAUL-9 bound Gmail/MCP single & batch send, lookup recovery, analytics rep
   // 2. Right-hand Bot sidebar: type 一键开发客户 光伏组件 越南 -> runs workflow & jumps directly to Tab 5
   await page.keyboard.press('Control+.');
   await page.locator('.global-bot-sidebar').waitFor();
-  await page.getByLabel('向数字员工发送消息').fill('一键开发客户 光伏组件 越南');
-  await page.getByLabel('向数字员工发送消息').press('Enter');
+  await page.getByLabel('向 Bot 发送消息').fill('一键开发客户 光伏组件 越南');
+  await page.getByLabel('向 Bot 发送消息').press('Enter');
   await page.locator('[data-autopilot-status="completed"]').waitFor();
   assert.equal(autopilotCalled, 1);
   await page.locator('.gbot-autopilot-links').getByRole('button', {name: '前往触达分析'}).click();
@@ -6874,9 +6845,6 @@ test('a failed workspace refresh cannot be reported as a fresh overview; knowled
     if (pathname === '/api/session') return json({openAccess: false, user: {id: role, role, name: role}});
     if (pathname === '/api/state') return offline ? route.fulfill({status: 503, json: {error: 'offline'}}) : json({revision: 1, data});
     if (pathname === '/api/crm/snapshot') return json(snapshot);
-    if (pathname === '/api/overview/priority-queue') {
-      return json({dayKey: '2026-12-10', companyId: data.companies[0].id, counts: {all: 0, reply: 0, followup: 0, stalled_opportunity: 0, repurchase: 0, pending_draft: 0}, items: []});
-    }
     if (pathname === '/api/kb/workspace') return json({
       company: {pricingConfig, guardConfig}, skill: {}, quotes: [], assets: [],
       entries: [{id: 'rule', kind: 'rule', topic: '', status: 'active', title: '条款', content: '按合同执行', priority: 1}],
@@ -7114,7 +7082,7 @@ test('TradeGuide static docs workbench: sidebar tree, copy script, script-only m
   const navOrder = await page.evaluate(() =>
     Array.from(document.querySelectorAll('#app-sidebar .sb-nav .sb-row .sb-row-label')).map(el => el.textContent?.trim()),
   );
-  assert.deepEqual(navOrder, ['概览', '聊天', '获客', '客户', '订单', '数字员工', '资料库', '外贸知识库']);
+  assert.deepEqual(navOrder, ['概览', '聊天', '获客', '客户', '订单', 'Bots', '资料库', '外贸知识库']);
 
   // Expand 资料库 and verify 企业知识库 keeps /knowledge route
   await sidebar.getByRole('button', {name: '资料库'}).click();
@@ -7163,40 +7131,26 @@ test('TradeGuide static docs workbench: sidebar tree, copy script, script-only m
   assert.ok(overviewImgMetrics.naturalWidth < 2560 && overviewImgMetrics.naturalHeight < 2560, 'whiteboard diagram must be cropped');
   assert.ok(overviewImgMetrics.ratio > 1.8, `expected wide cropped diagram ratio > 1.8, got ${overviewImgMetrics.ratio}`);
 
-  // 2. Verify interactive 8-step roadmap (Scheme B 3-phase swimlanes + 3-group 16-doc hairline index) clicks directly to step SOP article, 40px C micro rail works, and prev/next pager works
+  // 2. Verify interactive 8-step roadmap clicks directly to step SOP article and prev/next pager works
   await page.locator('[data-tg-roadmap="true"]').waitFor();
-  assert.equal(await page.locator('[data-tg-roadmap-lane]').count(), 3, 'Scheme B roadmap must render 3 phase swimlanes');
   assert.equal(await page.locator('[data-tg-roadmap-step]').count(), 8);
-  assert.equal(await page.locator('[data-tg-sales-index="true"] .tg-index-row').count(), 16, 'Overview must render 3-group 16-doc hairline index');
-  assert.equal(await page.locator('[data-tg-micro-rail="true"]').count(), 0, 'Micro progress rail must stay hidden on chat-sop-overview tutorial mode');
   await page.locator('[data-tg-roadmap-step="3"]').click();
   await page.waitForURL(/\/trade-guide\/sales\/step-3-verify-sample/);
   await page.getByRole('heading', {name: /第 3 步 核货验真与付费寄样/, level: 1}).waitFor();
-  await page.locator('[data-tg-micro-rail="true"]').waitFor();
-  const microRailHeight = await page.locator('[data-tg-micro-rail="true"]').evaluate(el => Math.round(el.getBoundingClientRect().height));
-  assert.equal(microRailHeight, 40, 'Top micro progress rail must be 40px tall');
-  assert.equal(await page.locator('[data-tg-rail-step="3"]').evaluate(el => el.classList.contains('is-active')), true);
-  await page.locator('[data-tg-rail-step="5"]').click();
-  await page.waitForURL(/\/trade-guide\/sales\/step-5-bargain-objections/);
-  assert.equal(await page.locator('[data-tg-rail-step="5"]').evaluate(el => el.classList.contains('is-active')), true);
-  await page.locator('[data-tg-rail-step="3"]').click();
-  await page.waitForURL(/\/trade-guide\/sales\/step-3-verify-sample/);
   await page.locator('[data-tg-pager="prev"]').click();
   await page.waitForURL(/\/trade-guide\/sales\/step-2-give-first-discovery/);
   await page.locator('[data-tg-pager="next"]').click();
   await page.waitForURL(/\/trade-guide\/sales\/step-3-verify-sample/);
-  await page.locator('[data-tg-rail-step="0"]').click();
-  await page.waitForURL(/\/trade-guide\/sales\/chat-sop-overview/);
+
+  // Return to overview for script copy, script-only, zoom/pan lightbox, and drawer search
+  await page.goto('https://trade-kit.test/trade-guide/sales/chat-sop-overview');
   await page.getByRole('heading', {name: '客户聊天 SOP', level: 1}).waitFor();
 
-  assert.ok((await page.locator('[data-tg-script-slot="true"]').count()) > 0, 'Curly-brace placeholders must be highlighted with React nodes');
   const firstCopyBtn = page.locator('[data-tg-copy-script]').first();
   await firstCopyBtn.click();
   await firstCopyBtn.locator('text=已复制').waitFor();
   assert.equal(await firstCopyBtn.evaluate(el => el.classList.contains('is-copied')), true);
   assert.equal(await page.evaluate(() => window.__tgCopied.length), 1);
-  const firstCopiedText = await page.evaluate(() => window.__tgCopied[0]);
-  assert.ok(firstCopiedText.includes('{') && !firstCopiedText.includes('<span'), 'Copy must write plain raw block.text with braces intact');
 
   await page.evaluate(() => { window.__tgCopyShouldFail = true; });
   const secondCopyBtn = page.locator('[data-tg-copy-script]').nth(1);
@@ -7213,52 +7167,6 @@ test('TradeGuide static docs workbench: sidebar tree, copy script, script-only m
   assert.equal(await page.locator('[data-tg-roadmap="true"]').count(), 0);
   assert.equal(await page.locator('.tg-script-card').count(), 8);
   assert.equal(await page.locator('.tg-table-wrap').count(), 0);
-
-  // PAUL-28 Fused B+C: dual-column matrix (2 cols at 1440px), default current scope -> 1-click full-sales 218 toggle, stage chips, IME-safe search, and 40px micro rail jump
-  await page.locator('[data-tg-micro-rail="true"]').waitFor();
-  assert.equal(await page.locator('[data-tg-script-scope="current"]').evaluate(el => el.classList.contains('is-active')), true);
-  const matrixCols1440 = await page.locator('[data-tg-script-matrix="true"]').evaluate(el => getComputedStyle(el).gridTemplateColumns.split(' ').length);
-  assert.equal(matrixCols1440, 2, '1440px dual-column script matrix must render 2 columns');
-  await page.locator('[data-tg-script-scope="all"]').click();
-  assert.equal(await page.locator('.tg-script-card').count(), 218, 'Full sales scope must aggregate all 218 scripts');
-  await page.locator('[data-tg-script-chip="bargain"]').click();
-  const bargainCount = await page.locator('.tg-script-card').count();
-  assert.ok(bargainCount > 0 && bargainCount < 218, `Expected filtered bargain scripts (0 < n < 218), got ${bargainCount}`);
-  await page.locator('[data-tg-script-chip="all"]').click();
-  assert.equal(await page.locator('.tg-script-card').count(), 218);
-
-  const scriptSearchInput = page.locator('[data-tg-script-search="true"]');
-  await scriptSearchInput.focus();
-  await scriptSearchInput.evaluate(el => {
-    el.dispatchEvent(new CompositionEvent('compositionstart', {bubbles: true, data: ''}));
-    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
-    setter.call(el, 'kanjia');
-    el.dispatchEvent(new Event('input', {bubbles: true}));
-  });
-  assert.equal(await page.locator('.tg-script-card').count(), 218, 'IME compositionstart must prevent premature filtering');
-  await scriptSearchInput.evaluate(el => {
-    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
-    setter.call(el, '砍价');
-    el.dispatchEvent(new CompositionEvent('compositionend', {bubbles: true, data: '砍价'}));
-  });
-  const imeFilteredCount = await page.locator('.tg-script-card').count();
-  assert.ok(imeFilteredCount > 0 && imeFilteredCount < 218, `IME compositionend must filter scripts, got ${imeFilteredCount}`);
-  assert.equal(
-    await page.evaluate(() => document.activeElement === document.querySelector('[data-tg-script-search="true"]')),
-    true,
-    'Script search input must retain focus during IME filtering',
-  );
-  await page.getByRole('button', {name: '清空话术筛选'}).click();
-  assert.equal(await page.locator('.tg-script-card').count(), 218);
-
-  await page.locator('[data-tg-rail-step="4"]').click();
-  await page.waitForURL(/\/trade-guide\/sales\/step-4-value-quote-terms/);
-  await page.locator('[data-tg-script-banner="true"]').waitFor();
-  assert.equal(await page.locator('[data-tg-rail-step="4"]').evaluate(el => el.classList.contains('is-active')), true);
-  await page.locator('[data-tg-rail-step="0"]').click();
-  await page.waitForURL(/\/trade-guide\/sales\/chat-sop-overview/);
-  assert.equal(await page.locator('.tg-script-card').count(), 8);
-
   await page.getByRole('button', {name: '返回全文阅读'}).click();
   await page.locator('[data-tg-progress-toc="true"]').waitFor();
   assert.ok((await page.locator('.tg-table-wrap').count()) >= 3);
@@ -7333,17 +7241,6 @@ test('TradeGuide static docs workbench: sidebar tree, copy script, script-only m
       `${vp.width}px TradeGuide + 312px Bot sidebar must have 0 horizontal overflow`,
     );
   }
-  // At 1280px + 312px Bot sidebar open, dual-column script matrix must collapse to 1 column with 0 overflow
-  await page.locator('[data-tg-script-only-toggle="true"]').click();
-  await page.locator('[data-tg-script-matrix="true"]').waitFor();
-  const matrixCols1280Bot = await page.locator('[data-tg-script-matrix="true"]').evaluate(el => getComputedStyle(el).gridTemplateColumns.split(' ').length);
-  assert.equal(matrixCols1280Bot, 1, '1280px + 312px Bot sidebar must collapse script matrix to 1 column');
-  assert.equal(
-    await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth),
-    0,
-    '1280px + 312px Bot sidebar script matrix must have 0 horizontal overflow',
-  );
-  await page.getByRole('button', {name: '返回全文阅读'}).click();
   await page.setViewportSize({width: 1440, height: 900});
 
   // 4. 54px collapsed rail popover for 外贸知识库
@@ -7385,7 +7282,7 @@ test('TradeGuide static docs workbench: sidebar tree, copy script, script-only m
   assert.notEqual(themeMetrics.dark.surfaceBg, themeMetrics.light.surfaceBg, 'dark and light surface backgrounds must differ');
   assert.notEqual(themeMetrics.dark.inkColor, themeMetrics.light.inkColor, 'dark and light ink colors must differ');
 
-  // 6. 390px mobile viewport: 0 horizontal overflow, 1-col collapse for swimlanes & script matrix, + floating directory drawer closes cleanly on Escape
+  // 6. 390px mobile viewport: 0 horizontal overflow + floating directory drawer closes cleanly on Escape
   await page.setViewportSize({width: 390, height: 844});
   const docsTrigger = page.locator('[data-tg-dropdown-trigger="docs"]');
   await docsTrigger.waitFor();
@@ -7394,18 +7291,6 @@ test('TradeGuide static docs workbench: sidebar tree, copy script, script-only m
     0,
     '390px mobile TradeGuide must have 0 horizontal overflow',
   );
-  const mobileLaneCols = await page.locator('[data-tg-roadmap-lanes="true"]').evaluate(el => getComputedStyle(el).gridTemplateColumns.split(' ').length);
-  assert.equal(mobileLaneCols, 1, '390px mobile swimlanes must collapse to 1 column');
-  await page.locator('[data-tg-script-only-toggle="true"]').click();
-  await page.locator('[data-tg-script-matrix="true"]').waitFor();
-  const mobileMatrixCols = await page.locator('[data-tg-script-matrix="true"]').evaluate(el => getComputedStyle(el).gridTemplateColumns.split(' ').length);
-  assert.equal(mobileMatrixCols, 1, '390px mobile script matrix must collapse to 1 column');
-  assert.equal(
-    await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth),
-    0,
-    '390px mobile script matrix must have 0 horizontal overflow',
-  );
-  await page.getByRole('button', {name: '返回全文阅读'}).click();
   await docsTrigger.click();
   await page.locator('#tg-directory-drawer.is-open').waitFor();
   await page.keyboard.press('Escape');
@@ -7835,1474 +7720,4 @@ test('PAUL-17 Group B1: Orbit brand logos (#2), Feishu-style CRM Kanban (#4) & C
       `Chat ${vp.width}px must have 0 horizontal overflow`,
     );
   }
-});
-
-test('PAUL-32 Wave 1B: 2-Tab KB drag-drop auto-classification, 1-click policy toggle, SKU sync, 3s recall test, RBAC, and 0 overflow', async context => {
-  const data = qaWorkspace();
-  const companyId = data.companies[0].id;
-  const snapshot = makeBrowserCrmSnapshot([]);
-  const nowIso = new Date().toISOString();
-  const {DEFAULT_KB_PRICING_CONFIG: pricingConfig, DEFAULT_KB_GUARD_CONFIG: guardConfig} = await import('../../src/kb-types.ts');
-  const samplePngBase64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
-  const sampleHash = 'a'.repeat(64);
-  let role = 'admin';
-  let revision = 2;
-  const kbState = {
-    company: {companyId, revision, prefixHash: 'p1', pricingConfig, guardConfig, updatedAt: nowIso},
-    entries: [
-      {
-        id: '11111111-1111-4111-8111-111111111101',
-        companyId,
-        kind: 'fact',
-        topic: '产品认证',
-        title: 'JA 590W 质保条款',
-        content: '25 年线性功率质保，提供 TUV 与 CE 证书。',
-        searchAliases: 'JA Solar 590W warranty',
-        priority: 80,
-        status: 'active',
-        sourceRef: '手册.md',
-        updatedAt: nowIso,
-      },
-      {
-        id: '11111111-1111-4111-8111-111111111102',
-        companyId,
-        kind: 'rule',
-        topic: '风控红线',
-        title: '严禁外发人民币成本表',
-        content: '成本表仅内部核算使用。',
-        searchAliases: '成本 底价',
-        priority: 95,
-        status: 'active',
-        sourceRef: '红线.md',
-        updatedAt: nowIso,
-      },
-    ],
-    quotes: [],
-    assets: [],
-    recentImports: [],
-    skill: {
-      version: '1.0',
-      coreStrategyCount: 12,
-      deepCardCount: 5,
-      prefixMode: 'inline',
-      estimatedPrefixTokens: 420,
-      prefixBudgetTokens: 8000,
-    },
-  };
-  let uploadCalls = 0;
-  let syncCalls = 0;
-  let toggleCalls = 0;
-  let recallCalls = 0;
-
-  const page = await browser.newPage({viewport: {width: 1440, height: 900}});
-  context.after(() => page.close());
-  page.setDefaultTimeout(10000);
-  await page.addInitScript(id => localStorage.setItem('trade-kit-current-company', id), companyId);
-  await page.route('**/*', async route => {
-    const req = route.request();
-    const {pathname} = new URL(req.url());
-    if (req.isNavigationRequest()) return route.fulfill({path: 'dist/index.html'});
-    if (pathname.startsWith('/assets/')) return route.fulfill({path: join('dist/assets', basename(pathname))});
-    if (pathname === `/api/assets/${sampleHash}/preview` || pathname === `/api/assets/${sampleHash}/original`) {
-      return route.fulfill({status: 200, contentType: 'image/png', body: Buffer.from(samplePngBase64, 'base64')});
-    }
-    const json = (value, status = 200) => route.fulfill({status, json: value});
-    if (pathname === '/api/session') return json({openAccess: false, user: {id: role, role, name: role}});
-    if (pathname === '/api/state') return json({revision: 1, data});
-    if (pathname === '/api/crm/snapshot') return json(snapshot);
-    if (pathname === '/api/bots/review') return json({items: [], groups: [], pendingCount: 0, nextCursor: null});
-    if (pathname === '/api/bots/chats/by-scope') return json({chat: null, messages: []});
-    if (pathname === '/api/kb/workspace') return json(kbState);
-
-    if (pathname === '/api/kb/assets/upload' && req.method() === 'POST') {
-      if (role !== 'admin') return json({error: '仅管理员可修改公司知识库与价格规则'}, 403);
-      uploadCalls += 1;
-      const body = req.postDataJSON();
-      revision += 1;
-      kbState.company = {...kbState.company, revision};
-      const asset = {
-        id: `22222222-2222-4222-8222-22222222220${uploadCalls}`,
-        companyId,
-        assetHash: sampleHash,
-        ...(body.sendPolicy === 'allow'
-          ? {previewUrl: `/api/assets/${sampleHash}/preview`, originalUrl: `/api/assets/${sampleHash}/original`}
-          : {}),
-        filename: body.filename,
-        relativePath: body.relativePath || body.filename,
-        title: body.filename,
-        useCase: '',
-        sendPolicy: body.sendPolicy || 'allow',
-        cautionNote: body.cautionNote || '',
-        updatedAt: nowIso,
-      };
-      kbState.assets = [asset, ...kbState.assets];
-      return json({asset, storedBinary: true, company: kbState.company});
-    }
-
-    if (pathname === '/api/kb/assets' && req.method() === 'POST') {
-      if (role !== 'admin') return json({error: '仅管理员可修改公司知识库与价格规则'}, 403);
-      const body = req.postDataJSON();
-      revision += 1;
-      kbState.company = {...kbState.company, revision};
-      const asset = {
-        id: '22222222-2222-4222-8222-222222222299',
-        companyId,
-        assetHash: null,
-        filename: body.filename,
-        relativePath: body.relativePath || body.filename,
-        title: body.filename,
-        useCase: '',
-        sendPolicy: body.sendPolicy || 'forbidden',
-        cautionNote: body.cautionNote || '',
-        updatedAt: nowIso,
-      };
-      kbState.assets = [asset, ...kbState.assets];
-      return json({asset, company: kbState.company});
-    }
-
-    if (pathname.startsWith('/api/kb/assets/') && req.method() === 'PATCH') {
-      if (role !== 'admin') return json({error: '仅管理员可修改公司知识库与价格规则'}, 403);
-      toggleCalls += 1;
-      const assetId = pathname.split('/').pop();
-      const body = req.postDataJSON();
-      revision += 1;
-      kbState.company = {...kbState.company, revision};
-      let updated = null;
-      kbState.assets = kbState.assets.map(a => {
-        if (a.id !== assetId) return a;
-        const nextPolicy = body.sendPolicy ?? a.sendPolicy;
-        updated = {
-          ...a,
-          sendPolicy: nextPolicy,
-          ...(nextPolicy === 'allow' && a.assetHash
-            ? {previewUrl: `/api/assets/${a.assetHash}/preview`, originalUrl: `/api/assets/${a.assetHash}/original`}
-            : {previewUrl: undefined, originalUrl: undefined}),
-        };
-        return updated;
-      });
-      return json({asset: updated, company: kbState.company});
-    }
-
-    if (pathname === '/api/kb/sync-products' && req.method() === 'POST') {
-      if (role !== 'admin') return json({error: '仅管理员可修改公司知识库与价格规则'}, 403);
-      syncCalls += 1;
-      const firstRun = syncCalls === 1;
-      if (firstRun) {
-        revision += 1;
-        kbState.company = {...kbState.company, revision};
-        kbState.quotes = [{
-          id: '33333333-3333-4333-8333-333333333301',
-          companyId,
-          productId: 'prod-590',
-          brand: '晶澳',
-          model: 'JAM66D45-590',
-          spec: '双面 590W',
-          category: '组件',
-          unit: 'pcs',
-          costPrice: 105,
-          costCurrency: 'USD',
-          formulaMode: 'fixed_usd',
-          stockStatus: 'in_stock',
-          restrictions: '',
-          sourceRef: 'product_library:prod-590',
-          searchAliases: 'JA Solar 590W',
-          updatedAt: nowIso,
-        }];
-      }
-      return json({
-        insertedQuotes: firstRun ? 1 : 0,
-        updatedQuotes: 0,
-        unchangedQuotes: firstRun ? 0 : 1,
-        skippedManual: 0,
-        skippedDisabled: 0,
-        skippedUnassigned: 1,
-        skippedOtherCompany: 0,
-        syncedAssets: 0,
-        unchangedAssets: 0,
-        revisionBumped: firstRun,
-        isMultiCompany: true,
-        company: kbState.company,
-      });
-    }
-
-    if (pathname === '/api/kb/recall-test' && req.method() === 'POST') {
-      recallCalls += 1;
-      return json({
-        elapsedMs: 11,
-        facts: kbState.entries.filter(e => e.kind === 'fact'),
-        quotes: kbState.quotes.map(q => ({
-          rowId: q.id,
-          brand: q.brand,
-          model: q.model,
-          spec: q.spec,
-          category: q.category,
-          unit: q.unit,
-          stockStatus: q.stockStatus,
-          restrictions: q.restrictions,
-          sourceRef: q.sourceRef,
-          computedUsd: 105,
-          formulaText: '参考对外价 $105.000/pcs（FOB China）',
-          ...(role === 'admin' ? {internalFormula: '固定美元价 = $105.000/pcs'} : {}),
-          markupRate: null,
-          restrictedWarning: '',
-        })),
-        assets: kbState.assets.filter(a => a.sendPolicy === 'allow'),
-        diagnostics: {
-          blockedForbiddenAssets: 1,
-          blockedDeprecatedEntries: 1,
-          blockedInternalRules: 1,
-          redactedFactCount: 1,
-          redactedTerms: ['内部成本/底价'],
-        },
-      });
-    }
-
-    return route.fulfill({status: 404, json: {}});
-  });
-
-  await page.goto('https://trade-kit.test/knowledge');
-  const kb = page.locator('.kb-page');
-  await kb.getByRole('tab', {name: /对外业务知识与产品素材/}).waitFor();
-  await kb.getByRole('tab', {name: /内部报价底线与风控红线/}).waitFor();
-  assert.equal(await kb.getByRole('tab').count(), 2);
-
-  // 1. Admin file upload auto-classification: 1 allow PNG image + 1 internal cost PDF
-  const fileInput = kb.locator('input[type="file"][aria-label="选择图片或文件自动分级"]');
-  await fileInput.setInputFiles([
-    {name: 'ja-590w-photo.png', mimeType: 'image/png', buffer: Buffer.from(samplePngBase64, 'base64')},
-    {name: '2026内部底价表.pdf', mimeType: 'application/pdf', buffer: Buffer.from('%PDF-1.7 test')},
-  ]);
-  await kb.getByText('ja-590w-photo.png').first().waitFor();
-  await kb.getByText('已完成 2 份文件自动分级（1 份可外发，1 份归入内部禁发）').waitFor();
-  assert.equal(uploadCalls, 1);
-
-  // Verify thumbnail image loads for allow raster asset
-  const thumbImg = kb.locator('.kb-asset-thumb-box img').first();
-  await thumbImg.waitFor();
-  assert.equal(await thumbImg.getAttribute('src'), `/api/assets/${sampleHash}/preview`);
-
-  // 2. 1-click reclassify policy toggle
-  await kb.getByRole('button', {name: '改归内部禁发'}).first().click();
-  assert.equal(toggleCalls, 1);
-  await kb.getByRole('button', {name: '改归对外可发'}).first().click();
-  assert.equal(toggleCalls, 2);
-
-  // 3. SKU sync button + multi-company unassigned notice
-  await kb.getByRole('button', {name: '从产品库同步 SKU'}).click();
-  await kb.getByTestId('kb-sync-result').getByText(/新增 1/).waitFor();
-  await kb.getByTestId('kb-sync-result').getByText(/未指定「归属工厂」/).waitFor();
-  assert.equal(syncCalls, 1);
-
-  // 4. Right-side 3s recall test panel
-  const recallPanel = page.locator('.kb-recall-panel');
-  await recallPanel.getByLabel('召回自测问题').fill('JA 590W 报价');
-  await recallPanel.getByRole('button', {name: '测试召回'}).click();
-  await recallPanel.getByTestId('kb-recall-elapsed').waitFor();
-  await recallPanel.getByTestId('kb-recall-guard').getByText(/已安全拦截/).waitFor();
-  await recallPanel.getByText('参考对外价 $105.000/pcs（FOB China）').waitFor();
-  await recallPanel.getByText(/内部核算：/).waitFor();
-  assert.equal(recallCalls, 1);
-
-  // 5. Switch to Tab 2 (Internal) and verify rules & quotes
-  await kb.getByRole('tab', {name: /内部报价底线与风控红线/}).click();
-  await kb.getByText('严禁外发人民币成本表').waitFor();
-  await kb.getByText('2026内部底价表.pdf').first().waitFor();
-
-  // 6. Viewport 0 horizontal overflow: 1440px, 1280px + 312px Bot sidebar, 390px mobile
-  for (const vp of [{width: 1440, height: 900}, {width: 1280, height: 800}]) {
-    await page.setViewportSize(vp);
-    assert.equal(
-      await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth),
-      0,
-      `KB ${vp.width}px must have 0 horizontal overflow`,
-    );
-  }
-  // Open 312px Digital Employee sidebar at 1280px
-  await page.locator('[data-shell-right-toggle="header"]').click();
-  await page.locator('.global-bot-sidebar').waitFor();
-  assert.equal(
-    await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth),
-    0,
-    'KB 1280px + 312px Bot sidebar must have 0 horizontal overflow',
-  );
-  await page.locator('[data-shell-right-toggle="header"]').click();
-
-  await page.setViewportSize({width: 390, height: 844});
-  assert.equal(
-    await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth),
-    0,
-    'KB 390px mobile must have 0 horizontal overflow',
-  );
-
-  // 7. Member read-only RBAC: zero write controls on both tabs & no internalFormula in recall test
-  await page.setViewportSize({width: 1440, height: 900});
-  role = 'member';
-  await page.reload();
-  await kb.getByRole('tab', {name: /对外业务知识与产品素材/}).waitFor();
-  assert.equal(await kb.getByTestId('kb-quick-dropzone').count(), 0);
-  assert.equal(await kb.getByRole('button', {name: /从产品库同步|新增|导入|编辑|删除|废弃|保存|登记/}).count(), 0);
-  await recallPanel.getByLabel('召回自测问题').fill('JA 590W 报价');
-  await recallPanel.getByRole('button', {name: '测试召回'}).click();
-  await recallPanel.getByText('参考对外价 $105.000/pcs（FOB China）').waitFor();
-  assert.equal(await recallPanel.getByText(/内部核算：/).count(), 0);
-  await kb.getByRole('tab', {name: /内部报价底线与风控红线/}).click();
-  assert.equal(await kb.getByRole('button', {name: /从产品库同步|新增|导入|编辑|删除|废弃|保存|登记/}).count(), 0);
-});
-
-test('PAUL-34 Digital Employees UI: 1+5 role templates, admin-only advanced drawer & boss_distiller guard, 3 starter cards, 1-line trace bar, draft-assist toggle & simplified onboarding', async context => {
-  const nowIso = new Date().toISOString();
-  const masterId = '11111111-1111-4111-8111-111111111111';
-  const masterHomeChatId = '22222222-2222-4222-8222-222222222222';
-  const traceChatId = '33333333-3333-4333-8333-333333333333';
-  const accId = '44444444-4444-4444-8444-444444444444';
-  const threadId = '55555555-5555-4555-8555-555555555555';
-
-  const makeWorkspace = twoCompanies => {
-    let data = qaWorkspace();
-    if (twoCompanies) {
-      data = saveCompany(data, {
-        ...newCompany(),
-        id: 'company-b',
-        name: '二号工厂有限公司',
-        address: '测试路 2 号',
-        contact: '李厂长',
-        phone: '+00 0000 1111',
-        email: 'factory2@example.test',
-      });
-    }
-    return data;
-  };
-
-  async function openPaul34Page({role = 'admin', twoCompanies = false, withTrace = false} = {}) {
-    const data = makeWorkspace(twoCompanies);
-    const bots = [
-      {
-        id: masterId,
-        name: 'CRM 助手',
-        description: '默认主力数字员工',
-        avatar: 'robot',
-        presetKind: 'crm',
-        agent: 'codex',
-        model: 'gpt-5.4',
-        reasoningEffort: 'medium',
-        effort: 'medium',
-        thinkingEnabled: false,
-        permissionMode: 'full-access',
-        docRevision: 1,
-        profileVersion: 1,
-        scopeVersion: 1,
-        paused: false,
-        soul: 'SOUL BODY',
-        memory: '',
-        enabledMcpIds: [],
-        capabilities: {crmSync: true, orderPrefill: true, browserAutomation: true},
-        createdAt: nowIso,
-        updatedAt: nowIso,
-      },
-    ];
-    const chats = [
-      {
-        id: masterHomeChatId,
-        botId: masterId,
-        title: '主聊天',
-        isHome: true,
-        contextScopeKey: null,
-        codexThreadId: null,
-        lastMessagePreview: '',
-        lastMessageAt: nowIso,
-        createdAt: nowIso,
-        updatedAt: nowIso,
-      },
-      ...(withTrace ? [{
-        id: traceChatId,
-        botId: masterId,
-        title: '执行记录会话',
-        isHome: false,
-        contextScopeKey: null,
-        codexThreadId: null,
-        lastMessagePreview: '已核对知识库与客户档案',
-        lastMessageAt: nowIso,
-        createdAt: nowIso,
-        updatedAt: nowIso,
-      }] : []),
-    ];
-    const messagesByChat = {
-      [masterHomeChatId]: [],
-      ...(withTrace ? {
-        [traceChatId]: [
-          {
-            id: 'msg-u-1',
-            botId: masterId,
-            chatId: traceChatId,
-            role: 'user',
-            content: '帮我查一下客户报价规则',
-            status: 'done',
-            createdAt: nowIso,
-          },
-          {
-            id: 'msg-a-1',
-            botId: masterId,
-            chatId: traceChatId,
-            role: 'assistant',
-            content: '已为您核对企业知识库与客户档案。',
-            status: 'done',
-            trace: {
-              runId: 'run-p34-1',
-              steps: [
-                {name: 'kb_search', label: '检索企业知识库', status: 'done', startedAt: '2026-12-30T10:00:00.000Z', finishedAt: '2026-12-30T10:00:00.600Z'},
-                {name: 'crm_get_customer', label: '读取客户档案', status: 'done', startedAt: '2026-12-30T10:00:00.600Z', finishedAt: '2026-12-30T10:00:01.400Z'},
-              ],
-              usage: {inputTokens: 960, outputTokens: 210},
-            },
-            createdAt: nowIso,
-          },
-        ],
-      } : {}),
-    };
-    let account = {
-      id: accId,
-      companyId: data.companies[0].id,
-      draftAssistEnabled: false,
-      memberId: 'qa',
-      memberName: '测试员',
-      waJid: '8613800001111@s.whatsapp.net',
-      displayPhone: '+86 138 0000 1111',
-      label: '华妍主号',
-      status: 'active',
-      lastCursor: 0,
-      lastSeenAt: nowIso,
-      createdAt: nowIso,
-      updatedAt: nowIso,
-    };
-    const thread = {
-      id: threadId,
-      waAccountId: accId,
-      memberId: 'qa',
-      memberName: '测试员',
-      peerJid: '84901234567@s.whatsapp.net',
-      peerPhone: '+84 901234567',
-      peerName: 'Nguyen Minh',
-      isGroup: false,
-      customerId: null,
-      customer: null,
-      customerCandidates: [],
-      detectedLang: 'en',
-      lastMessageAt: nowIso,
-      lastDirection: 'in',
-      lastPreview: 'Need quotation',
-      needsReply: true,
-      messageCount: 1,
-    };
-    const accountPatches = [];
-    const createdProfiles = [];
-
-    const page = await browser.newPage({viewport: {width: 1440, height: 900}});
-    const errors = [];
-    context.after(async () => {
-      await page.close();
-      assert.deepEqual(errors, []);
-    });
-    page.setDefaultTimeout(6000);
-    page.on('pageerror', err => errors.push(err.message));
-    await page.addInitScript(companyId => {
-      localStorage.setItem('trade-kit-current-company', companyId);
-    }, data.companies[0].id);
-
-    await page.route('**/*', route => {
-      const req = route.request();
-      const {pathname} = new URL(req.url());
-      if (req.isNavigationRequest()) return route.fulfill({path: 'dist/index.html'});
-      if (pathname.startsWith('/assets/')) return route.fulfill({path: join('dist/assets', basename(pathname))});
-      if (pathname === '/favicon.ico' || pathname === '/favicon.svg') return route.fulfill({status: 204});
-      if (pathname === '/api/session') return route.fulfill({json: {configured: true, openAccess: false, standalone: false, user: {id: 'qa', role, name: '测试员'}}});
-      if (pathname === '/api/state' && req.method() === 'GET') return route.fulfill({json: {revision: 1, data}});
-      if (pathname === '/api/crm/snapshot') return route.fulfill({json: makeBrowserCrmSnapshot([])});
-      if (pathname === '/api/overview/priority-queue') {
-        return route.fulfill({json: {dayKey: '2026-12-30', companyId: data.companies[0].id, counts: {all: 0, reply: 0, followup: 0, stalled_opportunity: 0, repurchase: 0, pending_draft: 0}, items: []}});
-      }
-      if (pathname === '/api/bots/me') return route.fulfill({json: {pendingReviewCount: 0, policy: {enabled: false}, activeRun: null, killSwitch: {disabled: false, reason: ''}}});
-      if (pathname === '/api/bots/workspace') return route.fulfill({json: {bots, chats, automations: []}});
-      if (pathname === '/api/bots/profiles' && req.method() === 'POST') {
-        const body = req.postDataJSON();
-        createdProfiles.push(body);
-        const isBoss = body.rolePresetId === 'boss_distiller';
-        const newBot = {
-          ...bots[0],
-          id: isBoss ? '99999999-9999-4999-8999-999999999998' : '99999999-9999-4999-8999-999999999999',
-          name: body.rolePresetId === 'quote_desk' ? '智能核价与单证专员' : '经营参谋与销冠蒸馏官',
-          presetKind: 'custom',
-          capabilities: isBoss
-            ? {crmSync: false, orderPrefill: false, browserAutomation: false}
-            : {crmSync: false, orderPrefill: false, browserAutomation: true},
-          coreGrants: isBoss
-            ? {
-                schemaVersion: 2,
-                enabled: true,
-                writeMode: 'propose',
-                modules: {overview: true, crm: true, orders: true, chat: true, kb: true, prospecting: true, companies: true, products: false, glossary: false, templates: false},
-                allowAllAccounts: true,
-                accountIds: [],
-                allowAllCompanies: true,
-                companyIds: [],
-                allowAllCustomers: true,
-                allowProposals: false,
-              }
-            : bots[0].coreGrants,
-          roleTemplate: {id: body.rolePresetId, presetId: body.rolePresetId, name: body.rolePresetId, bindings: []},
-        };
-        const homeChat = {
-          id: isBoss ? '88888888-8888-4888-8888-888888888887' : '88888888-8888-4888-8888-888888888888',
-          botId: newBot.id,
-          title: '主聊天',
-          isHome: true,
-          contextScopeKey: null,
-          codexThreadId: null,
-          lastMessagePreview: '',
-          lastMessageAt: nowIso,
-          createdAt: nowIso,
-          updatedAt: nowIso,
-        };
-        bots.push(newBot);
-        chats.push(homeChat);
-        messagesByChat[homeChat.id] = [];
-        return route.fulfill({json: {bot: newBot, homeChat}});
-      }
-      if (pathname === '/api/bots/chats/by-scope') return route.fulfill({json: {chat: null, messages: []}});
-      const msgMatch = pathname.match(/^\/api\/bots\/chats\/([^/]+)\/messages$/);
-      if (msgMatch) return route.fulfill({json: {messages: messagesByChat[msgMatch[1]] ?? []}});
-      if (pathname === '/api/bots/inbox') return route.fulfill({json: {items: [], totalPending: 0, counts: {crm: 0, prefill: 0, reply: 0, decision: 0}, nextCursor: null}});
-      if (pathname === '/api/bots/decisions') return route.fulfill({json: {decisions: []}});
-      if (pathname === '/api/bots/decisions/pending') return route.fulfill({json: {count: 0, decisions: []}});
-      if (pathname === '/api/bots/plans') return route.fulfill({json: {plans: []}});
-      if (pathname === '/api/bots/review') return route.fulfill({json: {items: [], groups: [], pendingCount: 0, nextCursor: null}});
-      if (pathname === '/api/bots/prefills') return route.fulfill({json: {proposals: []}});
-      if (pathname === '/api/bots/silent-followups') return route.fulfill({json: {dayKey: '2026-12-30', hints: []}});
-      if (pathname === '/api/bots/takeover') return route.fulfill({json: {accounts: []}});
-      if (pathname === '/api/bots/crm-updates') return route.fulfill({json: {items: []}});
-      if (pathname === '/api/chat/accounts') return route.fulfill({json: {accounts: [account]}});
-      if (pathname === `/api/chat/accounts/${accId}` && req.method() === 'PATCH') {
-        const body = req.postDataJSON();
-        accountPatches.push(body);
-        account = {...account, ...body, updatedAt: nowIso};
-        return route.fulfill({json: {account}});
-      }
-      if (pathname === '/api/chat/threads') return route.fulfill({json: {threads: [thread], hasMore: false}});
-      if (pathname === `/api/chat/threads/${threadId}/messages`) return route.fulfill({json: {thread, messages: [], hasMore: false}});
-      if (pathname === `/api/chat/threads/${threadId}/customer-context`) return route.fulfill({json: {threadId, linkedCustomer: null, candidates: [], recentSuggestions: []}});
-      if (pathname === '/api/chat/reminders') return route.fulfill({json: {reminders: []}});
-      if (pathname.endsWith('/activity')) return route.fulfill({json: {activityEpoch: 1}});
-      errors.push(`unexpected route: ${req.method()} ${pathname}`);
-      return route.fulfill({status: 404, json: {error: 'unexpected'}});
-    });
-
-    return {page, accountPatches, createdProfiles};
-  }
-
-  // 1. Admin on /bots: 3 starter cards, 1-line collapsed trace bar -> expands on click, 1+5 template modal (all 5 incl. boss_distiller), Admin 高级定制 drawer
-  const adminSession = await openPaul34Page({role: 'admin', twoCompanies: true, withTrace: true});
-  await adminSession.page.goto('https://vela.test/bots');
-  await adminSession.page.locator('.bots-orca-shell').waitFor();
-  assert.equal(await adminSession.page.locator('.bots-orca-left-title').textContent(), '数字员工');
-  await adminSession.page.waitForFunction(() => document.querySelectorAll('[data-starter-card="true"]').length === 3);
-  assert.equal(await adminSession.page.locator('[data-starter-card="true"]').count(), 3);
-
-  // Switch to trace chat: verify default-collapsed 1-line trace bar expands on click
-  await adminSession.page.getByRole('button', {name: /执行记录会话/}).first().click();
-  const traceToggle = adminSession.page.locator('[data-execution-trace="true"] .bot-trace-toggle');
-  await traceToggle.waitFor();
-  assert.equal(await traceToggle.getAttribute('aria-expanded'), 'false');
-  assert.match(await traceToggle.textContent(), /已执行 2 步.*查知识库 1 次/);
-  await traceToggle.click();
-  assert.equal(await traceToggle.getAttribute('aria-expanded'), 'true');
-  await adminSession.page.locator('.bot-trace-steps').getByText('检索企业知识库').waitFor();
-
-  // Open RoleTemplateModal as Admin: sees all 5 specialist templates including boss_distiller; reopen resets prior draft
-  await adminSession.page.getByRole('button', {name: '从岗位模板启用数字员工'}).click();
-  await adminSession.page.locator('[data-role-template="boss_distiller"]').waitFor();
-  assert.equal(await adminSession.page.locator('[data-role-template]').count(), 5);
-  await adminSession.page.locator('[data-role-template="quote_desk"]').click();
-  await adminSession.page.locator('.role-tpl-scope input[type="text"]').fill('玻璃瓶');
-  await adminSession.page.keyboard.press('Escape');
-  await adminSession.page.locator('[data-role-template="quote_desk"]').waitFor({state: 'detached'});
-
-  await adminSession.page.getByRole('button', {name: '从岗位模板启用数字员工'}).click();
-  await adminSession.page.locator('[data-role-template="outbound_hunter"]').waitFor();
-  assert.equal(await adminSession.page.locator('[data-role-template="outbound_hunter"]').getAttribute('aria-checked'), 'true');
-  assert.equal(await adminSession.page.locator('.role-tpl-scope input[type="text"]').inputValue(), '');
-  await adminSession.page.locator('[data-role-template="boss_distiller"]').click();
-  await adminSession.page.getByRole('button', {name: '一键启用'}).click();
-  await adminSession.page.locator('[data-role-template="boss_distiller"]').waitFor({state: 'detached'});
-  assert.equal(adminSession.createdProfiles.length, 1);
-  assert.equal(adminSession.createdProfiles[0].rolePresetId, 'boss_distiller');
-
-  // Admin Settings shows 高级定制 drawer button containing SOUL.md / MCP / BotScope, and connectors/tools subviews lock boss_distiller read-only
-  await adminSession.page.locator('.bots-right-tab', {hasText: '设置'}).click();
-  await adminSession.page.locator('[data-open-advanced-drawer="true"]').click();
-  const advDrawer = adminSession.page.locator('[data-admin-advanced-drawer="true"]');
-  await advDrawer.waitFor();
-  await advDrawer.getByText('SOUL.md').waitFor();
-  await advDrawer.getByText('MCP 工具服务').waitFor();
-  await advDrawer.getByRole('button', {name: /模块读写边界/}).click();
-  await adminSession.page.locator('.bots-settings-subbody').getByText('工作区能力').waitFor();
-  assert.equal(await adminSession.page.getByRole('button', {name: '开启完全访问'}).count(), 0);
-  assert.equal(await adminSession.page.getByLabel('CRM 客户整理').isDisabled(), true);
-  assert.equal(await adminSession.page.getByLabel('报价单预填').isDisabled(), true);
-  await adminSession.page.locator('.bots-settings-crumb button').first().click();
-  await adminSession.page.locator('[data-open-advanced-drawer="true"]').click();
-  await advDrawer.waitFor();
-  await advDrawer.getByRole('button', {name: /MCP 工具服务/}).click();
-  await adminSession.page.locator('.bots-settings-subbody').getByText('内置外贸中台').waitFor();
-  assert.equal(await adminSession.page.getByRole('button', {name: '开启完全访问'}).count(), 0);
-  await adminSession.page.locator('.bots-settings-crumb button').first().click();
-
-  // 2. GlobalBotSidebar & ChatBotTab empty states: strictly 3 starter cards + Chat topbar 1-click AI draft-assist toggle
-  await adminSession.page.goto('https://vela.test/');
-  await adminSession.page.locator('[data-shell-right-toggle="header"]').click();
-  await adminSession.page.locator('.global-bot-sidebar').waitFor();
-  await adminSession.page.waitForFunction(() => {
-    const cards = document.querySelectorAll('.global-bot-sidebar [data-starter-card="true"]');
-    return cards.length === 3 && [...cards].every(el => !el.hasAttribute('disabled'));
-  });
-  assert.equal(await adminSession.page.locator('.global-bot-sidebar [data-starter-card="true"]').count(), 3);
-
-  await adminSession.page.goto('https://vela.test/chat?platform=whatsapp');
-  await adminSession.page.locator('.chat-thread-item').first().click();
-  const draftAssistBtn = adminSession.page.locator('[data-draft-assist-toggle="true"]').first();
-  await draftAssistBtn.waitFor();
-  assert.equal(await draftAssistBtn.getAttribute('aria-pressed'), 'false');
-  await draftAssistBtn.click();
-  await adminSession.page.waitForFunction(() => document.querySelector('[data-draft-assist-toggle="true"]')?.getAttribute('aria-pressed') === 'true');
-  assert.deepEqual(adminSession.accountPatches.at(-1), {draftAssistEnabled: true});
-
-  await adminSession.page.locator('.chat-rp-tab', {hasText: '数字员工'}).click();
-  await adminSession.page.waitForFunction(() => document.querySelectorAll('.chat-bot-pane [data-starter-card="true"]').length === 3);
-  assert.equal(await adminSession.page.locator('.chat-bot-pane [data-starter-card="true"]').count(), 3);
-
-  // Light & dark zero overflow across 1440px, 1280px+312px, and 390px mobile
-  for (const scheme of ['light', 'dark']) {
-    await adminSession.page.emulateMedia({colorScheme: scheme});
-    for (const vp of [{width: 1440, height: 900}, {width: 1280, height: 800}, {width: 390, height: 844}]) {
-      await adminSession.page.setViewportSize(vp);
-      await adminSession.page.goto('https://vela.test/bots');
-      await adminSession.page.locator('.bots-orca-shell').waitFor();
-      assert.equal(
-        await adminSession.page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth),
-        0,
-        `/bots ${vp.width}px (${scheme}) must have 0 overflow`,
-      );
-    }
-  }
-  await adminSession.page.emulateMedia({colorScheme: 'light'});
-
-  // 3. Non-admin member: hides boss_distiller in template modal AND hides 高级定制 / SOUL.md in Settings
-  const memberSession = await openPaul34Page({role: 'member', twoCompanies: false, withTrace: false});
-  await memberSession.page.goto('https://vela.test/bots');
-  await memberSession.page.locator('.bots-orca-shell').waitFor();
-  await memberSession.page.getByRole('button', {name: '从岗位模板启用数字员工'}).click();
-  await memberSession.page.locator('[data-role-template="quote_desk"]').waitFor();
-  assert.equal(await memberSession.page.locator('[data-role-template]').count(), 4);
-  assert.equal(await memberSession.page.locator('[data-role-template="boss_distiller"]').count(), 0);
-  await memberSession.page.keyboard.press('Escape');
-
-  await memberSession.page.locator('.bots-right-tab', {hasText: '设置'}).click();
-  await memberSession.page.locator('.bots-settings-section-title').first().waitFor();
-  assert.equal(await memberSession.page.locator('[data-open-advanced-drawer="true"]').count(), 0);
-  assert.equal(await memberSession.page.getByText('SOUL.md').count(), 0);
-});
-
-test('PAUL-46: chat right panel quick replies support inline edit, Escape layering, fill, and localStorage persistence', async context => {
-  const data = qaWorkspace();
-  const page = await browser.newPage({viewport: {width: 1440, height: 900}});
-  const errors = [];
-  context.after(async () => {
-    await page.close();
-    assert.deepEqual(errors, []);
-  });
-  page.setDefaultTimeout(5000);
-  page.on('pageerror', error => errors.push(error.message));
-  page.on('console', msg => {
-    if (msg.type() === 'error') errors.push(msg.text());
-  });
-
-  await page.addInitScript(
-    ({companyId}) => {
-      localStorage.setItem('trade-kit-current-company', companyId);
-      const status = {
-        platform: 'whatsapp',
-        waState: 'ready',
-        waJid: '8613800008801@s.whatsapp.net',
-        accountStatus: 'active',
-        pendingQueue: 0,
-        pendingMedia: 0,
-        lastSyncAt: null,
-        lastError: '',
-        slot: 'primary',
-        slots: ['primary'],
-      };
-      const activeChat = {
-        platform: 'whatsapp',
-        waJid: '8613800008801@s.whatsapp.net',
-        peerJid: '639175550101@s.whatsapp.net',
-        peerPhone: '+63 917 555 0101',
-        peerName: 'Carlos Cruz',
-        isGroup: false,
-      };
-      window.__fillCalls = [];
-      window.__activeChatListeners = [];
-      window.tradeKitDesktop = {
-        setWhatsAppLayout: async () => {},
-        getStatus: async () => status,
-        refreshSync: async () => status,
-        switchPlatform: async platform => ({...status, platform}),
-        switchSlot: async slot => ({...status, slot}),
-        addSlot: async () => status,
-        fillComposer: async input => {
-          window.__fillCalls.push(input);
-          return {ok: true};
-        },
-        setAutoTranslate: async () => {},
-        onStatus: listener => {
-          queueMicrotask(() => listener(status));
-          return () => {};
-        },
-        onActiveChat: listener => {
-          window.__activeChatListeners.push(listener);
-          setTimeout(() => listener(activeChat), 50);
-          return () => {};
-        },
-      };
-    },
-    {companyId: data.companies[0].id},
-  );
-
-  await page.route('**/*', route => {
-    const request = route.request();
-    const {pathname} = new URL(request.url());
-    if (request.isNavigationRequest()) return route.fulfill({path: 'dist/index.html'});
-    if (pathname.startsWith('/assets/')) return route.fulfill({path: join('dist/assets', basename(pathname))});
-    if (pathname === '/favicon.ico' || pathname === '/favicon.svg') return route.fulfill({status: 204});
-    if (pathname === '/api/session') return route.fulfill({json: {openAccess: false, user: {id: 'qa', role: 'admin', name: '测试员'}}});
-    if (pathname === '/api/bots/me') return route.fulfill({json: {pendingReviewCount: 0, policy: {enabled: false}, activeRun: null, killSwitch: {disabled: false, reason: ''}}});
-    if (pathname === '/api/bots/workspace') return route.fulfill({json: {bots: [{id: '11111111-1111-4111-8111-111111111111', name: 'CRM 助手', description: '', avatar: 'robot', presetKind: 'crm', agent: 'codex', model: 'gpt-5.4', reasoningEffort: 'medium', paused: false, soul: '', memory: '', enabledMcpIds: [], capabilities: {crmSync: true, orderPrefill: true, browserAutomation: true}, createdAt: '2026-12-18T00:00:00Z', updatedAt: '2026-12-18T00:00:00Z'}], chats: [], automations: []}});
-    if (pathname === '/api/bots/chats/by-scope') return route.fulfill({json: {chat: null, messages: []}});
-    if (pathname === '/api/bots/decisions/pending') return route.fulfill({json: {count: 0, decisions: []}});
-    if (pathname === '/api/bots/plans') return route.fulfill({json: {plans: []}});
-    if (pathname === '/api/state' && request.method() === 'GET') return route.fulfill({json: {revision: 1, data}});
-    if (pathname === '/api/members') return route.fulfill({json: {members: [{id: 'qa', name: '测试员', role: 'admin', createdAt: '2026-10-01T00:00:00Z'}]}});
-    if (pathname === '/api/translation-status') return route.fulfill({json: {available: true, budget: null}});
-    if (pathname === '/api/translation-config') return route.fulfill({json: {configured: false, baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1', model: 'qwen3.7-flash'}});
-    if (pathname === '/api/chat/accounts') return route.fulfill({json: {accounts: []}});
-    if (pathname === '/api/chat/threads') return route.fulfill({json: {threads: [], hasMore: false}});
-    return route.fulfill({status: 200, json: {}});
-  });
-
-  await page.goto('https://trade-kit.test/chat?platform=whatsapp');
-  const rightPanel = page.locator('.chat-right-panel');
-  await rightPanel.getByRole('tab', {name: '数字员工'}).click();
-
-  const qrTrigger = rightPanel.getByRole('button', {name: /快捷话术/});
-  await qrTrigger.click();
-  const popover = rightPanel.locator('.chat-qr-popover');
-  await popover.waitFor();
-
-  // 1. Enter edit mode on built-in item, verify unchanged disables 保存, and Escape cancels edit while keeping popover open
-  await popover.getByRole('button', {name: '编辑话术 询盘欢迎'}).click();
-  const editForm = popover.locator('.chat-rp-qr-form.is-inline');
-  await editForm.waitFor();
-  const titleInput = editForm.getByLabel('快捷话术标题');
-  const bodyInput = editForm.getByLabel('快捷话术正文');
-  assert.equal(await titleInput.inputValue(), '询盘欢迎');
-  assert.equal(await editForm.getByRole('button', {name: '保存'}).isDisabled(), true);
-
-  await page.keyboard.press('Escape');
-  await editForm.waitFor({state: 'detached'});
-  assert.equal(await popover.isVisible(), true, 'First Escape must cancel inline edit while keeping quick-reply popover open');
-
-  await page.keyboard.press('Escape');
-  await popover.waitFor({state: 'detached'});
-
-  // 2. Reopen popover, verify mutual exclusion with 新增话术, edit both title and body, and save in place
-  await qrTrigger.click();
-  await popover.waitFor();
-  await popover.getByRole('button', {name: '编辑话术 询盘欢迎'}).click();
-  await editForm.waitFor();
-  const inlineFormStyles = await editForm.evaluate(el => {
-    const cs = getComputedStyle(el);
-    return {borderTopWidth: cs.borderTopWidth, boxShadow: cs.boxShadow};
-  });
-  assert.deepEqual(inlineFormStyles, {borderTopWidth: '0px', boxShadow: 'none'});
-  await popover.getByRole('button', {name: '新增话术'}).click();
-  await editForm.waitFor({state: 'detached'});
-  await popover.getByLabel('标题', {exact: true}).waitFor();
-  await page.keyboard.press('Escape');
-  assert.equal(await popover.getByLabel('标题', {exact: true}).count(), 0, 'Escape must cancel 新增话术 while keeping popover open');
-  assert.equal(await popover.isVisible(), true);
-  await popover.getByRole('button', {name: '新增话术'}).click();
-  await popover.getByLabel('标题', {exact: true}).waitFor();
-  await popover.getByRole('button', {name: '编辑话术 询盘欢迎'}).click();
-  await editForm.waitFor();
-  assert.equal(await popover.getByLabel('标题', {exact: true}).count(), 0, 'Entering inline edit must close 新增话术 form');
-
-  const updatedTitle = '询盘欢迎（2026新版）';
-  const updatedBody = 'Updated greeting: please share product specs, order qty, and destination port.';
-  await titleInput.fill(updatedTitle);
-  await bodyInput.fill(updatedBody);
-  const saveBtn = editForm.getByRole('button', {name: '保存'});
-  assert.equal(await saveBtn.isDisabled(), false);
-  await saveBtn.click();
-  await editForm.waitFor({state: 'detached'});
-
-  const firstItem = popover.locator('.chat-rp-qr-item').first();
-  assert.equal(await firstItem.locator('.chat-rp-qr-title').textContent(), updatedTitle);
-  assert.equal(await firstItem.locator('.chat-rp-qr-preview').textContent(), updatedBody);
-  assert.equal(await popover.locator('.chat-rp-qr-item').count(), 4);
-
-  // 3. Click 填入 on the edited item and verify fillComposer receives the updated body
-  const fillBtn = firstItem.getByRole('button', {name: '填入'});
-  await page.waitForFunction(() => !document.querySelector('.chat-qr-popover .chat-rp-qr-item .chat-rp-mini-btn')?.disabled);
-  await fillBtn.click();
-  await page.waitForFunction(() => window.__fillCalls?.length === 1);
-  const fillCalls = await page.evaluate(() => window.__fillCalls);
-  assert.equal(fillCalls[0].text, updatedBody);
-
-  // 4. Zero horizontal overflow in both document and right panel
-  const overflow = await page.evaluate(() => ({
-    doc: document.documentElement.scrollWidth - document.documentElement.clientWidth,
-    panel: document.querySelector('.chat-right-panel').scrollWidth - document.querySelector('.chat-right-panel').clientWidth,
-    popover: document.querySelector('.chat-qr-popover').scrollWidth - document.querySelector('.chat-qr-popover').clientWidth,
-  }));
-  assert.deepEqual(overflow, {doc: 0, panel: 0, popover: 0});
-
-  // 5. Reload page and verify edited item persists via localStorage
-  await page.reload();
-  await rightPanel.getByRole('tab', {name: '数字员工'}).click();
-  await rightPanel.getByRole('button', {name: /快捷话术/}).click();
-  await popover.waitFor();
-  const persistedFirst = popover.locator('.chat-rp-qr-item').first();
-  assert.equal(await persistedFirst.locator('.chat-rp-qr-title').textContent(), updatedTitle);
-  assert.equal(await persistedFirst.locator('.chat-rp-qr-preview').textContent(), updatedBody);
-});
-
-test('PAUL-45: right-panel Bot suggest keeps running across customer switch & /overview unmount without rollback, and chat mode persists', async context => {
-  const nowIso = new Date().toISOString();
-  const accId = '44444444-4444-4444-8444-444444444441';
-  const threadAId = '55555555-5555-4555-8555-555555555501';
-  const threadBId = '55555555-5555-4555-8555-555555555502';
-  const botId = '77777777-7777-4777-8777-777777777701';
-  const homeChatId = '88888888-8888-4888-8888-888888888801';
-
-  const data = qaWorkspace();
-  data.customers = [
-    {id: 'cust-a', name: 'Alpha Glass Co.', contact: 'An', phone: '+84901000001', email: 'a@alpha.test', address: '', language: 'en', currency: 'USD', note: '', disabled: false},
-    {id: 'cust-b', name: 'Beta Solar Ltd.', contact: 'Binh', phone: '+84901000002', email: 'b@beta.test', address: '', language: 'en', currency: 'USD', note: '', disabled: false},
-  ];
-  const snapshot = makeBrowserCrmSnapshot(data.customers);
-  const threadA = {
-    id: threadAId,
-    waAccountId: accId,
-    accountLabel: '主号',
-    memberId: 'qa',
-    memberName: '测试员',
-    platform: 'whatsapp',
-    peerJid: '84901000001@s.whatsapp.net',
-    peerPhone: '+84 901000001',
-    peerName: 'Alpha Glass Co.',
-    isGroup: false,
-    customerId: 'cust-a',
-    customer: {id: 'cust-a', name: 'Alpha Glass Co.', phone: '+84901000001', contact: 'An'},
-    customerCandidates: [],
-    detectedLang: 'en',
-    lastMsgAt: nowIso,
-    lastDirection: 'in',
-    lastPreview: 'Please quote 500 pcs FOB Shenzhen.',
-    needsReply: true,
-    messageCount: 1,
-  };
-  const threadB = {
-    id: threadBId,
-    waAccountId: accId,
-    accountLabel: '主号',
-    memberId: 'qa',
-    memberName: '测试员',
-    platform: 'whatsapp',
-    peerJid: '84901000002@s.whatsapp.net',
-    peerPhone: '+84 901000002',
-    peerName: 'Beta Solar Ltd.',
-    isGroup: false,
-    customerId: 'cust-b',
-    customer: {id: 'cust-b', name: 'Beta Solar Ltd.', phone: '+84901000002', contact: 'Binh'},
-    customerCandidates: [],
-    detectedLang: 'en',
-    lastMsgAt: new Date(Date.now() - 60_000).toISOString(),
-    lastDirection: 'in',
-    lastPreview: 'Can you send product catalog?',
-    needsReply: true,
-    messageCount: 1,
-  };
-  const mockBot = {
-    id: botId,
-    name: '外贸助理 Bot',
-    description: '',
-    avatar: 'robot',
-    presetKind: 'crm',
-    agent: 'codex',
-    model: 'gpt-5.4',
-    reasoningEffort: 'medium',
-    effort: 'medium',
-    thinkingEnabled: false,
-    permissionMode: 'full-access',
-    autoSyncUnbound: false,
-    lookAround: false,
-    tidyUp: false,
-    notifications: false,
-    paused: false,
-    soul: '',
-    memory: '',
-    enabledMcpIds: [],
-    enabledSkillIds: [],
-    workspacePath: null,
-    capabilities: {browserAutomation: false},
-    coreGrants: {enabled: false, accountIds: [], writeMode: 'propose', allowProposals: false},
-    docRevision: 1,
-    scopeVersion: 1,
-    profileVersion: 1,
-    createdAt: nowIso,
-    updatedAt: nowIso,
-  };
-
-  const suggestionsByThread = {[threadAId]: [], [threadBId]: []};
-  let commitCount = 0;
-  let resolveCommitDone;
-  const commitDonePromise = new Promise(resolve => { resolveCommitDone = resolve; });
-
-  const page = await browser.newPage({viewport: {width: 1440, height: 900}});
-  const errors = [];
-  context.after(async () => {
-    await page.close();
-    assert.deepEqual(errors, []);
-  });
-  page.setDefaultTimeout(6000);
-  page.on('pageerror', err => errors.push(err.message));
-  page.on('console', msg => {
-    if (msg.type() === 'error') errors.push(msg.text());
-  });
-
-  await page.addInitScript(({companyId}) => {
-    localStorage.setItem('trade-kit-current-company', companyId);
-    window.__pendingSuggestRuns = new Map();
-    window.__cancelledSuggestRunIds = [];
-    window.__releaseSuggestRun = runId => {
-      const targetId = runId || [...window.__pendingSuggestRuns.keys()][0];
-      const resolver = window.__pendingSuggestRuns.get(targetId);
-      if (!resolver) return false;
-      window.__pendingSuggestRuns.delete(targetId);
-      resolver({
-        ok: true,
-        runId: targetId,
-        provider: 'codex',
-        model: 'gpt-5.4',
-        latencyMs: 650,
-        rawReply: {suggestions: []},
-      });
-      return true;
-    };
-    window.tradeKitDesktop = {
-      bot: {
-        getStatus: async () => ({
-          available: true,
-          generation: 1,
-          cliState: 'ready',
-          cliPath: 'codex',
-          cliVersion: '1.0.0',
-          loggedIn: true,
-          running: false,
-          deviceBound: true,
-          deviceFingerprintShort: 'dev-p45',
-          defaultEffort: 'medium',
-        }),
-        checkCli: async () => ({cliState: 'ready', loggedIn: true}),
-        setDefaultEffort: async () => ({ok: true}),
-        startSmokeTest: async () => ({ok: true}),
-        cancelRun: async () => ({ok: true}),
-        revokeDevice: async () => ({ok: true}),
-        onStatus: () => () => {},
-        onProgress: () => () => {},
-        getProviderAccounts: async () => ({
-          providers: [
-            {
-              id: 'codex',
-              activeAccountId: 'acc-main',
-              defaultModelId: 'gpt-5.4',
-              models: [{id: 'gpt-5.4', label: 'GPT-5.4', thinkingMode: 'effort', efforts: [{value: 'medium', label: 'Medium'}], defaultEffort: 'medium'}],
-              accounts: [{id: 'acc-main', kind: 'oauth', label: '主账号', email: 'main@vela.test', loggedIn: true, active: true, paused: false}],
-            },
-          ],
-        }),
-        startBotChatTurn: async () => ({ok: true, text: 'ok'}),
-        cancelBotChatTurn: async () => ({ok: true, cancelled: true}),
-        onBotChatEvent: () => () => {},
-        onBotNotificationClick: () => () => {},
-        runChatSuggest: async input => new Promise(resolve => {
-          window.__pendingSuggestRuns.set(input.runId, resolve);
-        }),
-        cancelChatSuggest: async runId => {
-          window.__cancelledSuggestRunIds.push(runId);
-          const resolver = window.__pendingSuggestRuns.get(runId);
-          if (resolver) {
-            window.__pendingSuggestRuns.delete(runId);
-            resolver({ok: false, runId, provider: 'codex', model: 'gpt-5.4', cancelled: true, error: '已取消生成'});
-          }
-          return {ok: true, cancelled: true};
-        },
-        selectProviderAccount: async () => ({ok: true}),
-      },
-    };
-  }, {companyId: data.companies[0].id});
-
-  await page.route('**/*', async route => {
-    const req = route.request();
-    const url = new URL(req.url());
-    const {pathname} = url;
-    if (req.isNavigationRequest()) return route.fulfill({path: 'dist/index.html'});
-    if (pathname.startsWith('/assets/')) return route.fulfill({path: join('dist/assets', basename(pathname))});
-    if (pathname === '/favicon.ico' || pathname === '/favicon.svg') return route.fulfill({status: 204});
-    if (pathname === '/api/session') return route.fulfill({json: {configured: true, openAccess: false, standalone: false, user: {id: 'qa', role: 'admin', name: '测试员'}}});
-    if (pathname === '/api/state' && req.method() === 'GET') return route.fulfill({json: {revision: 1, data}});
-    if (pathname === '/api/crm/snapshot') return route.fulfill({json: snapshot});
-    if (pathname === '/api/overview' || pathname.startsWith('/api/overview/')) return route.fulfill({json: {kpis: [], todos: [], recentOrders: [], pendingDecisions: 0}});
-    if (pathname.endsWith('/timeline')) return route.fulfill({json: {events: [], nextCursor: null}});
-    if (pathname.startsWith('/api/itineraries/customer/')) return route.fulfill({json: {customerId: decodeURIComponent(pathname.split('/').pop() || ''), itineraries: [], minutes: []}});
-    if (pathname.endsWith('/suggestions')) return route.fulfill({json: {customerId: 'cust-a', suggestions: [], latestJob: null, documents: []}});
-    if (pathname === '/api/chat/accounts') return route.fulfill({json: {accounts: [{id: accId, memberId: 'qa', memberName: '测试员', platform: 'whatsapp', waJid: '8613800008801@s.whatsapp.net', displayPhone: '+86 138 0000 8801', label: '主号', status: 'active', lastSyncAt: nowIso, createdAt: nowIso}]}});
-    if (pathname === '/api/chat/threads') return route.fulfill({json: {threads: [threadA, threadB], hasMore: false}});
-    if (pathname === `/api/chat/threads/${threadAId}/messages`) return route.fulfill({json: {thread: threadA, messages: [], hasMore: false}});
-    if (pathname === `/api/chat/threads/${threadBId}/messages`) return route.fulfill({json: {thread: threadB, messages: [], hasMore: false}});
-    if (pathname === `/api/chat/threads/${threadAId}/customer-context`) {
-      return route.fulfill({json: {threadId: threadAId, linkedCustomer: {...data.customers[0], recentOrders: []}, candidates: [], recentSuggestions: suggestionsByThread[threadAId]}});
-    }
-    if (pathname === `/api/chat/threads/${threadBId}/customer-context`) {
-      return route.fulfill({json: {threadId: threadBId, linkedCustomer: {...data.customers[1], recentOrders: []}, candidates: [], recentSuggestions: suggestionsByThread[threadBId]}});
-    }
-    if (pathname === '/api/chat/reminders') return route.fulfill({json: {reminders: []}});
-    if (pathname === '/api/chat/suggest/prepare' && req.method() === 'POST') {
-      const body = JSON.parse(req.postData() || '{}');
-      return route.fulfill({
-        json: {
-          blocked: false,
-          prepared: {
-            threadId: body.threadId,
-            waAccountId: accId,
-            customerId: body.threadId === threadAId ? 'cust-a' : 'cust-b',
-            targetLang: 'en',
-            userIntent: body.userIntent || '',
-            companyId: data.companies[0].id,
-            deepMode: false,
-            forceTakeover: false,
-            triggerMessage: null,
-            systemPrompt: 'sys',
-            userPayload: {},
-            schema: {},
-            prefixMode: 'inline',
-            rulesTruncated: false,
-            shortened: false,
-          },
-        },
-      });
-    }
-    if (pathname === '/api/chat/suggest/commit' && req.method() === 'POST') {
-      const body = JSON.parse(req.postData() || '{}');
-      commitCount += 1;
-      const created = {
-        id: `66666666-6666-4666-8666-66666666670${commitCount}`,
-        threadId: body.threadId,
-        triggerMessageId: null,
-        userIntent: body.userIntent || '',
-        targetLang: 'en',
-        adoptedIndex: null,
-        provider: 'codex',
-        createdAt: new Date(Date.now() + commitCount * 1000).toISOString(),
-        suggestions: [
-          {
-            strategy: 'FOB 报价方案',
-            foreignText: 'FOB Shenzhen USD 12.50/pc for 500 pcs, lead time 10 days.',
-            chineseMeaning: '500 件 FOB 深圳单价 12.5 美元，交期 10 天。',
-          },
-        ],
-      };
-      suggestionsByThread[body.threadId].unshift(created);
-      resolveCommitDone?.();
-      return route.fulfill({json: {suggestion: created}});
-    }
-    if (pathname === '/api/bots/me') {
-      return route.fulfill({json: {pendingReviewCount: 0, policy: {enabled: true, localTime: '21:30', timeZone: 'Asia/Shanghai', attachmentMode: 'off', approvedAccounts: [], version: 1}, ownAccounts: [], activeRun: null, killSwitch: {disabled: false, reason: ''}}});
-    }
-    if (pathname === '/api/bots/workspace') {
-      return route.fulfill({json: {bots: [mockBot], chats: [{id: homeChatId, botId, title: '主聊天', isHome: true, contextScopeKey: null, codexThreadId: null, lastMessagePreview: '', lastMessageAt: nowIso, createdAt: nowIso, updatedAt: nowIso}], automations: []}});
-    }
-    if (pathname === '/api/bots/chats/by-scope') return route.fulfill({json: {chat: null, messages: []}});
-    if (pathname.startsWith('/api/bots/chats/') && pathname.endsWith('/messages')) return route.fulfill({json: {messages: []}});
-    if (pathname === '/api/bots/decisions/pending') return route.fulfill({json: {total: 0, byModule: {}, items: []}});
-    if (pathname === '/api/bots/inbox') return route.fulfill({json: {items: [], unreadCount: 0}});
-    return route.fulfill({json: {}});
-  });
-
-  // 1. Open /chat, select Customer A, switch right panel to 数字员工 tab, send a suggest prompt
-  await page.goto('https://vela.test/chat');
-  const rightPanel = page.locator('.chat-right-panel');
-  await rightPanel.getByRole('tab', {name: '数字员工'}).click();
-  const promptText = '报 500 件 FOB 深圳价格，交期 10 天';
-  const composer = rightPanel.locator('.chat-rp-intent-input');
-  await composer.fill(promptText);
-  await composer.press('Enter');
-
-  // Verify loading bubble + sent prompt appear and textarea is cleared
-  await rightPanel.locator('.chat-bot-turn.is-generating').waitFor();
-  assert.equal(await rightPanel.locator('.chat-bot-turn.is-generating .chat-bot-user-bubble').textContent(), promptText);
-  assert.equal(await composer.inputValue(), '');
-  await page.waitForFunction(() => window.__pendingSuggestRuns.size === 1);
-
-  // 2. While loading, switch to Customer B -> B stays clean and A is NOT cancelled
-  await page.locator('.chat-thread-item', {hasText: 'Beta Solar Ltd.'}).click();
-  await rightPanel.locator('.chat-rp-intent-input').waitFor();
-  assert.equal(await rightPanel.locator('.chat-bot-turn.is-generating').count(), 0);
-  assert.equal(await rightPanel.locator('.chat-rp-intent-input').inputValue(), '');
-  assert.deepEqual(await page.evaluate(() => window.__cancelledSuggestRunIds), []);
-
-  async function goToOverview() {
-    await page.locator('#app-sidebar').getByRole('link', {name: '概览'}).click();
-    await page.waitForURL(u => u.pathname === '/' || u.pathname === '/overview');
-  }
-
-  async function goToChat() {
-    const waLink = page.locator('#app-sidebar a[href^="/chat"]').first();
-    if (!(await waLink.isVisible().catch(() => false))) {
-      await page.locator('#app-sidebar').getByRole('button', {name: '聊天'}).click();
-    }
-    await page.locator('#app-sidebar a[href^="/chat"], .sb-popover a[href^="/chat"]').first().click();
-    await page.waitForURL(u => u.pathname === '/chat');
-  }
-
-  // 3. Navigate away to /overview (ChatPage unmounts) -> still NOT cancelled
-  await goToOverview();
-  assert.deepEqual(await page.evaluate(() => window.__cancelledSuggestRunIds), []);
-
-  // 4. Navigate back to /chat and switch back to Customer A while still generating -> live bubble & prompt intact, NOT rolled back
-  await goToChat();
-  await page.locator('.chat-thread-item', {hasText: 'Alpha Glass Co.'}).click();
-  await rightPanel.getByRole('tab', {name: '数字员工'}).click();
-  await rightPanel.locator('.chat-bot-turn.is-generating').waitFor();
-  assert.equal(await rightPanel.locator('.chat-bot-turn.is-generating .chat-bot-user-bubble').textContent(), promptText);
-  assert.equal(await rightPanel.locator('.chat-rp-intent-input').inputValue(), '');
-
-  // 5. Navigate away to /overview again, finish the suggest run while unmounted -> commits in background -> return to /chat shows completed reply
-  await goToOverview();
-  assert.equal(await page.evaluate(() => window.__releaseSuggestRun()), true);
-  await commitDonePromise;
-  assert.equal(commitCount, 1);
-
-  await goToChat();
-  await rightPanel.getByRole('tab', {name: '数字员工'}).click();
-  await rightPanel.getByText('FOB Shenzhen USD 12.50/pc for 500 pcs, lead time 10 days.').waitFor();
-  assert.equal(await rightPanel.locator('.chat-bot-turn.is-generating').count(), 0);
-  assert.equal(await rightPanel.locator('.chat-rp-intent-input').inputValue(), '');
-
-  // 6. Switch ChatBotTab to 'chat' mode -> navigate to /overview and back + toggle Contact/数字员工 tab -> 'chat' mode persists
-  const chatModeBtn = rightPanel.locator('.chat-bot-mode-btn', {hasText: '对话'});
-  await chatModeBtn.click();
-  assert.ok((await chatModeBtn.getAttribute('class'))?.includes('is-active'));
-
-  await goToOverview();
-  await goToChat();
-  await rightPanel.getByRole('tab', {name: '数字员工'}).click();
-  assert.ok((await rightPanel.locator('.chat-bot-mode-btn', {hasText: '对话'}).getAttribute('class'))?.includes('is-active'));
-
-  await rightPanel.getByRole('tab', {name: '客户'}).click();
-  await rightPanel.getByRole('tab', {name: '数字员工'}).click();
-  assert.ok((await rightPanel.locator('.chat-bot-mode-btn', {hasText: '对话'}).getAttribute('class'))?.includes('is-active'));
-});
-
-test('Overview AI priority action queue renders layered categories, attachment handoff, light/dark tokens, and 0 overflow across 1440px, 1280px+Bot, and 390px', async context => {
-  const data = qaWorkspace();
-  const companyId = data.companies[0].id;
-  const companyName = data.companies[0].name;
-  const rawCustomers = [
-    {id: 'c-reply', name: 'Manila Grid', stage: 'S3', status: 'open', tier: 'A', owner: '彭鑫宇', mustReply: true, dueFollowup: false, silentDays: 0},
-    {id: 'c-follow', name: 'Cebu Solar', stage: 'S4', status: 'open', tier: 'B', owner: '林敏', mustReply: false, dueFollowup: true, silentDays: 2},
-    {id: 'c-reorder', name: 'Davao Power', stage: 'S5', status: 'won', tier: 'A', owner: '彭鑫宇', mustReply: false, dueFollowup: false, silentDays: 5},
-  ];
-  data.customers = rawCustomers.map(c => ({
-    id: c.id, name: c.name, address: '', contact: '', phone: '', registration: '', email: '', note: '',
-    disabled: false, version: 1, updated: '2026-12-10T00:00:00Z',
-  }));
-  const snapshot = makeBrowserCrmSnapshot(rawCustomers);
-  const tinyPng = Buffer.from(
-    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==',
-    'base64',
-  );
-  const hash1 = 'a'.repeat(64);
-  const hash2 = 'b'.repeat(64);
-  let returnEmptyQueue = false;
-  const priorityQueuePayload = {
-    dayKey: '2026-12-10',
-    companyId,
-    counts: {
-      all: 5,
-      reply: 1,
-      followup: 1,
-      stalled_opportunity: 1,
-      repurchase: 1,
-      pending_draft: 1,
-    },
-    items: [
-      {
-        id: 'reply:c-reply:th-wa-1',
-        kind: 'reply',
-        priority: 10,
-        reason: '客户刚发来消息，等待回复',
-        nextAction: '回复运费与交期确认',
-        customerId: 'c-reply',
-        customerName: 'Manila Grid',
-        companyId,
-        companyName,
-        owner: '彭鑫宇',
-        tier: 'A',
-        stage: 'S3',
-        platform: 'whatsapp',
-        accountId: 'acc-wa-1',
-        threadId: 'th-wa-1',
-      },
-      {
-        id: 'draft:draft-1',
-        kind: 'pending_draft',
-        priority: 15,
-        reason: '待审主动草稿已就绪 · Zalo · 附带 2 项素材',
-        nextAction: '附上 715W 组件实拍图和装箱图',
-        customerId: 'c-follow',
-        customerName: 'Cebu Solar',
-        companyId,
-        companyName,
-        owner: '林敏',
-        tier: 'B',
-        stage: 'S4',
-        platform: 'zalo',
-        accountId: 'acc-zalo-1',
-        threadId: 'th-zalo-1',
-        peerJid: 'zalo:cebu',
-        peerName: 'Cebu Buyer',
-        draftId: 'draft-1',
-        draftVersion: 3,
-        draftBotId: '11111111-1111-4111-8111-111111111111',
-        draftStatus: 'needs_review',
-        draftText: 'Please find attached our latest 715W panel and loading photos.',
-        zhReference: '附上 715W 组件实拍图和装箱图',
-        language: 'en',
-        attachmentAssetIds: ['kb-asset-1', hash2],
-        attachments: [
-          {assetId: 'kb-asset-1', assetHash: hash1, title: '715W 组件实拍', filename: 'ja-715w.png', previewUrl: `/api/assets/${hash1}/preview`, sendPolicy: 'allow'},
-          {assetId: hash2, assetHash: hash2, title: '集装箱装柜实拍', filename: 'loading.png', previewUrl: `/api/assets/${hash2}/preview`, sendPolicy: 'allow'},
-        ],
-      },
-      {
-        id: 'followup:c-follow:2026-12-10',
-        kind: 'followup',
-        priority: 20,
-        reason: '计划跟进已超期 2 天（原定 2026-12-08）',
-        nextAction: '电话确认信用证开立进度',
-        customerId: 'c-follow',
-        customerName: 'Cebu Solar',
-        companyId,
-        companyName,
-        owner: '林敏',
-        tier: 'B',
-        stage: 'S4',
-      },
-      {
-        id: 'stalled:opp:c-follow',
-        kind: 'stalled_opportunity',
-        priority: 31,
-        reason: '停留在 S4 商务谈判 已 8 天（超过 5 天预警线）',
-        nextAction: '核对付款、交期与运费条款推进成交',
-        customerId: 'c-follow',
-        customerName: 'Cebu Solar',
-        companyId,
-        companyName,
-        owner: '林敏',
-        tier: 'B',
-        stage: 'S4',
-        stalledDays: 8,
-        opportunityId: 'opp:c-follow',
-      },
-      {
-        id: 'repurchase:c-reorder:2026-12-10',
-        kind: 'repurchase',
-        priority: 41,
-        reason: '距上次下单已 39 天，超出 30 天复购周期 9 天',
-        nextAction: '回访老客确认补货计划与新报价',
-        customerId: 'c-reorder',
-        customerName: 'Davao Power',
-        companyId,
-        companyName,
-        owner: '彭鑫宇',
-        tier: 'A',
-        stage: 'S5',
-        cycleDays: 30,
-        daysSinceLastOrder: 39,
-        platform: 'meta',
-        accountId: 'acc-meta-1',
-        threadId: 'th-meta-1',
-      },
-    ],
-  };
-
-  const page = await browser.newPage({viewport: {width: 1440, height: 900}});
-  const errors = [];
-  context.after(async () => {
-    await page.close();
-    assert.deepEqual(errors, []);
-  });
-  page.setDefaultTimeout(5000);
-  page.on('pageerror', error => errors.push(error.message));
-  await page.addInitScript(id => {
-    localStorage.setItem('trade-kit-current-company', id);
-    window.__sendAdapterEvents = [];
-    window.__desktopSendPayloads = [];
-    window.addEventListener('trade-kit:overview-send-adapter', event => {
-      window.__sendAdapterEvents.push(event.detail);
-    });
-    window.tradeKitDesktop = {
-      chat: {
-        prepareDraftSend: payload => {
-          window.__desktopSendPayloads.push(payload);
-        },
-      },
-    };
-  }, companyId);
-
-  await page.route('**/*', route => {
-    const request = route.request();
-    const {pathname} = new URL(request.url());
-    if (request.isNavigationRequest()) return route.fulfill({path: 'dist/index.html'});
-    if (pathname.startsWith('/assets/')) return route.fulfill({path: join('dist/assets', basename(pathname))});
-    if (pathname === '/favicon.ico' || pathname === '/favicon.svg') return route.fulfill({status: 204});
-    if (pathname === `/api/assets/${hash1}/preview` || pathname === `/api/assets/${hash2}/preview`) {
-      return route.fulfill({status: 200, contentType: 'image/png', body: tinyPng});
-    }
-    if (pathname === '/api/session') return route.fulfill({json: {openAccess: false, user: {id: 'qa', role: 'admin', name: '测试员'}}});
-    if (pathname === '/api/state' && request.method() === 'GET') return route.fulfill({json: {revision: 1, data}});
-    if (pathname === '/api/crm/snapshot') return route.fulfill({json: snapshot});
-    if (pathname === '/api/overview/priority-queue') {
-      return route.fulfill({
-        json: returnEmptyQueue
-          ? {dayKey: '2026-12-10', companyId, counts: {all: 0, reply: 0, followup: 0, stalled_opportunity: 0, repurchase: 0, pending_draft: 0}, items: []}
-          : priorityQueuePayload,
-      });
-    }
-    if (pathname === '/api/bots/me') return route.fulfill({json: {pendingReviewCount: 1, policy: {enabled: false}, activeRun: null, killSwitch: {disabled: false, reason: ''}}});
-    if (pathname === '/api/bots/workspace') return route.fulfill({json: {bots: [{id: '11111111-1111-4111-8111-111111111111', name: 'CRM 助手', description: '', avatar: 'robot', presetKind: 'crm', agent: 'codex', model: 'gpt-5.4', reasoningEffort: 'medium', paused: false, soul: '', memory: '', enabledMcpIds: [], capabilities: {crmSync: true, orderPrefill: true, browserAutomation: true}, createdAt: '2026-12-18T00:00:00Z', updatedAt: '2026-12-18T00:00:00Z'}], chats: [], automations: []}});
-    if (pathname === '/api/bots/chats/by-scope') return route.fulfill({json: {chat: null, messages: []}});
-    if (pathname === '/api/bots/decisions/pending') return route.fulfill({json: {count: 0, decisions: []}});
-    if (pathname === '/api/bots/plans') return route.fulfill({json: {plans: []}});
-    if (pathname === '/api/bots/inbox') return route.fulfill({json: {items: [], totalPending: 0, counts: {crm: 0, prefill: 0, reply: 0, decision: 0}, nextCursor: null}});
-    if (pathname === '/api/bots/takeover') return route.fulfill({json: {accounts: []}});
-    if (pathname === '/api/bots/review') return route.fulfill({json: {items: [], totalPending: 0, nextCursor: null}});
-    if (pathname === '/api/bots/prefills') return route.fulfill({json: {proposals: []}});
-    if (pathname === '/api/bots/decisions') return route.fulfill({json: {decisions: []}});
-    if (pathname === '/api/bots/crm-updates') return route.fulfill({json: {items: []}});
-    if (pathname.startsWith('/api/chat/')) return route.fulfill({json: {accounts: [], threads: [], messages: []}});
-    if (pathname.startsWith('/api/itineraries/customer/')) return route.fulfill({json: {customerId: '', itineraries: [], minutes: []}});
-    if (pathname.endsWith('/timeline')) return route.fulfill({json: {events: [], nextCursor: null}});
-    errors.push(`${request.method()} ${pathname}`);
-    return route.fulfill({status: 404, json: {error: 'not found'}});
-  });
-
-  await page.goto('https://trade-kit.test/overview');
-  const queueSection = page.locator('[data-testid="overview-priority-queue"]');
-  await queueSection.getByRole('heading', {name: '今日 AI 优先行动队列'}).waitFor();
-
-  // Redline: strictly zero .ov-bot-banner anywhere
-  assert.equal(await page.locator('.ov-bot-banner').count(), 0);
-
-  // All 5 layered items render with human-readable reasons & attachment thumbnails
-  assert.equal(await queueSection.locator('.ov-pq-row').count(), 5);
-  await queueSection.getByText('停留在 S4 商务谈判 已 8 天（超过 5 天预警线）').waitFor();
-  await queueSection.getByText('距上次下单已 39 天，超出 30 天复购周期 9 天').waitFor();
-  await queueSection.getByText('共 2 项附件').waitFor();
-  assert.equal(await queueSection.locator('.ov-pq-thumb-img').count(), 2);
-
-  // Filter pills filter accurately across all 5 categories
-  for (const [tabLabel, expectedCount] of [
-    ['必回', 1],
-    ['到期跟进', 1],
-    ['商机阶段停滞预警', 1],
-    ['老客复购雷达', 1],
-    ['待审主动草稿', 1],
-    ['全部', 5],
-  ]) {
-    await queueSection.getByRole('tab', {name: new RegExp(`^${tabLabel}`)}).click();
-    assert.equal(await queueSection.locator('.ov-pq-row').count(), expectedCount, `filter "${tabLabel}"`);
-  }
-
-  // Verify light & dark theme tokens apply cleanly with zero transparent semantic pills
-  const themeTokens = {};
-  for (const scheme of ['light', 'dark']) {
-    await page.emulateMedia({colorScheme: scheme});
-    themeTokens[scheme] = await queueSection.evaluate(el => {
-      const root = getComputedStyle(document.documentElement);
-      const pill = getComputedStyle(el.querySelector('.crm-pill'));
-      const header = getComputedStyle(document.querySelector('.page-heading.overview-heading'));
-      return {
-        surface: root.getPropertyValue('--surface').trim(),
-        ink: root.getPropertyValue('--ink').trim(),
-        toneRoseBg: root.getPropertyValue('--tone-rose-bg').trim(),
-        pillBg: pill.backgroundColor,
-        pillColor: pill.color,
-        headerHeight: header.height,
-        overflowX: document.documentElement.scrollWidth - document.documentElement.clientWidth,
-      };
-    });
-    assert.notEqual(themeTokens[scheme].pillBg, 'rgba(0, 0, 0, 0)');
-    assert.equal(themeTokens[scheme].overflowX, 0, `${scheme} 1440px must have 0 horizontal overflow`);
-  }
-  assert.notEqual(themeTokens.light.surface, themeTokens.dark.surface);
-  assert.notEqual(themeTokens.light.toneRoseBg, themeTokens.dark.toneRoseBg);
-  assert.equal(themeTokens.light.headerHeight, '48px');
-
-  // Verify 0 horizontal overflow at 1280px WITH 312px Global Bot sidebar open, and at 390px mobile
-  await page.emulateMedia({colorScheme: 'light'});
-  await page.setViewportSize({width: 1280, height: 800});
-  await page.locator('[data-shell-right-toggle]').first().click();
-  await page.locator('.app-shell.has-global-bot-open').waitFor();
-  assert.equal(
-    await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth),
-    0,
-    '1280px + 312px Bot sidebar must have 0 horizontal overflow',
-  );
-  await page.locator('[data-shell-right-toggle]').first().click();
-
-  await page.setViewportSize({width: 390, height: 844});
-  assert.equal(
-    await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth),
-    0,
-    '390px mobile must have 0 horizontal overflow',
-  );
-
-  // Verify 1-click draft review jump passes attachmentAssetIds[] into URL + send adapter event + desktop hook
-  await page.setViewportSize({width: 1440, height: 900});
-  await queueSection.locator('.ov-pq-row[data-priority-kind="pending_draft"]').getByRole('button', {name: '审核草稿'}).click();
-  await page.waitForURL(/\/bots\?bot=.*&item=silent_outbox%3Adraft-1&attachmentAssetIds=kb-asset-1%2C/);
-  const adapterState = await page.evaluate(() => ({
-    events: window.__sendAdapterEvents,
-    desktop: window.__desktopSendPayloads,
-  }));
-  assert.equal(adapterState.events.length, 1);
-  assert.deepEqual(adapterState.events[0].attachmentAssetIds, ['kb-asset-1', hash2]);
-  assert.equal(adapterState.events[0].platform, 'zalo');
-  assert.equal(adapterState.desktop.length, 1);
-  assert.deepEqual(adapterState.desktop[0].attachmentAssetIds, ['kb-asset-1', hash2]);
-
-  // Verify honest empty state when queue returns 0 items
-  returnEmptyQueue = true;
-  await page.goto('https://trade-kit.test/overview');
-  await page.locator('[data-testid="overview-priority-queue"]').getByText('今日暂无待处理的优先行动').waitFor();
-  assert.equal(await page.locator('.ov-bot-banner').count(), 0);
 });

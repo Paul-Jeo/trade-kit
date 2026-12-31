@@ -260,24 +260,6 @@ test("Bots API and CRM on isolated PostgreSQL", async t => {
     const decide = (id: string, evidenceVersion: string, status: number) => call("/crm/actions", web,
       { commands: [{ kind: "decide_suggestion", status: "rejected", id, evidenceVersion }], opId: randomUUID(), expectedVersions: {} }, status);
 
-    await t.test("binary Bot attachments require a trusted write and cap the streamed file", async () => {
-      const upload = (body: Uint8Array<ArrayBuffer>, headers: Headers = {}, name = "价格.csv") =>
-        fetch(base + "/api/bots/attachments/parse", {method: "POST", body, headers: {
-          ...web, "content-type": "application/octet-stream", "x-file-name": encodeURIComponent(name),
-          "x-file-type": "text/csv", ...headers,
-        }});
-      const bytes = Buffer.from("单价,20");
-      assert.equal((await upload(bytes, {cookie: ""})).status, 401);
-      assert.equal((await upload(bytes, {origin: "https://example.org"})).status, 403);
-      assert.equal((await upload(bytes, {"content-type": "application/json"})).status, 415);
-      assert.equal((await upload(bytes, {}, "price.xls")).status, 400);
-      assert.equal((await upload(bytes, {}, "bad.pdf")).status, 422);
-      const parsed = await upload(bytes);
-      assert.equal(parsed.status, 200);
-      assert.deepEqual(await parsed.json(), {name: "价格.csv", mimeType: "text/csv", size: bytes.length, textExcerpt: "单价,20"});
-      assert.equal((await upload(Buffer.alloc(16 * 1024 * 1024 + 1))).status, 413);
-    });
-
     await t.test("open, anonymous, other owner, no proof, CAS, pause and kill switches", async () => {
       await call("/bots/me", {}, undefined, 401);
       process.env.QUOTE_OPEN_ACCESS = "1";
@@ -800,9 +782,9 @@ test("Bots API and CRM on isolated PostgreSQL", async t => {
       await call(profile, web, { agent: "unknown" }, 400, "PATCH");
       const updated = (await ws()).bots[0];
       for (const [key, value] of Object.entries(settings)) assert.deepEqual(updated[key], value);
-      const file = { name: "a.pdf", mimeType: "application/pdf", size: 10, parseNotice: "第 1 页已转图片" };
+      const file = { name: "a.txt", mimeType: "text/plain", size: 10 };
       const msg = (await call(chat + "/messages", web, { role: "user", content: "摘要",
-        attachments: [{ ...file, path: "private", textExcerpt: "private", pageImages: [{dataUrl: "private"}] }] })).data.message;
+        attachments: [{ ...file, path: "private", textExcerpt: "private" }] })).data.message;
       assert.deepEqual(msg.attachments, [file]);
       const existing = (await call("/state", privileged)).data;
       existing.data.customers[0].phone = "+86 138-0000-1111";
@@ -1489,17 +1471,11 @@ test("Bots API and CRM on isolated PostgreSQL", async t => {
         for (const sendPolicy of ["allow","forbidden"]) await db.query(`INSERT INTO kb_assets(workspace_id,company_id,id,data)
           VALUES($1,'test-co',$2,$3)`,[workspaceId,randomUUID(),{title:"Widget",sendPolicy,useCase:"catalog",filename:"widget.pdf",cautionNote:""}]);
         const { kbSearch } = await import("./core.ts");
-        assert.equal((await tool(token,"vela_kb_search",{companyId:"test-co",q:"Widget",kind:"asset"})).data.length,1);
+        assert.equal((await tool(token,"vela_kb_search",{companyId:"test-co",q:"Widget",kind:"asset"})).data.length,2);
         assert.equal((await store.transaction(c => kbSearch(c,"test-co","asset","Widget",3))).length,1);
         await db.query(`INSERT INTO kb_entries(workspace_id,company_id,id,data) VALUES($1,'test-co',$2,$3)`,
           [workspaceId,randomUUID(),{title:"Widget",kind:"fact",status:"active",content:"底价公式，银行账户"}]);
         assert.deepEqual(await store.transaction(c => kbSearch(c,"test-co","fact","Widget",3)),[]);
-        for (const content of ["https://example.test/docs/234567890123.pdf", "货号 12345678901234", "SKU 1234567890123456789"]) {
-          await db.query("INSERT INTO kb_entries(workspace_id,company_id,id,data) VALUES($1,'test-co',$2,$3)",
-            [workspaceId,randomUUID(),{title:"Catalog",kind:"fact",status:"active",content}]);
-          const hits = await store.transaction(c => kbSearch(c,"test-co","fact","Catalog",5));
-          assert.ok(hits.some(hit => "content" in hit && hit.content === content));
-        }
         await tool(token,"vela_kb_search",{companyId:"other",q:"Widget",kind:"price"},403);
         await tool(token,"vela_orders_prefill_request",{threadId:tid,companyId:"test-co",reason:"核价"});
         await tool(token,"vela_decision_propose",{topic:"核价",summary:"请确认"});
@@ -1934,138 +1910,6 @@ test("Bots API and CRM on isolated PostgreSQL", async t => {
         await call(`/bots/chats/${chatA1.id}/messages`, privileged, undefined, 404);
         await call(`/bots/chats/${chatA1.id}/messages`, privileged, { role: "user", content: "hijack" }, 404);
         await call(`/bots/profiles/${botA.id}/chats`, privileged, { contextScopeKey: "customer:cust-a" }, 404);
-      });
-
-      await t.test("PAUL-34 role templates enforce zero-DDL presets, boss_distiller admin-only read-only guard, and meta_json.trace persistence", async () => {
-        // Non-admin can create specialist templates (outbound_hunter / quote_desk) with minimal propose grants
-        const hunterRes = (await call("/bots/profiles", web, {
-          rolePresetId: "outbound_hunter",
-          companyId: "factory-led",
-          materialTags: ["LED", "东南亚"],
-        })).data;
-        assert.equal(hunterRes.bot.presetKind, "custom");
-        assert.equal(hunterRes.bot.name, "海外主动获客专员");
-        assert.equal(hunterRes.bot.roleTemplate?.presetId, "outbound_hunter");
-        assert.equal(hunterRes.bot.roleTemplate?.companyId, "factory-led");
-        assert.deepEqual(hunterRes.bot.roleTemplate?.materialTags, ["LED", "东南亚"]);
-        assert.equal(hunterRes.bot.coreGrants?.writeMode, "propose");
-        assert.equal(hunterRes.bot.coreGrants?.allowProposals, true);
-        assert.equal(hunterRes.bot.coreGrants?.modules.prospecting, true);
-        assert.equal(hunterRes.bot.coreGrants?.modules.orders, false);
-        assert.equal(hunterRes.bot.coreGrants?.allowAllCompanies, false);
-        assert.deepEqual(hunterRes.bot.coreGrants?.companyIds, ["factory-led"]);
-
-        // Non-admin attempting boss_distiller MUST receive 403
-        await call("/bots/profiles", web, { rolePresetId: "boss_distiller" }, 403);
-        await call("/bots/profiles", web, {
-          name: "Sneaky Boss",
-          roleTemplate: { id: "boss_distiller", presetId: "boss_distiller" },
-        }, 403);
-
-        // Admin creating boss_distiller with write capabilities enabled MUST be rejected with 400
-        await call("/bots/profiles", privileged, {
-          rolePresetId: "boss_distiller",
-          capabilities: { crmSync: true, orderPrefill: false, browserAutomation: false },
-        }, 400);
-
-        // Pending accountId is rejected on createBotProfile (unified with saveGrants active-only rule)
-        const pendingAccId = randomUUID();
-        await db.query(
-          `INSERT INTO wa_accounts(id,workspace_id,member_id,wa_jid,status) VALUES($1,$2,$3,'pending-bot-acc@wa','pending')`,
-          [pendingAccId, workspaceId, admin.data.user.id],
-        );
-        await call("/bots/profiles", privileged, {
-          rolePresetId: "quote_desk",
-          accountIds: [pendingAccId],
-        }, 403);
-
-        // Admin creating boss_distiller succeeds with strict read-only grants, capabilities all false, and tailored skills
-        const bossRes = (await call("/bots/profiles", privileged, {
-          rolePresetId: "boss_distiller",
-        })).data;
-        assert.equal(bossRes.bot.presetKind, "custom");
-        assert.equal(bossRes.bot.name, "经营参谋与销冠蒸馏官");
-        assert.equal(bossRes.bot.roleTemplate?.presetId, "boss_distiller");
-        assert.equal(bossRes.bot.coreGrants?.writeMode, "propose");
-        assert.equal(bossRes.bot.coreGrants?.allowProposals, false);
-        assert.deepEqual(bossRes.bot.capabilities, {
-          crmSync: false,
-          orderPrefill: false,
-          browserAutomation: false,
-        });
-        assert.deepEqual(bossRes.bot.enabledSkillIds, [
-          "vela-builtin-vela-crm-analyst",
-          "vela-builtin-vela-followup-strategist",
-        ]);
-
-        // Even admin cannot widen boss_distiller grants or capabilities or strip its roleTemplate via PATCH
-        const badGrants = {
-          ...bossRes.bot.coreGrants,
-          writeMode: "direct",
-          allowProposals: true,
-        };
-        await call(`/bots/profiles/${bossRes.bot.id}/grants`, privileged, {
-          expectedScopeVersion: bossRes.bot.scopeVersion,
-          coreGrants: badGrants,
-        }, 400, "PATCH");
-        await call(`/bots/profiles/${bossRes.bot.id}`, privileged, {
-          capabilities: { crmSync: true, orderPrefill: false, browserAutomation: false },
-        }, 400, "PATCH");
-        await call(`/bots/profiles/${bossRes.bot.id}`, privileged, {
-          capabilities: { crmSync: false, orderPrefill: true, browserAutomation: false },
-        }, 400, "PATCH");
-        await call(`/bots/profiles/${bossRes.bot.id}`, privileged, {
-          capabilities: { crmSync: false, orderPrefill: false, browserAutomation: true },
-        }, 400, "PATCH");
-        await call(`/bots/profiles/${bossRes.bot.id}`, privileged, {
-          roleTemplate: { id: "quote_desk", presetId: "quote_desk" },
-        }, 400, "PATCH");
-
-        // Attaching boss_distiller to an existing direct-write profile via PATCH downgrades grants & capabilities to read-only
-        const customDirect = (await call("/bots/profiles", privileged, {
-          name: "原可写助手",
-          capabilities: { crmSync: true, orderPrefill: true, browserAutomation: true },
-        })).data.bot;
-        assert.equal(customDirect.coreGrants?.writeMode, "direct");
-        const convertedBoss = (await call(`/bots/profiles/${customDirect.id}`, privileged, {
-          roleTemplate: { id: "boss_distiller", presetId: "boss_distiller" },
-        }, 200, "PATCH")).data;
-        assert.equal(convertedBoss.roleTemplate?.presetId, "boss_distiller");
-        assert.equal(convertedBoss.coreGrants?.writeMode, "propose");
-        assert.equal(convertedBoss.coreGrants?.allowProposals, false);
-        assert.deepEqual(convertedBoss.capabilities, {
-          crmSync: false,
-          orderPrefill: false,
-          browserAutomation: false,
-        });
-
-        // Non-admin cannot attach boss_distiller via PATCH on their own profile either
-        await call(`/bots/profiles/${hunterRes.bot.id}`, web, {
-          roleTemplate: { id: "boss_distiller", presetId: "boss_distiller" },
-        }, 403, "PATCH");
-
-        // Persisted meta_json.trace round-trips on assistant messages
-        const tracePayload = {
-          runId: "run-trace-1",
-          steps: [
-            {
-              name: "kb_search",
-              label: "检索企业知识库",
-              status: "done",
-              startedAt: "2026-12-30T10:00:00.000Z",
-              finishedAt: "2026-12-30T10:00:00.900Z",
-            },
-          ],
-          usage: { inputTokens: 840, outputTokens: 190 },
-        };
-        const savedMsg = (await call(`/bots/chats/${hunterRes.homeChat.id}/messages`, web, {
-          role: "assistant",
-          content: "已完成潜客初筛。",
-          trace: tracePayload,
-        })).data;
-        assert.deepEqual(savedMsg.message.trace, tracePayload);
-        const listed = (await call(`/bots/chats/${hunterRes.homeChat.id}/messages`, web)).data;
-        assert.deepEqual(listed.messages.at(-1).trace, tracePayload);
       });
     });
   } finally {

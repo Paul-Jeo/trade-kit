@@ -2,7 +2,6 @@ import {useEffect, useRef, useState} from 'react';
 import {PencilSimple, SignOut, Trash} from '@phosphor-icons/react';
 import {Btn, Modal} from '../shared/ui';
 import {MAX_SLOT_ALIAS_LENGTH, type OrbitSlotItem} from './chat-orbit-rail';
-import type {CompanyOption} from './ChatAccountOnboardingModal';
 
 export interface SlotContextMenuState {
   item: OrbitSlotItem;
@@ -90,7 +89,7 @@ export function ChatSlotContextMenu({
         }}
       >
         <PencilSimple size={14} aria-hidden/>
-        <span>修改备注与归属</span>
+        <span>修改备注</span>
       </button>
 
       {canReset && (
@@ -132,23 +131,18 @@ export function ChatSlotContextMenu({
 
 export function ChatSlotRenameModal({
   target,
-  companies = [],
   onSave,
   onClose,
 }: {
   target: OrbitSlotItem | null;
-  companies?: readonly CompanyOption[];
-  onSave: (key: string, alias: string, companyId?: string | null, accountId?: string | null) => void;
+  onSave: (key: string, alias: string) => void;
   onClose: () => void;
 }) {
-  const showCompanyPicker = companies.length > 1;
   const [draft, setDraft] = useState(target?.alias ?? '');
-  const [companyId, setCompanyId] = useState(target?.companyId ?? '');
   const inputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     setDraft(target?.alias ?? '');
-    setCompanyId(target?.companyId ?? '');
     if (target) {
       queueMicrotask(() => inputRef.current?.focus());
     }
@@ -157,17 +151,12 @@ export function ChatSlotRenameModal({
   if (!target) return null;
 
   const submit = () => {
-    const resolvedCompany = showCompanyPicker
-      ? (companyId.trim() || null)
-      : target.companyId
-        ? target.companyId
-        : (companies[0]?.id ?? null);
-    onSave(target.key, draft, resolvedCompany, target.accountId);
+    onSave(target.key, draft);
     onClose();
   };
 
   return (
-    <Modal title="修改账号备注与归属" onClose={onClose}>
+    <Modal title="修改账号备注" onClose={onClose}>
       <form
         className="chat-slot-rename-form"
         onSubmit={event => {
@@ -175,23 +164,6 @@ export function ChatSlotRenameModal({
           submit();
         }}
       >
-        {showCompanyPicker && (
-          <label className="chat-slot-rename-field">
-            <span>归属工厂</span>
-            <select
-              value={companyId}
-              aria-label="归属工厂"
-              onChange={event => setCompanyId(event.target.value)}
-            >
-              <option value="">未指定</option>
-              {companies.map(item => (
-                <option key={item.id} value={item.id}>
-                  {item.name}
-                </option>
-              ))}
-            </select>
-          </label>
-        )}
         <label className="chat-slot-rename-field">
           <span>备注名</span>
           <input
@@ -210,7 +182,7 @@ export function ChatSlotRenameModal({
               quiet
               type="button"
               onClick={() => {
-                onSave(target.key, '', showCompanyPicker ? (companyId.trim() || null) : undefined, target.accountId);
+                onSave(target.key, '');
                 onClose();
               }}
             >

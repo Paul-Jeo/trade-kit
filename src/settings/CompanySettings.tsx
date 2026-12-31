@@ -12,9 +12,9 @@ import {Badge, Btn, Input} from '../shared/ui';
 import {SealPicker} from '../shared/SealPicker';
 import {phase6} from '../features';
 
-type TextKey = 'name' | 'address' | 'nameEn' | 'addressEn' | 'nameVi' | 'addressVi' | 'contact' | 'phone' | 'zalo' | 'whatsapp' | 'email' | 'registration' | 'partner' | 'partnerAddress';
+type TextKey = 'name' | 'address' | 'nameEn' | 'addressEn' | 'nameVi' | 'addressVi' | 'contact' | 'phone' | 'zalo' | 'email' | 'registration' | 'partner' | 'partnerAddress';
 const names: [TextKey, string, boolean?][] = [['name', '中文名称', true], ['address', '中文地址'], ['nameEn', '英文名称'], ['addressEn', '英文地址'], ['nameVi', '越南文名称'], ['addressVi', '越南文地址']];
-const contacts: [TextKey, string][] = [['contact', '联系人'], ['phone', '电话'], ['zalo', 'Zalo'], ['whatsapp', 'WhatsApp'], ['email', '电子邮箱'], ['registration', '统一社会信用代码 / 注册号']];
+const contacts: [TextKey, string][] = [['contact', '联系人'], ['phone', '电话'], ['zalo', 'Zalo'], ['email', '电子邮箱'], ['registration', '统一社会信用代码 / 注册号']];
 const bankPairs: [keyof BankInfo, string][] = [['beneficiary', '收款人户名'], ['account', '银行账号'], ['bank', '开户银行'], ['swift', 'SWIFT']];
 export const editNotice = '修改后只影响以后新建的订单，已有订单不变。';
 
@@ -43,10 +43,7 @@ export function CompanyEditor({initial, onSave, onCancel, title}: {initial: Comp
     try { if (await onSave(structuredClone(draft))) baseline.current = JSON.stringify(draft); else showError('还没有保存成功，请先处理页面上方的提示。'); }
     finally { setBusy(false); }
   }
-  const text = ([key, label, required]: [TextKey, string, boolean?]) => <Input key={key} label={label} required={required} value={draft[key] ?? ''} onChange={v => edit(p => {
-    if (key === 'whatsapp') { if (v) p.whatsapp = v; else delete p.whatsapp; }
-    else p[key] = v;
-  })}/>;
+  const text = ([key, label, required]: [TextKey, string, boolean?]) => <Input key={key} label={label} required={required} value={draft[key]} onChange={v => edit(p => { p[key] = v; })}/>;
 
   return (
     <section className="panel company-editor">
@@ -97,12 +94,9 @@ export function CompanyEditor({initial, onSave, onCancel, title}: {initial: Comp
             <div className="form-grid two">
               <Input className="span-2" label="账号名称" required value={bank.name} onChange={v => edit(p => { p.banks![index].name = v; })}/>
               {bankPairs.map(([key, label]) => (
-                <Input key={key} label={label} value={bank[key] ?? ''} onChange={v => edit(p => { p.banks![index][key] = v; })}/>
+                <Input key={key} label={label} value={bank[key]} onChange={v => edit(p => { p.banks![index][key] = v; })}/>
               ))}
               <Input className="span-2" label="银行地址" value={bank.bankAddress} onChange={v => edit(p => { p.banks![index].bankAddress = v; })}/>
-              <Input className="span-2" label="收款人地址（选填）" value={bank.beneficiaryAddress ?? ''} onChange={v => edit(p => {
-                if (v) p.banks![index].beneficiaryAddress = v; else delete p.banks![index].beneficiaryAddress;
-              })}/>
             </div>
           </div>
         )) : <p className="st-empty-note">暂未添加收款账号。</p>}

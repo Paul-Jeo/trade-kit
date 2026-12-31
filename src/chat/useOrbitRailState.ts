@@ -1,15 +1,11 @@
 import {useCallback, useEffect, useState} from 'react';
-import type {DesktopLiveViewSummary, DesktopSyncStatus, TradeKitDesktopBridge} from '../chat-desktop-bridge.ts';
-import type {ChatPlatform, WaAccount} from '../chat-types.ts';
+import type {TradeKitDesktopBridge} from '../chat-desktop-bridge.ts';
 import {
   loadOrbitRailPrefs,
-  reconcileOrbitPrefsFromAccounts,
   removeSlotMetadata,
   reorderOrbitSlotKeys,
   saveOrbitRailPrefs,
   setSlotAlias,
-  setSlotCompanyId,
-  setSlotPendingSync,
   type OrbitRailPrefs,
 } from './chat-orbit-rail.ts';
 
@@ -19,7 +15,6 @@ export function useOrbitRailState(bridge: TradeKitDesktopBridge | null) {
   const commit = useCallback((updater: (prev: OrbitRailPrefs) => OrbitRailPrefs) => {
     setOrbitPrefs(prev => {
       const next = updater(prev);
-      if (next === prev) return prev;
       saveOrbitRailPrefs(next);
       return next;
     });
@@ -51,38 +46,8 @@ export function useOrbitRailState(bridge: TradeKitDesktopBridge | null) {
   );
 
   const renameSlot = useCallback(
-    (key: string, alias: string, companyId?: string | null, options?: {pending?: boolean}) => {
-      commit(prev => {
-        const aliases = setSlotAlias(prev.aliases, key, alias);
-        const companyIds = companyId === undefined ? prev.companyIds : setSlotCompanyId(prev.companyIds, key, companyId);
-        let pendingSync = prev.pendingSync;
-        if (options?.pending === true) {
-          pendingSync = setSlotPendingSync(pendingSync, key, {
-            alias: true,
-            ...(companyId !== undefined ? {companyId: true} : {}),
-          });
-        } else if (options?.pending === false) {
-          pendingSync = setSlotPendingSync(pendingSync, key, null);
-        }
-        return {
-          ...prev,
-          aliases,
-          ...(companyIds ? {companyIds} : {companyIds: undefined}),
-          ...(pendingSync ? {pendingSync} : {pendingSync: undefined}),
-        };
-      });
-    },
-    [commit],
-  );
-
-  const reconcileWithAccounts = useCallback(
-    (input: {
-      accounts: readonly WaAccount[];
-      liveViews?: readonly DesktopLiveViewSummary[];
-      activePlatform?: ChatPlatform;
-      desktopStatus?: DesktopSyncStatus | null;
-    }) => {
-      commit(prev => reconcileOrbitPrefsFromAccounts({prefs: prev, ...input}));
+    (key: string, alias: string) => {
+      commit(prev => ({...prev, aliases: setSlotAlias(prev.aliases, key, alias)}));
     },
     [commit],
   );
@@ -97,13 +62,9 @@ export function useOrbitRailState(bridge: TradeKitDesktopBridge | null) {
   useEffect(() => {
     if (!bridge || typeof bridge.syncSlotMetadata !== 'function') return;
     void bridge
-      .syncSlotMetadata({
-        aliases: orbitPrefs.aliases,
-        ...(orbitPrefs.companyIds ? {companyIds: orbitPrefs.companyIds} : {}),
-        order: orbitPrefs.slotOrder,
-      })
+      .syncSlotMetadata({aliases: orbitPrefs.aliases, order: orbitPrefs.slotOrder})
       .catch(() => {});
-  }, [bridge, orbitPrefs.aliases, orbitPrefs.companyIds, orbitPrefs.slotOrder]);
+  }, [bridge, orbitPrefs.aliases, orbitPrefs.slotOrder]);
 
   return {
     orbitPrefs,
@@ -112,7 +73,6 @@ export function useOrbitRailState(bridge: TradeKitDesktopBridge | null) {
     toggleUnreadOnly,
     reorderSlots,
     renameSlot,
-    reconcileWithAccounts,
     cleanupSlot,
   };
 }

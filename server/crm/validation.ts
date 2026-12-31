@@ -61,13 +61,11 @@ function validateCommand(user: User, command: unknown) {
       id(command.customerId);
       const patch = command.patch;
       object(patch, ["tier","archivedAt","doNotContact","owner","nextFollowup","nextAction","cityPort",
-        "cycle","cycleDays","needs","latestSummary","legacySilentActivate","stageNeedsConfirm"]);
+        "cycle","needs","latestSummary","legacySilentActivate","stageNeedsConfirm"]);
       if (!Object.keys(patch).length) invalid();
       for (const [k, v] of Object.entries(patch)) {
         if (["legacySilentActivate","stageNeedsConfirm","doNotContact"].includes(k)) {
           if (typeof v !== "boolean") invalid();
-        } else if (k === "cycleDays") {
-          if (v !== null && (typeof v !== "number" || !Number.isInteger(v) || v < 1 || v > 2147483647)) invalid();
         } else if (v !== null) {
           if (!text(v)) invalid();
           if (k === "tier") choice(v, CRM_ACTIVE_TIERS);
@@ -80,12 +78,11 @@ function validateCommand(user: User, command: unknown) {
     case "save_opportunity": {
       object(command, ["kind","opportunity"]);
       const o = command.opportunity;
-      object(o, ["id","customerId","title","isPrimary","stage","stageEnteredAt","status","pausedResumeDate","wonAt","wonBasis",
+      object(o, ["id","customerId","title","isPrimary","stage","status","pausedResumeDate","wonAt","wonBasis",
         "historicalWon","lostAt","lostFromStage","lossReasonTagIds","linkedOrderIds","version","nextFollowup","nextAction"]);
       id(o.id); id(o.customerId); id(o.title);
       version(o.version);
       choice(o.stage, CRM_OPPORTUNITY_STAGES);
-      if (o.stageEnteredAt != null && !isCrmInstant(id(o.stageEnteredAt))) invalid();
       choice(o.status, CRM_OPPORTUNITY_STATUSES);
       if (typeof o.isPrimary !== "boolean" || typeof o.historicalWon !== "boolean") invalid();
       if (o.wonBasis !== undefined) choice(o.wonBasis, ["order","manual","legacy"]);

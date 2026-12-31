@@ -12,7 +12,7 @@ import type {
   ChatThread,
 } from '../chat-types.ts';
 import {languageNames, languages} from '../companies.ts';
-import {CUSTOMER_CURRENCIES, currencyNames, type Language} from '../domain.ts';
+import {currencyNames, type Language} from '../domain.ts';
 import type {SuggestionWriteRecord} from './chat-client.ts';
 import type {ThreadWriteRecord} from './chat-state.ts';
 import {countCodePoints} from './chat-utils.ts';
@@ -30,7 +30,7 @@ export const QUICK_CUSTOMER_LANGUAGE_OPTIONS: ReadonlyArray<{
 export const QUICK_CUSTOMER_CURRENCY_OPTIONS: ReadonlyArray<{
   code: string;
   label: string;
-}> = CUSTOMER_CURRENCIES.map(code => ({code, label: currencyNames[code]}));
+}> = Object.entries(currencyNames).map(([code, label]) => ({code, label}));
 
 export interface SuggestionGenerateOptions {
   intentOverride?: string;
@@ -284,18 +284,13 @@ export function finishSuggestionGenerationSuccess(
   store: SuggestionDraftStore,
   params: {
     threadId: string;
-    activeThreadId?: string | null;
+    activeThreadId: string | null;
     requestVersion: number;
     suggestion: ChatSuggestionRecord;
   },
 ): SuggestionDraftStore {
   const {threadId, activeThreadId, requestVersion, suggestion} = params;
-  if (
-    (activeThreadId !== undefined && threadId !== activeThreadId) ||
-    suggestion.threadId !== threadId
-  ) {
-    return store;
-  }
+  if (threadId !== activeThreadId || suggestion.threadId !== threadId) return store;
   const prev = store[threadId];
   if (
     !prev ||
@@ -326,14 +321,14 @@ export function finishSuggestionGenerationError(
   store: SuggestionDraftStore,
   params: {
     threadId: string;
-    activeThreadId?: string | null;
+    activeThreadId: string | null;
     requestVersion: number;
     error: string;
     errorStatus?: number | null;
   },
 ): SuggestionDraftStore {
   const {threadId, activeThreadId, requestVersion, error, errorStatus = null} = params;
-  if (activeThreadId !== undefined && threadId !== activeThreadId) return store;
+  if (threadId !== activeThreadId) return store;
   const prev = store[threadId];
   if (
     !prev ||
