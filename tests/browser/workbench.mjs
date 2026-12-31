@@ -7979,8 +7979,9 @@ test('Library subpages (/library, /glossary, /knowledge) share --paper-stage bac
           sheetWidth: Math.round(sheetRect.width),
           leftGap: Math.round(sheetRect.left - mainRect.left),
           rightGap: Math.round(mainRect.right - sheetRect.right),
-          innerBorderTop: innerStyle?.borderTopWidth ?? '0px',
-          innerShadow: innerStyle?.boxShadow ?? 'none',
+          innerPresent: Boolean(innerEl),
+          innerBorderTop: innerStyle ? innerStyle.borderTopWidth : null,
+          innerShadow: innerStyle ? innerStyle.boxShadow : null,
           overflowX: document.documentElement.scrollWidth - document.documentElement.clientWidth,
         };
       }, {sel: target.selector, innerSel: target.innerSelector});
@@ -7992,6 +7993,7 @@ test('Library subpages (/library, /glossary, /knowledge) share --paper-stage bac
         Math.abs(metrics.leftGap - metrics.rightGap) <= 2,
         `${target.path} (${scheme}): sheet must be centered (left=${metrics.leftGap}, right=${metrics.rightGap})`,
       );
+      assert.equal(metrics.innerPresent, true, `${target.path} (${scheme}): inner container ${target.innerSelector} must exist`);
       assert.equal(metrics.innerBorderTop, '0px', `${target.path} (${scheme}): inner container must not draw nested card border`);
       assert.equal(metrics.innerShadow, 'none', `${target.path} (${scheme}): inner container must not draw nested shadow`);
       assert.equal(metrics.overflowX, 0, `${target.path} (${scheme}): must have 0 horizontal overflow`);

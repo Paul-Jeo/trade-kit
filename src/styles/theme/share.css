@@ -102,10 +102,13 @@
 .share-terms { margin-top: 20px; padding-top: 16px; border-top: 1px solid #e3e8ee; }
 .share-terms h2 { margin: 0 0 8px; font-size: 13px; color: #0d253d; }
 
-@media (max-width: 640px) {
+@media (max-width: 760px) {
   .share-screen { background: var(--surface); padding: 0 0 32px; }
   .share-topbar { padding: 12px 16px 0; }
-  .share-paper { border: 0; border-radius: 0; box-shadow: none; padding: 16px; }
+  .share-paper,
+  .share-state-box { max-width: none; margin: 0; border: 0; border-radius: 0; box-shadow: none; padding: 16px; }
+}
+@media (max-width: 640px) {
   .share-paper-head { flex-direction: column; gap: 12px; }
   .share-doc-meta { text-align: left; }
   .share-party-grid { grid-template-columns: 1fr; gap: 14px; }
