@@ -1,6 +1,24 @@
 import {useEffect, useMemo, useRef, useState, type RefObject} from 'react';
-import {Pause, Play, WarningCircle} from '@phosphor-icons/react';
-import {RecentAutomation} from './RecentAutomation';
+import {Link} from 'react-router-dom';
+import {
+  ArrowSquareOut,
+  CaretDown,
+  CaretUp,
+  ChatCircleText,
+  Check,
+  Clock,
+  FileText,
+  NotePencil,
+  PaperPlaneTilt,
+  Pause,
+  Play,
+  Quotes,
+  Sparkle,
+  WarningCircle,
+  X,
+} from '@phosphor-icons/react';
+import {RecentAutomation, customerDetailUrl, threadChatUrl} from './RecentAutomation';
+import {CRM_STAGE_LABELS} from '../crm-domain';
 import type {
   BotCrmUpdate,
   BotDecisionRecord,
@@ -23,6 +41,7 @@ import {
   updateBotReplyDraftText,
 } from '../shared/bots-client';
 import {readableError} from '../shared/ui-errors';
+import {extractProfileHintEntries, formatAutoSendCountdown, formatRelativeBotTime} from './bots-layout';
 import {
   computeNeedsYouCounts,
   crmReviewCardKey,
@@ -30,14 +49,6 @@ import {
   type NeedsYouFilter,
   type ReplyDraftView,
 } from './needs-you-helpers';
-import {
-  NeedsYouCrmReviewCard,
-  NeedsYouExtraPrefillCard,
-  NeedsYouPrefillCard,
-  NeedsYouSilentHintsBar,
-} from './NeedsYouCrmPrefillCards';
-import {NeedsYouApprovedPlanCard, NeedsYouDecisionCard} from './NeedsYouDecisionCard';
-import {NeedsYouReplyDraftCard, type NeedsYouDraftEditState} from './NeedsYouReplyDraftCard';
 
 export interface NeedsYouAutoSendControl {
   paused: boolean;
@@ -124,7 +135,9 @@ export function NeedsYou({
   const [cardErrors, setCardErrors] = useState<Record<string, string>>({});
   const [dismissedKeys, setDismissedKeys] = useState<ReadonlySet<string>>(() => new Set());
   const [approvedPlans, setApprovedPlans] = useState<BotOrchestrationPlan[]>([]);
-  const [editingDrafts, setEditingDrafts] = useState<Record<string, NeedsYouDraftEditState>>({});
+  const [editingDrafts, setEditingDrafts] = useState<
+    Record<string, {text: string; zhReference: string; saving: boolean}>
+  >({});
   const opIdsRef = useRef<Map<string, string>>(new Map());
   const cardRefs = useRef<Map<string, HTMLElement>>(new Map());
 
@@ -505,14 +518,52 @@ export function NeedsYou({
       )}
 
       {showCrm && silentHints.length > 0 && (
-        <NeedsYouSilentHintsBar
-          silentHints={silentHints}
-          expanded={silentExpanded}
-          browserAutomationEnabled={browserAutomationEnabled}
-          generatingSilentDrafts={generatingSilentDrafts}
-          onToggleExpanded={() => setSilentExpanded(prev => !prev)}
-          onGenerateSilentDrafts={onGenerateSilentDrafts}
-        />
+        <div className="bots-ny-silent-wrap">
+          <div className="bots-ny-silent-bar">
+            <button
+              type="button"
+              className="bots-ny-silent-toggle"
+              aria-expanded={silentExpanded}
+              onClick={() => setSilentExpanded(prev => !prev)}
+            >
+              <span>
+                沉默客户 <span className="bot-tabular">{silentHints.length}</span> 位待激活
+              </span>
+              {silentExpanded ? <CaretUp size={12} aria-hidden="true"/> : <CaretDown size={12} aria-hidden="true"/>}
+            </button>
+            {browserAutomationEnabled && onGenerateSilentDrafts && (
+              <button
+                type="button"
+                className="btn bots-ny-silent-btn"
+                disabled={generatingSilentDrafts}
+                onClick={() => void onGenerateSilentDrafts()}
+              >
+                {generatingSilentDrafts ? '生成中…' : '批量生草稿'}
+              </button>
+            )}
+          </div>
+          {silentExpanded && (
+            <ul className="bots-ny-silent-list">
+              {silentHints.map(hint => (
+                <li key={hint.id} className="bots-ny-silent-item">
+                  <span className="bots-ny-silent-copy">
+                    <strong>{hint.customerName}</strong>
+                    {hint.reason && <span className="bots-ny-silent-reason"> · {hint.reason}</span>}
+                  </span>
+                  {hint.platform && hint.threadId ? (
+                    <Link className="bots-item-link" to={threadChatUrl(hint.platform, hint.threadId)}>
+                      去聊
+                    </Link>
+                  ) : (
+                    <Link className="bots-item-link" to={customerDetailUrl(hint.customerId)}>
+                      查看
+                    </Link>
+                  )}
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
       )}
 
       {loadError && (
@@ -537,138 +588,492 @@ export function NeedsYou({
         <div className="bots-items-list">
           {showReply &&
             replyDrafts.map(draft => {
+              const busy = Boolean(busyKeys[draft.key]);
               const editing = editingDrafts[draft.key] ?? null;
-              const primaryBtnClass = !editing ? takePrimaryClass() : 'btn';
-              return (
-                <NeedsYouReplyDraftCard
-                  key={draft.key}
-                  draft={draft}
-                  cardRef={setCardRef(draft.key)}
-                  busy={Boolean(busyKeys[draft.key])}
-                  editing={editing}
-                  errorMessage={cardErrors[draft.key]}
-                  highlighted={highlightedItemKey === draft.key || highlightedItemKey === draft.reminderId}
-                  proactive={proactiveKeys.has(draft.key)}
-                  desktopAvailable={desktopAvailable}
-                  nowMs={nowMs}
-                  primaryBtnClass={primaryBtnClass}
-                  onStartEdit={() =>
-                    setEditingDrafts(prev => ({
-                      ...prev,
-                      [draft.key]: {
-                        text: draft.draftText,
-                        zhReference: draft.zhReference,
-                        saving: false,
-                      },
-                    }))
-                  }
-                  onChangeEditText={text =>
-                    setEditingDrafts(prev => {
-                      const current = prev[draft.key];
-                      return current ? {...prev, [draft.key]: {...current, text}} : prev;
-                    })
-                  }
-                  onCancelEdit={() =>
-                    setEditingDrafts(prev => {
-                      const next = {...prev};
-                      delete next[draft.key];
-                      return next;
-                    })
-                  }
-                  onSaveEdit={() => void handleSaveDraftEdit(draft)}
-                  onSendNow={() => void handleSendDraftNow(draft)}
-                  onMarkRead={() =>
-                    void handleMarkReplyDraft(draft.sourceKind, draft.key, draft.sourceVersion, 'read')
-                  }
-                  onReject={() =>
-                    void handleMarkReplyDraft(
-                      draft.sourceKind,
-                      draft.key,
-                      draft.sourceVersion,
-                      'reject',
-                      draft.autoSendEligible,
+              const errMsg = cardErrors[draft.key];
+              const highlighted = highlightedItemKey === draft.key || highlightedItemKey === draft.reminderId;
+              const chatHref =
+                draft.platform && draft.threadId
+                  ? threadChatUrl(
+                      draft.platform,
+                      draft.threadId,
+                      draft.sourceKind === 'reply_reminder' ? draft.reminderId : undefined,
                     )
-                  }
-                />
+                  : '/chat';
+              const isSilentOutbox = draft.sourceKind === 'silent_outbox';
+              const proactive = proactiveKeys.has(draft.key);
+              const isUnconfirmed =
+                draft.autoSendStatus === 'dispatched_unconfirmed' || draft.autoSendStatus === 'unknown';
+              const isBlockedRisk = draft.autoSendStatus === 'blocked_risk';
+              const countdownTarget = draft.scheduledSendAt ?? draft.dueAt;
+              const countdownText =
+                draft.autoSendEligible && countdownTarget
+                  ? formatAutoSendCountdown(countdownTarget, nowMs)
+                  : null;
+              const canSendNow = Boolean(
+                !proactive &&
+                desktopAvailable &&
+                draft.platform === 'whatsapp' &&
+                draft.accountId &&
+                draft.draftText.trim() &&
+                !isUnconfirmed &&
+                !editing,
+              );
+              return (
+                <article
+                  key={draft.key}
+                  ref={setCardRef(draft.key)}
+                  className={`bots-item-card bots-ny-card is-reply${highlighted ? ' is-highlighted' : ''}`}
+                >
+                  <div className="bots-item-top">
+                    <span className={`bots-item-badge${isSilentOutbox ? '' : ' is-warn'}`}>
+                      <ChatCircleText size={12} aria-hidden="true"/>
+                      <span>{proactive ? '主动跟进' : isSilentOutbox ? '沉默激活' : '超时未回'}</span>
+                    </span>
+                    {countdownText ? (
+                      <span className="bots-ny-countdown bot-tabular">
+                        <Clock size={11} aria-hidden="true"/>
+                        <span>{countdownText}</span>
+                      </span>
+                    ) : (
+                      <span className="bots-ny-meta bot-tabular">{proactive ? '待确认' : draft.overdueLabel}</span>
+                    )}
+                  </div>
+
+                  <strong className="bots-item-title">
+                    {draft.customerName}
+                    {draft.peerName && draft.peerName !== draft.customerName && (
+                      <span className="bots-ny-subname"> · {draft.peerName}</span>
+                    )}
+                  </strong>
+
+                  {isUnconfirmed && (
+                    <div className="bots-ny-status-banner is-warn" role="alert">
+                      <WarningCircle size={13} aria-hidden="true"/>
+                      <span>
+                        已派发按键但未确认发出，请前往聊天核对（已停止自动重试）
+                        {draft.autoSendReason ? `：${draft.autoSendReason}` : ''}
+                      </span>
+                    </div>
+                  )}
+
+                  {!isUnconfirmed && isBlockedRisk && (
+                    <div className="bots-ny-status-banner is-warn" role="status">
+                      <WarningCircle size={13} aria-hidden="true"/>
+                      <span>
+                        触发价格或收款等商业敏感词，已转人工确认（不会自动发送）
+                        {draft.autoSendReason ? `：${draft.autoSendReason}` : ''}
+                      </span>
+                    </div>
+                  )}
+
+                  {editing ? (
+                    <div className="bots-ny-draft-edit-wrap">
+                      <textarea
+                        className="bots-ny-draft-editor"
+                        rows={3}
+                        value={editing.text}
+                        disabled={editing.saving}
+                        aria-label="编辑回复草稿正文"
+                        onChange={e =>
+                          setEditingDrafts(prev => ({
+                            ...prev,
+                            [draft.key]: {...editing, text: e.target.value},
+                          }))
+                        }
+                      />
+                      {editing.zhReference && (
+                        <p className="bots-ny-draft-zh">中文对照：{editing.zhReference}</p>
+                      )}
+                      <div className="bots-item-actions">
+                        <button
+                          type="button"
+                          className="btn primary"
+                          disabled={editing.saving}
+                          onClick={() => void handleSaveDraftEdit(draft)}
+                        >
+                          <Check size={12} aria-hidden="true"/>
+                          <span>{editing.saving ? '保存中…' : '保存草稿'}</span>
+                        </button>
+                        <button
+                          type="button"
+                          className="btn quiet"
+                          disabled={editing.saving}
+                          onClick={() =>
+                            setEditingDrafts(prev => {
+                              const next = {...prev};
+                              delete next[draft.key];
+                              return next;
+                            })
+                          }
+                        >
+                          取消
+                        </button>
+                      </div>
+                    </div>
+                  ) : (
+                    draft.draftText && (
+                      <div className="bots-ny-draft-box">
+                        <p className="bots-ny-draft-foreign">{draft.draftText}</p>
+                        {draft.zhReference && (
+                          <p className="bots-ny-draft-zh">中文对照：{draft.zhReference}</p>
+                        )}
+                      </div>
+                    )
+                  )}
+
+                  {draft.riskLabels.length > 0 && (
+                    <div className="bots-ny-risks">
+                      {draft.riskLabels.map(label => (
+                        <span key={label} className="bots-ny-risk-pill">
+                          <WarningCircle size={11} aria-hidden="true"/>
+                          <span>{label}</span>
+                        </span>
+                      ))}
+                    </div>
+                  )}
+
+                  {errMsg && (
+                    <p className="bots-ny-card-err" role="alert">
+                      <WarningCircle size={12} aria-hidden="true"/>
+                      <span>{errMsg}</span>
+                    </p>
+                  )}
+
+                  {!editing && (
+                    <div className="bots-item-actions">
+                      {canSendNow && (
+                        <button
+                          type="button"
+                          className={takePrimaryClass()}
+                          disabled={busy}
+                          onClick={() => void handleSendDraftNow(draft)}
+                        >
+                          <PaperPlaneTilt size={12} aria-hidden="true"/>
+                          <span>{busy ? '发送中…' : '立即发送'}</span>
+                        </button>
+                      )}
+                      {!proactive && <button
+                        type="button"
+                        className="btn"
+                        disabled={busy}
+                        onClick={() =>
+                          setEditingDrafts(prev => ({
+                            ...prev,
+                            [draft.key]: {
+                              text: draft.draftText,
+                              zhReference: draft.zhReference,
+                              saving: false,
+                            },
+                          }))
+                        }
+                      >
+                        <NotePencil size={12} aria-hidden="true"/>
+                        <span>编辑草稿</span>
+                      </button>}
+                      <Link
+                        className={canSendNow ? 'btn quiet' : takePrimaryClass()}
+                        to={chatHref}
+                        onClick={() =>
+                          void handleMarkReplyDraft(draft.sourceKind, draft.key, draft.sourceVersion, 'read')
+                        }
+                      >
+                        <span>打开聊天</span>
+                        <ArrowSquareOut size={12} aria-hidden="true"/>
+                      </Link>
+                      <button
+                        type="button"
+                        className="btn quiet"
+                        disabled={busy}
+                        onClick={() =>
+                          void handleMarkReplyDraft(
+                            draft.sourceKind,
+                            draft.key,
+                            draft.sourceVersion,
+                            'reject',
+                            draft.autoSendEligible,
+                          )
+                        }
+                      >
+                        {busy ? '处理中…' : draft.autoSendEligible ? '取消自动发' : '忽略'}
+                      </button>
+                    </div>
+                  )}
+                </article>
               );
             })}
 
           {showDecision &&
             decisionViews.map(dec => {
-              const primaryBtnClass = dec.detailsLoaded ? takePrimaryClass() : 'btn';
+              const busy = Boolean(busyKeys[dec.key]);
+              const errMsg = cardErrors[dec.key];
+              const highlighted = highlightedItemKey === dec.key || highlightedItemKey === dec.id;
               return (
-                <NeedsYouDecisionCard
+                <article
                   key={dec.key}
-                  decision={dec}
-                  cardRef={setCardRef(dec.key)}
-                  busy={Boolean(busyKeys[dec.key])}
-                  errorMessage={cardErrors[dec.key]}
-                  highlighted={highlightedItemKey === dec.key || highlightedItemKey === dec.id}
-                  nowMs={nowMs}
-                  primaryBtnClass={primaryBtnClass}
-                  onRefresh={() => void onRefresh()}
-                  onApprove={() =>
-                    void handleResolveDecision(dec.id, dec.kind, dec.key, dec.version, 'approve', dec.planId)
-                  }
-                  onReject={() =>
-                    void handleResolveDecision(dec.id, dec.kind, dec.key, dec.version, 'reject', dec.planId)
-                  }
-                />
+                  ref={setCardRef(dec.key)}
+                  className={`bots-item-card bots-ny-card is-decision${highlighted ? ' is-highlighted' : ''}`}
+                >
+                  <div className="bots-item-top">
+                    <span className={`bots-item-badge${dec.severity === 'high' ? ' is-danger' : dec.severity === 'warn' ? ' is-warn' : ''}`}>
+                      <Sparkle size={12} aria-hidden="true"/>
+                      <span>{dec.kindLabel}</span>
+                    </span>
+                    <span className="bots-ny-meta bot-tabular">
+                      {formatRelativeBotTime(dec.occurredAt, nowMs)}
+                    </span>
+                  </div>
+
+                  <strong className="bots-item-title">{dec.title}</strong>
+                  {dec.reason && dec.reason !== dec.title && (
+                    <p className="bots-item-desc">{dec.reason}</p>
+                  )}
+
+                  {dec.lines.length > 0 && (
+                    <ul className="bots-ny-change-list">
+                      {dec.lines.map((line, idx) => (
+                        <li key={`${line.label}-${idx}`}>
+                          <span className="bots-ny-change-tag">{line.label}</span>
+                          <span>{line.detail}</span>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+
+                  {dec.kind === 'memory_tidy' && dec.proposedMemory !== undefined && (
+                    <details className="bots-conflict-details">
+                      <summary>核对拟写入记忆差异与全文（{dec.proposedMemory.length} 字）</summary>
+                      {dec.memoryDiff && dec.memoryDiff.some(d => d.type !== 'same') && (
+                        <div className="bots-diff-view">
+                          {dec.memoryDiff
+                            .filter(d => d.type !== 'same')
+                            .slice(0, 60)
+                            .map((line, i) => (
+                              <div key={i} className={`bots-diff-line is-${line.type}`}>
+                                {line.type === 'add' ? '+ ' : '- '}
+                                {line.text}
+                              </div>
+                            ))}
+                        </div>
+                      )}
+                      <pre className="bots-conflict-pre">{dec.proposedMemory}</pre>
+                    </details>
+                  )}
+
+                  {!dec.detailsLoaded && (
+                    <p className="bots-ny-card-err" role="alert">
+                      <WarningCircle size={12} aria-hidden="true"/>
+                      <span>未能加载完整变更详情，请先重新加载核对后再批准。</span>
+                    </p>
+                  )}
+
+                  {dec.evidenceQuotes.length > 0 && (
+                    <div className="bots-ny-evidence">
+                      {dec.evidenceQuotes.map((q, idx) => (
+                        <p key={idx} className="bots-ny-quote">
+                          <Quotes size={11} aria-hidden="true"/>
+                          <span>{q}</span>
+                        </p>
+                      ))}
+                    </div>
+                  )}
+
+                  {errMsg && (
+                    <p className="bots-ny-card-err" role="alert">
+                      <WarningCircle size={12} aria-hidden="true"/>
+                      <span>{errMsg}</span>
+                    </p>
+                  )}
+
+                  <div className="bots-item-actions">
+                    {!dec.detailsLoaded ? (
+                      <button
+                        type="button"
+                        className="btn"
+                        disabled={busy}
+                        onClick={() => void onRefresh()}
+                      >
+                        重新加载详情
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        className={takePrimaryClass()}
+                        disabled={busy}
+                        onClick={() => void handleResolveDecision(dec.id, dec.kind, dec.key, dec.version, 'approve', dec.planId)}
+                      >
+                        <Check size={12} aria-hidden="true"/>
+                        <span>
+                          {busy
+                            ? '执行中…'
+                            : dec.planId
+                              ? '核准计划'
+                              : dec.kind === 'decision_propose'
+                                ? '已知悉确认'
+                                : '批准执行'}
+                        </span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className="btn quiet"
+                      disabled={busy}
+                      onClick={() => void handleResolveDecision(dec.id, dec.kind, dec.key, dec.version, 'reject', dec.planId)}
+                    >
+                      <X size={12} aria-hidden="true"/>
+                      <span>{dec.planId ? '驳回' : '忽略'}</span>
+                    </button>
+                  </div>
+                </article>
               );
             })}
 
-          {showDecision &&
-            approvedPlans.map(plan => {
-              const cardKey = `plan:${plan.id}`;
-              return (
-                <NeedsYouApprovedPlanCard
-                  key={cardKey}
-                  plan={plan}
-                  busy={Boolean(busyKeys[cardKey])}
-                  errorMessage={cardErrors[cardKey]}
-                  primaryBtnClass={takePrimaryClass()}
-                  onExecute={() => void handleExecuteApprovedPlan(plan)}
-                />
-              );
-            })}
+          {showDecision && approvedPlans.map(plan => {
+            const cardKey = `plan:${plan.id}`;
+            const busy = Boolean(busyKeys[cardKey]);
+            const errMsg = cardErrors[cardKey];
+            return (
+              <article key={cardKey} className="bots-item-card bots-ny-card is-decision">
+                <div className="bots-item-top">
+                  <span className="bots-item-badge"><Play size={12} aria-hidden="true"/><span>计划已核准</span></span>
+                  <span className="bots-ny-meta bot-tabular">共 {plan.steps.length} 步</span>
+                </div>
+                <strong className="bots-item-title">{plan.goal}</strong>
+                {errMsg && <p className="bots-ny-card-err" role="alert"><WarningCircle size={12} aria-hidden="true"/><span>{errMsg}</span></p>}
+                <div className="bots-item-actions">
+                  <button type="button" className={takePrimaryClass()} disabled={busy} onClick={() => void handleExecuteApprovedPlan(plan)}>
+                    <Play size={12} aria-hidden="true"/><span>{busy ? '执行中…' : '立即执行'}</span>
+                  </button>
+                </div>
+              </article>
+            );
+          })}
 
           {showPrefill &&
             prefills.map(proposal => {
               const cardKey = `order_prefill:${proposal.runId}`;
+              const highlighted = highlightedItemKey === cardKey || highlightedItemKey === proposal.runId;
               return (
-                <NeedsYouPrefillCard
+                <article
                   key={proposal.runId}
-                  proposal={proposal}
-                  cardRef={setCardRef(cardKey)}
-                  highlighted={highlightedItemKey === cardKey || highlightedItemKey === proposal.runId}
-                />
+                  ref={setCardRef(cardKey)}
+                  className={`bots-item-card${highlighted ? ' is-highlighted' : ''}`}
+                >
+                  <div className="bots-item-top">
+                    <span className="bots-item-badge">
+                      <FileText size={12} aria-hidden="true"/>
+                      <span>报价预填</span>
+                    </span>
+                    <Link
+                      className="bots-item-link"
+                      to={`/bots/prefill/${encodeURIComponent(proposal.runId)}`}
+                    >
+                      <span>去核对</span>
+                      <ArrowSquareOut size={12} aria-hidden="true"/>
+                    </Link>
+                  </div>
+                  <strong className="bots-item-title">{proposal.customerName || proposal.peerName}</strong>
+                  <p className="bots-item-desc">
+                    {proposal.payload?.items?.length
+                      ? `提取到 ${proposal.payload.items.length} 行产品，确认后新建报价单`
+                      : '点击查看预填详情'}
+                  </p>
+                </article>
               );
             })}
 
           {showPrefill &&
-            extraPrefillItems.map(item => (
-              <NeedsYouExtraPrefillCard
-                key={item.key}
-                item={item}
-                cardRef={setCardRef(item.key)}
-                highlighted={highlightedItemKey === item.key || highlightedItemKey === item.sourceId}
-              />
-            ))}
+            extraPrefillItems.map(item => {
+              const highlighted = highlightedItemKey === item.key || highlightedItemKey === item.sourceId;
+              return (
+                <article
+                  key={item.key}
+                  ref={setCardRef(item.key)}
+                  className={`bots-item-card${highlighted ? ' is-highlighted' : ''}`}
+                >
+                  <div className="bots-item-top">
+                    <span className="bots-item-badge">
+                      <FileText size={12} aria-hidden="true"/>
+                      <span>报价预填</span>
+                    </span>
+                    <Link
+                      className="bots-item-link"
+                      to={`/bots/prefill/${encodeURIComponent(item.sourceId)}`}
+                    >
+                      <span>去核对</span>
+                      <ArrowSquareOut size={12} aria-hidden="true"/>
+                    </Link>
+                  </div>
+                  <strong className="bots-item-title">{item.title}</strong>
+                  {item.summary && <p className="bots-item-desc">{item.summary}</p>}
+                </article>
+              );
+            })}
 
           {showCrm &&
             reviewItems.map(item => {
+              const hints = extractProfileHintEntries(item.profileHints);
+              const tag = item.tagSuggestion;
               const cardKey = crmReviewCardKey(item);
+              const highlighted = highlightedItemKey === cardKey || highlightedItemKey === item.id;
               return (
-                <NeedsYouCrmReviewCard
+                <article
                   key={item.id}
-                  item={item}
-                  cardRef={setCardRef(cardKey)}
-                  highlighted={highlightedItemKey === cardKey || highlightedItemKey === item.id}
-                  decidingCrm={decidingCrm}
-                  primaryBtnClass={takePrimaryClass()}
-                  onAccept={() => void onDecideReview([item], 'accepted')}
-                  onReject={() => void onDecideReview([item], 'rejected')}
-                />
+                  ref={setCardRef(cardKey)}
+                  className={`bots-item-card${highlighted ? ' is-highlighted' : ''}`}
+                >
+                  <div className="bots-item-top">
+                    <span className="bots-item-badge">
+                      <span>
+                        {item.kind === 'tag_suggestion'
+                          ? '客户标签'
+                          : item.kind === 'stage_hint'
+                            ? '商机阶段'
+                            : item.kind === 'followup_draft'
+                              ? '跟进草稿'
+                              : '客户画像'}
+                      </span>
+                    </span>
+                    <Link className="bots-item-link" to={customerDetailUrl(item.customerId)}>
+                      <span>查看客户</span>
+                    </Link>
+                  </div>
+                  <strong className="bots-item-title">{item.customerName || item.peerName}</strong>
+                  {tag ? (
+                    <p className="bots-item-desc">
+                      建议打标「{tag.payload.tagLabel}」：{tag.payload.reason}
+                    </p>
+                  ) : item.stageHint ? (
+                    <p className="bots-item-desc">
+                      建议推进至：{CRM_STAGE_LABELS[item.stageHint] ?? item.stageHint}
+                    </p>
+                  ) : item.followupDraft ? (
+                    <p className="bots-item-desc">{item.followupDraft.summary}</p>
+                  ) : (
+                    <p className="bots-item-desc">
+                      {hints.map(h => `${h.label}：${h.value}`).join(' · ') || '有可补充的客户信息'}
+                    </p>
+                  )}
+                  <div className="bots-item-actions">
+                    <button
+                      type="button"
+                      className={takePrimaryClass()}
+                      disabled={decidingCrm}
+                      onClick={() => void onDecideReview([item], 'accepted')}
+                    >
+                      <Check size={12} aria-hidden="true"/>
+                      <span>采纳</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="btn quiet"
+                      disabled={decidingCrm}
+                      onClick={() => void onDecideReview([item], 'rejected')}
+                    >
+                      忽略
+                    </button>
+                  </div>
+                </article>
               );
             })}
 

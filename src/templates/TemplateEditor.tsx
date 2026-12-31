@@ -1,7 +1,7 @@
 import {useState} from 'react';
 import {ArrowLeft} from '@phosphor-icons/react';
 import {useUnsavedChanges} from '../shared/UnsavedChanges';
-import {builtinTemplates} from '../company-templates';
+import {factoryTemplates} from '../company-templates';
 import type {CompanyProfile, CompanyTemplate, DocType} from '../domain';
 import {numericIdentity} from '../translation-numbers';
 import {Badge, Btn} from '../shared/ui';
@@ -52,7 +52,7 @@ export function TemplateEditor({initial, company, locked, isNew, validate, onSav
   }
 
   const sourceHint = custom
-    ? custom.sourceFilename ? `导入自 ${custom.sourceFilename}` : (builtinTemplates[custom.builtinId as keyof typeof builtinTemplates]?.name ?? templateKindLabel(draft))
+    ? custom.sourceFilename ? `导入自 ${custom.sourceFilename}` : (factoryTemplates[custom.builtinId as keyof typeof factoryTemplates]?.name ?? templateKindLabel(draft))
     : templateKindLabel(draft);
   const fields = {draft, edit, locked, busy};
   return <section className="panel company-template-editor tpl-editor-panel">

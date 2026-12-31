@@ -225,11 +225,11 @@ export function resolveSlotAccountLabel({alias = '', accountName = ''} = {}) {
   return cleanName;
 }
 
-export function shouldSyncAccountLabel({cachedAccount, label, isMeta = false, hasCustomAlias = false} = {}) {
+export function shouldSyncAccountLabel({cachedAccount, label, isMeta = false} = {}) {
   const cleanLabel = typeof label === 'string' ? label.trim() : '';
   if (!cleanLabel) return false;
   const cachedLabel = typeof cachedAccount?.label === 'string' ? cachedAccount.label.trim() : '';
   if (!cachedLabel) return true;
-  if ((isMeta || hasCustomAlias) && cachedLabel !== cleanLabel) return true;
+  if (isMeta && cachedLabel !== cleanLabel) return true;
   return false;
 }

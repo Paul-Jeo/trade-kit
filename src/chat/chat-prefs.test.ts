@@ -4,8 +4,6 @@ import {
   CHAT_PREFS_STORAGE_KEY,
   DEFAULT_CHAT_ZOOM,
   DEFAULT_QUICK_REPLIES,
-  MAX_QUICK_REPLY_CONTENT_LENGTH,
-  MAX_QUICK_REPLY_TITLE_LENGTH,
   addQuickReply,
   applyDesktopSendTranslateConfig,
   applyDesktopWhatsAppZoom,
@@ -19,7 +17,6 @@ import {
   resolveConfiguredTargetLang,
   sanitizeChatPrefs,
   saveChatPrefs,
-  updateQuickReply,
   type StorageLike,
 } from './chat-prefs.ts';
 
@@ -104,76 +101,6 @@ test('quick reply CRUD trims inputs, rejects empty entries, and removes by id', 
   const removed = removeQuickReply(added, 'custom-1');
   assert.equal(removed.length, base.length);
   assert.equal(removed.some(item => item.id === 'custom-1'), false);
-});
-
-test('updateQuickReply updates built-in and custom entries in place, trims/clamps limits, guards invalid inputs, and round-trips through storage', () => {
-  const base = addQuickReply(createDefaultChatPrefs().quickReplies, {
-    id: 'qr-custom-edit',
-    title: '初始标题',
-    content: 'Initial body text.',
-  });
-  const originalBuiltin = {...base[1]};
-
-  // Update built-in item in place preserving exact position and id
-  const updatedBuiltin = updateQuickReply(base, 'builtin-specs', {
-    title: '  规格与目的港确认  ',
-    content: '  Please confirm wattage, quantity, and destination port.  ',
-  });
-  assert.equal(updatedBuiltin.length, base.length);
-  assert.deepEqual(
-    updatedBuiltin.map(item => item.id),
-    base.map(item => item.id),
-  );
-  assert.deepEqual(updatedBuiltin[1], {
-    id: 'builtin-specs',
-    title: '规格与目的港确认',
-    content: 'Please confirm wattage, quantity, and destination port.',
-  });
-  // Input array and original item remain unmutated
-  assert.deepEqual(base[1], originalBuiltin);
-
-  // Update custom item with over-limit strings (40 title / 800 content clamp)
-  const longTitle = `  ${'A'.repeat(MAX_QUICK_REPLY_TITLE_LENGTH + 15)}  `;
-  const longContent = `  ${'B'.repeat(MAX_QUICK_REPLY_CONTENT_LENGTH + 50)}  `;
-  const clamped = updateQuickReply(updatedBuiltin, 'qr-custom-edit', {
-    title: longTitle,
-    content: longContent,
-  });
-  const editedCustom = clamped[clamped.length - 1];
-  assert.equal(editedCustom.id, 'qr-custom-edit');
-  assert.equal(editedCustom.title.length, MAX_QUICK_REPLY_TITLE_LENGTH);
-  assert.equal(editedCustom.title, 'A'.repeat(MAX_QUICK_REPLY_TITLE_LENGTH));
-  assert.equal(editedCustom.content.length, MAX_QUICK_REPLY_CONTENT_LENGTH);
-  assert.equal(editedCustom.content, 'B'.repeat(MAX_QUICK_REPLY_CONTENT_LENGTH));
-
-  // Empty/whitespace-only title or content or unknown id returns shallow copy unchanged
-  const emptyTitle = updateQuickReply(clamped, 'builtin-specs', {title: '   ', content: 'Valid'});
-  assert.notEqual(emptyTitle, clamped);
-  assert.deepEqual(emptyTitle, clamped);
-
-  const emptyContent = updateQuickReply(clamped, 'builtin-specs', {title: 'Valid', content: ' \n\t '});
-  assert.notEqual(emptyContent, clamped);
-  assert.deepEqual(emptyContent, clamped);
-
-  const missingId = updateQuickReply(clamped, 'non-existent-id', {title: 'Valid', content: 'Valid'});
-  assert.notEqual(missingId, clamped);
-  assert.deepEqual(missingId, clamped);
-
-  const blankId = updateQuickReply(clamped, '', {title: 'Valid', content: 'Valid'});
-  assert.notEqual(blankId, clamped);
-  assert.deepEqual(blankId, clamped);
-
-  // Round-trip persistence through saveChatPrefs + loadChatPrefs
-  const storage = makeMemoryStorage();
-  const prefsToSave = {...createDefaultChatPrefs(), quickReplies: clamped};
-  assert.equal(saveChatPrefs(prefsToSave, storage), true);
-  const reloaded = loadChatPrefs(storage);
-  assert.deepEqual(reloaded.quickReplies, clamped);
-  assert.deepEqual(reloaded.quickReplies[1], {
-    id: 'builtin-specs',
-    title: '规格与目的港确认',
-    content: 'Please confirm wattage, quantity, and destination port.',
-  });
 });
 
 test('formatTranslateSettingsSummary and formatTranslateDuration format clean Chinese summaries', () => {

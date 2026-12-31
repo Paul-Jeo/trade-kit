@@ -311,9 +311,9 @@ test('currency conflict, unsupported currency, disabled template, wrong company 
   assert.equal(conflictRes.blockCode, 'currency_conflict');
   assert.equal(conflictRes.order, null);
 
-  // 2. Unsupported currency (KWD is unsupported; newly added currencies like JPY/AED succeed)
+  // 2. Unsupported currency
   const badCurrencyProposal = makeProposal({customerId: fx.customerId});
-  badCurrencyProposal.payload!.currency = 'KWD';
+  badCurrencyProposal.payload!.currency = 'JPY';
   const badCurrencyRes = buildOrderFromPrefill({
     proposal: badCurrencyProposal,
     workspaceData: fx.data,
@@ -322,19 +322,6 @@ test('currency conflict, unsupported currency, disabled template, wrong company 
   });
   assert.equal(badCurrencyRes.ok, false);
   assert.equal(badCurrencyRes.blockCode, 'unsupported_currency');
-
-  for (const supportedCode of ['JPY', 'AED'] as const) {
-    const okProposal = makeProposal({customerId: fx.customerId});
-    okProposal.payload!.currency = supportedCode;
-    const okRes = buildOrderFromPrefill({
-      proposal: okProposal,
-      workspaceData: fx.data,
-      companyId: fx.companyId,
-      templateId: fx.defaultTemplateId,
-    });
-    assert.equal(okRes.ok, true, `${supportedCode} should be supported`);
-    assert.equal(okRes.order?.currency, supportedCode);
-  }
 
   // 3. Disabled template
   const validProposal = makeProposal({customerId: fx.customerId});
@@ -783,9 +770,8 @@ test('PR-B4 frontend enforces zero auto PDF/share/outbound send, zero decorative
 
   // #32 ReminderBar must display plain-text Chinese template reference when draftZhReference is present.
   const chatSrc = readFileSync(join(process.cwd(), 'src/chat/ChatPage.tsx'), 'utf8');
-  const orderActionSrc = readFileSync(join(process.cwd(), 'src/chat/ChatOrderAction.tsx'), 'utf8');
   assert.ok(chatSrc.includes('className="chat-reminder-zh-ref"'));
   assert.ok(chatSrc.includes('中文对照（模板原文）：{item.draftZhReference}'));
-  assert.ok(orderActionSrc.includes('正在生成单证…'));
-  assert.ok(orderActionSrc.includes("kind: 'order_prefill'"));
+  assert.ok(chatSrc.includes('正在生成单证…'));
+  assert.ok(chatSrc.includes("kind: 'order_prefill'"));
 });

@@ -22,7 +22,6 @@ import {useRegisterBotContext} from '../shared/shell-chrome';
 import {Btn, IconBtn} from '../shared/ui';
 import {getTradeGuideMarkdown} from './content-bundle';
 import {
-  SALES_SOP_ROADMAP_STEPS,
   TRADE_GUIDE_ARTICLES,
   TRADE_GUIDE_SECTIONS,
   getAdjacentTradeGuideArticles,
@@ -40,12 +39,6 @@ import {
   splitHighlightSegments,
   type MarkdownTocItem,
 } from './markdown';
-import {
-  buildSalesScriptCatalog,
-  getSalesStepChipId,
-  getSalesStepTone,
-  type SalesScriptScope,
-} from './script-matrix';
 import {TradeGuideReader} from './TradeGuideReader';
 
 function HighlightedText({text, query}: {text: string; query: string}) {
@@ -122,22 +115,13 @@ export function TradeGuidePage() {
     [],
   );
 
-  const {scriptCountByArticleKey, salesScriptCountBySlug, salesScriptCatalog} = useMemo(() => {
-    const byKey = new Map<string, number>();
-    const bySalesSlug = new Map<string, number>();
+  const scriptCountByArticleKey = useMemo(() => {
+    const map = new Map<string, number>();
     for (const article of TRADE_GUIDE_ARTICLES) {
       const parsed = parseTradeGuideMarkdown(getTradeGuideMarkdown(article.contentFile));
-      byKey.set(`${article.section}/${article.slug}`, parsed.scripts.length);
-      if (article.section === 'sales') {
-        bySalesSlug.set(article.slug, parsed.scripts.length);
-      }
+      map.set(`${article.section}/${article.slug}`, parsed.scripts.length);
     }
-    const catalog = buildSalesScriptCatalog(getArticlesBySection('sales'), getTradeGuideMarkdown);
-    return {
-      scriptCountByArticleKey: byKey,
-      salesScriptCountBySlug: bySalesSlug,
-      salesScriptCatalog: catalog,
-    };
+    return map;
   }, []);
 
   // Build ordered drawer groups: active section groups first, followed by the remaining sections (all 23 docs).
@@ -160,13 +144,10 @@ export function TradeGuidePage() {
   const composingRef = useRef(false);
 
   const [scriptOnly, setScriptOnly] = useState(false);
-  const [scriptScope, setScriptScope] = useState<SalesScriptScope>('current');
-  const [scriptChip, setScriptChip] = useState('all');
   const [activeTocId, setActiveTocId] = useState('');
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [tocPinned, setTocPinned] = useState(false);
 
-  const preserveScriptNavRef = useRef<{scope: SalesScriptScope; chip: string} | null>(null);
   const readerScrollRef = useRef<HTMLDivElement>(null);
   const drawerSearchInputRef = useRef<HTMLInputElement>(null);
   const drawerTriggerRef = useRef<HTMLButtonElement>(null);
@@ -192,19 +173,9 @@ export function TradeGuidePage() {
     }, [activeSectionId, activeArticle, section.label, section.description]),
   );
 
-  // Reset article-local UI state when switching section or article (unless rail navigation preserves script mode).
+  // Reset article-local UI state when switching section or article.
   useEffect(() => {
-    const preserved = preserveScriptNavRef.current;
-    preserveScriptNavRef.current = null;
-    if (preserved && activeSectionId === 'sales') {
-      setScriptOnly(true);
-      setScriptScope(preserved.scope);
-      setScriptChip(preserved.chip);
-    } else {
-      setScriptOnly(false);
-      setScriptScope('current');
-      setScriptChip('all');
-    }
+    setScriptOnly(false);
     setDrawerOpen(false);
     setTocPinned(false);
     setActiveTocId(parsedDoc?.toc[0]?.id ?? '');
@@ -307,44 +278,9 @@ export function TradeGuidePage() {
   const hasSearchQuery = committedQuery.trim().length > 0;
   const isUpcoming = !activeArticle;
   const scriptCount = parsedDoc?.scripts.length ?? 0;
-  const isSalesSection = activeSectionId === 'sales';
   const showTocControls = Boolean(parsedDoc && parsedDoc.toc.length > 0 && !isUpcoming && !scriptOnly);
-  const showScriptButton = Boolean(
-    activeArticle && !isUpcoming && (scriptCount > 0 || (isSalesSection && salesScriptCatalog.length > 0)),
-  );
-  const showSopRoadmap = isSalesSection && activeArticle?.slug === 'chat-sop-overview';
-  const showMicroRail = Boolean(
-    isSalesSection && !isUpcoming && activeArticle && (activeArticle.slug !== 'chat-sop-overview' || scriptOnly),
-  );
-
-  const openAllSalesScripts = useCallback(() => {
-    setScriptScope('all');
-    setScriptChip('all');
-    setScriptOnly(true);
-    setTocPinned(false);
-    if (readerScrollRef.current) readerScrollRef.current.scrollTop = 0;
-  }, []);
-
-  const handleMicroRailNavigate = useCallback(
-    (targetSlug: string) => {
-      if (scriptOnly) {
-        const nextScope: SalesScriptScope =
-          targetSlug === 'chat-sop-overview' ? 'current' : scriptScope;
-        const nextChip =
-          nextScope === 'all' && targetSlug !== 'chat-sop-overview'
-            ? getSalesStepChipId(targetSlug)
-            : 'all';
-        setScriptScope(nextScope);
-        setScriptChip(nextChip);
-        if (activeArticle?.slug === targetSlug) {
-          return;
-        }
-        preserveScriptNavRef.current = {scope: nextScope, chip: nextChip};
-      }
-      navigate(tradeGuidePath('sales', targetSlug));
-    },
-    [scriptOnly, scriptScope, activeArticle?.slug, navigate],
-  );
+  const showScriptButton = Boolean(activeArticle && scriptCount > 0 && !isUpcoming);
+  const showSopRoadmap = activeSectionId === 'sales' && activeArticle?.slug === 'chat-sop-overview';
 
   const handleSearchChange = useCallback((value: string) => {
     setDraftQuery(value);
@@ -450,21 +386,13 @@ export function TradeGuidePage() {
               aria-pressed={scriptOnly}
               data-tg-script-only-toggle="true"
               onClick={() => {
-                setScriptOnly(prev => {
-                  const next = !prev;
-                  if (next) {
-                    setScriptScope(scriptCount > 0 ? 'current' : 'all');
-                  }
-                  return next;
-                });
+                setScriptOnly(prev => !prev);
                 setTocPinned(false);
               }}
             >
               <Quotes size={14} aria-hidden="true"/>
               <span>仅看话术</span>
-              <span className="tg-btn-count tg-tabular">
-                {scriptCount > 0 ? scriptCount : salesScriptCatalog.length}
-              </span>
+              <span className="tg-btn-count tg-tabular">{scriptCount}</span>
             </button>
           )}
 
@@ -490,44 +418,6 @@ export function TradeGuidePage() {
           <ShellRightPanelToggle placement="header"/>
         </div>
       </header>
-
-      {showMicroRail && (
-        <nav
-          className="tg-micro-rail"
-          aria-label="八步微缩进度轨"
-          data-tg-micro-rail="true"
-        >
-          <button
-            type="button"
-            className={`tg-rail-step${activeArticle?.slug === 'chat-sop-overview' ? ' is-active' : ''}`}
-            data-tg-rail-step="0"
-            aria-current={activeArticle?.slug === 'chat-sop-overview' ? 'step' : undefined}
-            onClick={() => handleMicroRailNavigate('chat-sop-overview')}
-          >
-            <span className="tg-rail-code tg-tabular">00</span>
-            <span>总览</span>
-          </button>
-          <span className="tg-rail-sep" aria-hidden="true"/>
-          {SALES_SOP_ROADMAP_STEPS.map(step => {
-            const isActive = activeArticle?.slug === step.slug;
-            const tone = getSalesStepTone(step.step);
-            return (
-              <button
-                key={step.slug}
-                type="button"
-                className={`tg-rail-step${isActive ? ' is-active' : ''}`}
-                data-tg-rail-step={step.step}
-                aria-current={isActive ? 'step' : undefined}
-                onClick={() => handleMicroRailNavigate(step.slug)}
-              >
-                <span className={`tg-rail-dot is-${tone}`} aria-hidden="true"/>
-                <span className="tg-rail-code tg-tabular">{step.code}</span>
-                <span>{step.name}</span>
-              </button>
-            );
-          })}
-        </nav>
-      )}
 
       <div className="tg-workspace">
         {drawerOpen && (
@@ -710,18 +600,10 @@ export function TradeGuidePage() {
 
               <TradeGuideReader
                 doc={parsedDoc}
-                article={activeArticle}
                 contentFile={activeArticle.contentFile}
                 scriptOnly={scriptOnly}
-                scriptScope={scriptScope}
-                onScriptScopeChange={setScriptScope}
-                selectedChip={scriptChip}
-                onSelectedChipChange={setScriptChip}
-                salesScripts={isSalesSection ? salesScriptCatalog : undefined}
-                scriptCountBySlug={isSalesSection ? salesScriptCountBySlug : undefined}
                 showSopRoadmap={showSopRoadmap}
                 activeSlug={activeArticle.slug}
-                onOpenAllScripts={isSalesSection ? openAllSalesScripts : undefined}
                 onExitScriptOnly={() => setScriptOnly(false)}
               />
 

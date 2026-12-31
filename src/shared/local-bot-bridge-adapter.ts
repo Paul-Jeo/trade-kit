@@ -14,7 +14,6 @@ import {
   type BotReasoningEffort,
   type BotSaveProviderApiAccountInput,
 } from '../bot-desktop-bridge.ts';
-import {attachmentMeta, limitBotImages} from '../bot-attachments.ts';
 
 export interface LocalBridgeStatusPayload {
   available: true;
@@ -88,33 +87,6 @@ async function readApiJson<T>(res: Response, fallbackMessage: string): Promise<T
     throw new Error(errText);
   }
   return parsed as T;
-}
-
-export function localTurnBody(input: BotChatTurnInput, runId: string) {
-  const {attachments, ...turn} = input;
-  const files = attachments && limitBotImages(attachments, true).map(item => ({
-    ...attachmentMeta(item), textExcerpt: item.textExcerpt,
-  }));
-  const request = {...turn, runId, stream: true, persistReply: false, attachments: files};
-  const encoder = new TextEncoder();
-  const fits = (body: string) => encoder.encode(body).length <= 262_144;
-  let body = JSON.stringify(request);
-  if (files?.length) {
-    while (!fits(body) && request.priorMessages?.length) {
-      request.priorMessages = request.priorMessages.slice(1);
-      body = JSON.stringify(request);
-    }
-    for (let limit = 8192; !fits(body) && limit >= 256; limit /= 2) {
-      for (const file of files) {
-        if (file.textExcerpt && file.textExcerpt.length > limit) {
-          file.textExcerpt = file.textExcerpt.slice(0, limit) + '\n【本轮内容较长，摘录已缩短】';
-        }
-      }
-      body = JSON.stringify(request);
-    }
-    if (!fits(body)) throw new Error('本轮文字过多，请缩短消息后重试。');
-  }
-  return body;
 }
 
 export function createLocalHttpBotBridge(
@@ -243,7 +215,7 @@ export function createLocalHttpBotBridge(
         Accept: 'text/event-stream, application/json',
       },
       // BotsPage & GlobalBotContext persist assistant messages via appendBotChatMessage themselves.
-      body: localTurnBody(input, runId),
+      body: JSON.stringify({...input, runId, stream: true, persistReply: false}),
     });
 
     if (!res.ok) {

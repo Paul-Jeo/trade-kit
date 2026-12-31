@@ -26,7 +26,7 @@ export type MarkdownBlock =
   | {type: 'heading'; level: 1 | 2 | 3 | 4; id: string; text: string; children: InlineNode[]}
   | {type: 'paragraph'; children: InlineNode[]}
   | {type: 'list'; ordered: boolean; items: InlineNode[][]}
-  | {type: 'callout'; tone: 'info' | 'tip' | 'warn'; title: string; paragraphs: InlineNode[][]}
+  | {type: 'callout'; tone: 'info' | 'warn'; title: string; paragraphs: InlineNode[][]}
   | MarkdownScriptBlock
   | {type: 'code'; lang: string; code: string}
   | {type: 'table'; headers: InlineNode[][]; rows: InlineNode[][][]}
@@ -375,14 +375,14 @@ export function parseTradeGuideMarkdown(rawMarkdown: string): ParsedMarkdownDoc 
         quoteLines.push(lines[i].trim().replace(/^>\s?/, ''));
         i++;
       }
-      let tone: 'info' | 'tip' | 'warn' = 'info';
+      let tone: 'info' | 'warn' = 'info';
       let title = '实操提示';
       let bodyLines = quoteLines;
       const markerMatch = quoteLines[0]?.match(/^\[!(NOTE|TIP|INFO|WARNING|CAUTION|IMPORTANT)\]\s*(.*)$/i);
       if (markerMatch) {
         const kind = markerMatch[1].toUpperCase();
-        tone = kind === 'WARNING' || kind === 'CAUTION' ? 'warn' : kind === 'TIP' ? 'tip' : 'info';
-        title = markerMatch[2].trim() || (tone === 'warn' ? '注意事项' : tone === 'tip' ? '实操要点' : '实操提示');
+        tone = kind === 'WARNING' || kind === 'CAUTION' ? 'warn' : 'info';
+        title = markerMatch[2].trim() || (tone === 'warn' ? '注意事项' : '实操提示');
         bodyLines = quoteLines.slice(1);
       }
       const paragraphs: InlineNode[][] = [];

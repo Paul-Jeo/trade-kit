@@ -1,9 +1,8 @@
-import {useEffect, useMemo, useRef, useState, type ReactNode} from 'react';
+import {useEffect, useRef, useState, type ReactNode} from 'react';
 import {ArrowSquareOut, CaretLeft, CaretRight, MagnifyingGlassPlus, WarningCircle} from '@phosphor-icons/react';
 import {languageNames} from '../companies';
 import {docTypeNames, type CompanyTemplate, type DocType, type Language} from '../domain';
 import {phase5} from '../features';
-import {buildBrowserTemplatePreviewHtml, canRenderBrowserSandboxPreview} from '../template-browser-preview';
 import {Badge, Btn, Modal} from '../shared/ui';
 import {readableError} from '../shared/ui-errors';
 import {
@@ -11,24 +10,13 @@ import {
   templateAvailableLanguages, templateCoverUrl, templateDefaultLanguage, type PreviewPageImage,
 } from './thumbnails';
 
-export function SandboxHtmlSheet({html, landscape, title, zoomed = false}: {
-  html: string; landscape: boolean; title: string; zoomed?: boolean;
-}) {
-  return (
-    <div className={`tpl-sandbox-sheet${landscape ? ' is-landscape' : ''}${zoomed ? ' is-zoom' : ''}`}>
-      <iframe sandbox="" srcDoc={html} title={title} className="tpl-sandbox-iframe"/>
-    </div>
-  );
-}
-
-// The gallery can display a static cover or 0ms sandbox preview. The editor renders HTML drafts at 0ms in a sandboxed iframe.
+// The gallery can display a static cover. The editor renders the entire unsaved draft after typing stops.
 export function useTemplatePreview(template: CompanyTemplate, docType: DocType, mode: 'editor' | 'gallery') {
   const editing = mode === 'editor';
   const [pickedLang, setPickedLang] = useState<Language | null>(null);
   const [result, setResult] = useState<{signature: string; pages: PreviewPageImage[]} | null>(null);
   const [pageIndex, setPageIndex] = useState(0);
-  const isSandbox = canRenderBrowserSandboxPreview(template, docType);
-  const [loading, setLoading] = useState(editing && !isSandbox);
+  const [loading, setLoading] = useState(editing);
   const [imageError, setImageError] = useState('');
   const [pdfError, setPdfError] = useState('');
   const [retry, setRetry] = useState(0);
@@ -42,23 +30,12 @@ export function useTemplatePreview(template: CompanyTemplate, docType: DocType, 
   const availableLanguages = templateAvailableLanguages(template, docType);
   const language: Language = docType === 'contract' ? 'vi'
     : pickedLang && availableLanguages.includes(pickedLang) ? pickedLang : templateDefaultLanguage(template, docType);
-  const staticUrl = !editing && !isSandbox && canUseStaticLightbox(template, docType, language)
-    ? templateCoverUrl(template, docType, 'large') : undefined;
+  const staticUrl = !editing && canUseStaticLightbox(template, docType, language) ? templateCoverUrl(template, docType, 'large') : undefined;
   const signature = JSON.stringify({template, docType, language, staticUrl: staticUrl ?? ''});
-
-  const sandbox = useMemo(() => {
-    if (!isSandbox) return {html: '', error: ''};
-    try {
-      return {html: buildBrowserTemplatePreviewHtml(template, docType, language), error: ''};
-    } catch (err) {
-      return {html: '', error: readableError(err instanceof Error ? err.message : '', '示例预览没有生成，请重试。')};
-    }
-  }, [isSandbox, template, docType, language]);
 
   useEffect(() => {
     if (!editing) setPageIndex(0);
     setImageError('');
-    if (isSandbox) { setLoading(false); return; }
     if (staticUrl) { setResult({signature, pages: [{width: 1240, height: 1754, src: staticUrl}]}); setLoading(false); return; }
     const controller = new AbortController();
     setLoading(true);
@@ -77,7 +54,7 @@ export function useTemplatePreview(template: CompanyTemplate, docType: DocType, 
     const timer = editing ? setTimeout(load, 450) : undefined;
     if (!editing) void load();
     return () => { clearTimeout(timer); controller.abort(); };
-  }, [signature, docType, language, staticUrl, retry, editing, isSandbox]);
+  }, [signature, docType, language, staticUrl, retry, editing]);
 
   useEffect(() => {
     pdfAbort.current?.abort(); pdfAbort.current = null; setPdfBusy(false); setPdfError('');
@@ -116,12 +93,7 @@ export function useTemplatePreview(template: CompanyTemplate, docType: DocType, 
   const activePages = result?.signature === signature ? result.pages : null;
   const currentPage = activePages?.[Math.min(pageIndex, Math.max(0, activePages.length - 1))];
   const readyPdfUrl = pdfUrl?.signature === signature ? pdfUrl.url : undefined;
-  return {
-    signature, language, availableLanguages, setPickedLang, loading,
-    imageError: isSandbox ? sandbox.error : imageError,
-    pdfError, retry, setRetry, pdfBusy, openPdf, readyPdfUrl, currentPage, activePages, pageIndex, setPageIndex,
-    isSandbox, sandboxHtml: sandbox.html,
-  };
+  return {signature, language, availableLanguages, setPickedLang, loading, imageError, pdfError, retry, setRetry, pdfBusy, openPdf, readyPdfUrl, currentPage, activePages, pageIndex, setPageIndex};
 }
 
 export function TemplatePdfButton({readyPdfUrl, pdfBusy, openPdf, idleLabel, busyLabel, readyTitle, idleTitle}: {
@@ -161,9 +133,8 @@ export function TemplatePreviewPages({preview, statusText, skeletonLabel, navLab
 export function LiveTemplateStage({template, docType}: {template: CompanyTemplate; docType: DocType}) {
   const [zoomed, setZoomed] = useState(false);
   const preview = useTemplatePreview(template, docType, 'editor');
-  const {signature, language, availableLanguages, setPickedLang, retry, pdfBusy, openPdf, readyPdfUrl, currentPage, isSandbox, sandboxHtml} = preview;
+  const {signature, language, availableLanguages, setPickedLang, retry, pdfBusy, openPdf, readyPdfUrl, currentPage} = preview;
   useEffect(() => setZoomed(false), [signature, retry]);
-  const canZoom = Boolean(isSandbox ? sandboxHtml : currentPage);
 
   return <aside className="tpl-editor-preview" aria-label="实时样张预览">
     <div className="tpl-preview-bar">
@@ -174,25 +145,17 @@ export function LiveTemplateStage({template, docType}: {template: CompanyTemplat
             {availableLanguages.map(l => <option key={l} value={l}>{languageNames[l]}</option>)}
           </select>
         )}
-        {canZoom && <Btn quiet onClick={() => setZoomed(true)} title="放大查看当前样张"><MagnifyingGlassPlus size={15} aria-hidden/>放大</Btn>}
+        {currentPage && <Btn quiet onClick={() => setZoomed(true)} title="放大查看当前样张"><MagnifyingGlassPlus size={15} aria-hidden/>放大</Btn>}
         <TemplatePdfButton readyPdfUrl={readyPdfUrl} pdfBusy={pdfBusy} openPdf={openPdf} idleLabel="PDF" busyLabel="生成中…" readyTitle="打开已生成的示例 PDF" idleTitle="在新窗口打开真实 PDF"/>
       </div>
     </div>
     <div className="tpl-preview-canvas">
-      {isSandbox && sandboxHtml ? (
-        <SandboxHtmlSheet html={sandboxHtml} landscape={template.paper === 'landscape'} title={`${docTypeNames[docType]}实时预览`}/>
-      ) : (
-        <TemplatePreviewPages preview={preview} statusText={`正在更新「${docTypeNames[docType]} · ${languageNames[language]}」样张…`}
-          skeletonLabel="正在准备示例预览" navLabel="预览翻页" errorIconSize={22} navIconSize={14}
-          pageNode={page => <button type="button" className="tpl-preview-sheet-btn" onClick={() => setZoomed(true)} aria-label={`放大查看${docTypeNames[docType]}样张`}><img src={page.src} alt={`${docTypeNames[docType]}实时预览`}/></button>}/>
-      )}
+      <TemplatePreviewPages preview={preview} statusText={`正在更新「${docTypeNames[docType]} · ${languageNames[language]}」样张…`}
+        skeletonLabel="正在准备示例预览" navLabel="预览翻页" errorIconSize={22} navIconSize={14}
+        pageNode={page => <button type="button" className="tpl-preview-sheet-btn" onClick={() => setZoomed(true)} aria-label={`放大查看${docTypeNames[docType]}样张`}><img src={page.src} alt={`${docTypeNames[docType]}实时预览`}/></button>}/>
     </div>
-    {zoomed && canZoom && <Modal wide title={`${template.name || '模板'} · ${docTypeNames[docType]}`} subtitle={`${languageNames[language]} · 实时样张`} onClose={() => setZoomed(false)} className="tpl-zoom-modal">
-      <div className="tpl-lightbox-stage">
-        {isSandbox && sandboxHtml
-          ? <SandboxHtmlSheet html={sandboxHtml} landscape={template.paper === 'landscape'} title={`${docTypeNames[docType]}高清预览`} zoomed/>
-          : currentPage && <figure className="tpl-stage-sheet"><img src={currentPage.src} alt={`${docTypeNames[docType]}高清预览`}/></figure>}
-      </div>
+    {zoomed && currentPage && <Modal wide title={`${template.name || '模板'} · ${docTypeNames[docType]}`} subtitle={`${languageNames[language]} · 实时样张`} onClose={() => setZoomed(false)} className="tpl-zoom-modal">
+      <div className="tpl-lightbox-stage"><figure className="tpl-stage-sheet"><img src={currentPage.src} alt={`${docTypeNames[docType]}高清预览`}/></figure></div>
     </Modal>}
   </aside>;
 }

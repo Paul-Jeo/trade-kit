@@ -110,8 +110,7 @@ function ProductEditor({draft, setDraft, isNew, product, dirty, onSave, onRevert
   draft: Draft; setDraft: Dispatch<SetStateAction<Draft | null>>; isNew: boolean; product?: LibraryProduct; dirty: boolean;
   onSave: () => void; onRevert: () => void; onDuplicate?: () => void; onToggle?: () => void;
 }) {
-  const {data, notify} = useStore();
-  const activeCompanies = useMemo(() => (data.companies ?? []).filter(c => !c.disabled), [data.companies]);
+  const {notify} = useStore();
   const mounted = useRef(true);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
   const set = (patch: Partial<Draft>) => setDraft(prev => prev ? {...prev, ...patch} : prev);
@@ -136,19 +135,6 @@ function ProductEditor({draft, setDraft, isNew, product, dirty, onSave, onRevert
       <label className="form-field"><span>单位</span><input placeholder="件、箱、kg 等" value={draft.unit} onChange={e => set({unit: e.target.value})}/></label>
       <div className="form-field"><span><label htmlFor="library-price">默认单价</label><HelpTip text="选入订单时沿用此数值，不自动换汇。请核对订单币种。"/></span><input id="library-price" inputMode="decimal" value={draft.price} onChange={e => set({price: e.target.value})} disabled={variants.length > 0} placeholder={variants.length ? '按规格分别定价' : ''}/></div>
       <label className="form-field"><span>HS 编码</span><input value={draft.hsCode ?? ''} onChange={e => set({hsCode: e.target.value || undefined})}/></label>
-      {activeCompanies.length >= 2 && (
-        <label className="form-field">
-          <span>归属工厂</span>
-          <select
-            aria-label="归属工厂"
-            value={draft.companyId ?? ''}
-            onChange={e => set({companyId: e.target.value || undefined})}
-          >
-            <option value="">未指定（多公司不同步）</option>
-            {activeCompanies.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
-          </select>
-        </label>
-      )}
     </div>
 
     <section className="library-block" aria-labelledby="lib-images">

@@ -4,13 +4,12 @@ import {previewWidth,readPreviewZoom,savePreviewZoom} from './preview-size';
 import {useConfirmDiscard} from '../shared/UnsavedChanges';
 import {Btn} from '../shared/ui';
 import {readableError} from '../shared/ui-errors';
-import {useEffect, useMemo, useRef, useState, type ReactNode, type RefObject} from 'react';
+import {useEffect, useRef, useState, type ReactNode, type RefObject} from 'react';
 import {CaretLeft, CaretRight, Minus, Plus, ArrowsOutSimple} from '@phosphor-icons/react';
 import {Link} from 'react-router-dom';
 import {docTypeNames, quoteIssues, type DocType, type Language, type Quote, type QuoteIssue} from '../domain';
 import {documentTemplate, documentView, englishIdentityAction, fillEnglishIdentity} from '../documents';
 import {languageNames, orderCompany} from '../companies';
-import {buildBrowserTemplatePreviewHtml, canRenderBrowserSandboxPreview} from '../template-browser-preview';
 import {useStore} from '../shared/store-context';
 import {generatePdf, retryPdfJob, PdfJobError, cachedPdf, previousPdf, pdfKey, type PdfLocalization, type PdfResult} from '../shared/pdf-client';
 import {TranslationPreview} from './TranslationPreview';
@@ -149,21 +148,8 @@ export function PreparedOrderPreview({quote,view,saved,localization,onReady,onLo
  const english=usesEnglishIdentity(chosen)?englishIdentityAction(quote,profile):'none';
  const lastLocalization=useRef(localization);if(localization)lastLocalization.current=localization;
  const displayLocalization=localization??((lastLocalization.current?.language??'vi')===chosen?lastLocalization.current:undefined);
- const supportsInstant=canRenderBrowserSandboxPreview(template,view);
- const [previewMode,setPreviewMode]=useState<'instant'|'pdf'>('instant');
- const useInstant=supportsInstant&&previewMode==='instant';
- const instantHtml=useMemo(()=>{
-  if(!useInstant||!template||english!=='none'||errors.length)return '';
-  try{return buildBrowserTemplatePreviewHtml(template,view,chosen,quote,translated?latest??undefined:undefined);}
-  catch{return '';}
- },[useInstant,template,view,chosen,quote,translated,latest,english,errors.length]);
  return <aside className="live-preview">
-  <div className="live-preview-heading"><h2>{docTypeNames[view]}预览</h2><div className="preview-language">
-   {supportsInstant&&<div className="order-sandbox-mode" role="group" aria-label="预览模式">
-    <button type="button" className={previewMode==='instant'?'is-active':''} aria-pressed={previewMode==='instant'} onClick={()=>setPreviewMode('instant')}>即时预览</button>
-    <button type="button" className={previewMode==='pdf'?'is-active':''} aria-pressed={previewMode==='pdf'} onClick={()=>setPreviewMode('pdf')}>正式 PDF</button>
-   </div>}
-   <select aria-label="预览语言" value={view==='contract'?chosen:language} onChange={e=>{onReady(null);onLanguage(e.target.value as Language);}}>{view==='contract'?contractLanguages.map(l=><option key={l} value={l}>{contractLanguageName(l)}</option>):languages.map(l=><option key={l} value={l}>{languageNames[l]}</option>)}</select>
+  <div className="live-preview-heading"><h2>{docTypeNames[view]}预览</h2><div className="preview-language"><select aria-label="预览语言" value={view==='contract'?chosen:language} onChange={e=>{onReady(null);onLanguage(e.target.value as Language);}}>{view==='contract'?contractLanguages.map(l=><option key={l} value={l}>{contractLanguageName(l)}</option>):languages.map(l=><option key={l} value={l}>{languageNames[l]}</option>)}</select>
    {english==='none'&&<TranslationPreview key={chosen==='zh'?'vi':chosen} quote={quote} language={chosen==='zh'?'vi':chosen} saved={saved} compact embedded onLocalization={receive} onTranslationAvailable={setAvailable} renderGenerate={button=>translated&&translationTarget?createPortal(button,translationTarget):null}/>}
   </div></div>
   <div className="order-preview-notices">
@@ -178,9 +164,7 @@ export function PreparedOrderPreview({quote,view,saved,localization,onReady,onLo
   {fillError&&<p role="alert">{fillError}</p>}
   <div className="order-preview-translate-action" ref={setTranslationTarget}/>
   </div>
-  {english==='none'&&!errors.length&&(useInstant&&instantHtml
-   ? <div className="order-sandbox-stage"><iframe sandbox="" srcDoc={instantHtml} title={`${docTypeNames[view]}即时预览`} className="order-sandbox-frame"/></div>
-   : (!translated||displayLocalization)&&<LivePdf key={`${view}:${chosen}`} quote={quote} view={view} localization={translated?displayLocalization:undefined} sealHash={sealHash} enabled={saved&&sealHash!==undefined&&(!translated||!!localization)&&!contractGap} disabledReason={contractGap?`等合同补翻${name}`:translated&&!localization?`等待最新${name}`:'正在保存…'} onReady={onReady}/>)}
+  {english==='none'&&!errors.length&&(!translated||displayLocalization)&&<LivePdf key={`${view}:${chosen}`} quote={quote} view={view} localization={translated?displayLocalization:undefined} sealHash={sealHash} enabled={saved&&sealHash!==undefined&&(!translated||!!localization)&&!contractGap} disabledReason={contractGap?`等合同补翻${name}`:translated&&!localization?`等待最新${name}`:'正在保存…'} onReady={onReady}/>}
  </aside>;
 }
 

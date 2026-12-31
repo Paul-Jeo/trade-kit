@@ -35,12 +35,9 @@ def text_result(lines, **metadata):
         line = line.replace("\0", "").strip()
         if not line:
             continue
-        if excerpt:
-            line = "\n" + line
-        remaining = LIMIT - len(excerpt)
-        if len(line) > remaining:
-            return result("parsed", "仅提取前 12,000 字", excerpt + line[:remaining], **metadata)
-        excerpt += line
+        excerpt += line + "\n"
+        if len(excerpt) > LIMIT:
+            return result("parsed", "仅提取前 12,000 字", excerpt[:LIMIT], **metadata)
     if not excerpt:
         return result("metadata_only", "未找到可提取的文字", **metadata)
     return result("parsed", excerpt=excerpt.strip(), **metadata)
@@ -130,25 +127,16 @@ def spreadsheet(stream):
 
 def word_lines(stream):
     from docx import Document
-    from docx.text.paragraph import Paragraph
-    paragraph = table = 0
-    for block in Document(stream).iter_inner_content():
-        if isinstance(block, Paragraph):
-            paragraph += 1
-            text = block.text.strip()
-            if text:
-                yield f"[段落 {paragraph}] {text}"
-        else:
-            table += 1
-            for i, row in enumerate(block.rows, 1):
-                cells = [cell.text.strip() for cell in row.cells]
-                if any(cells):
-                    yield f"[表 {table} 行 {i}] " + " | ".join(cells)
+    doc = Document(stream)
+    for n, paragraph in enumerate(doc.paragraphs, 1):
+        if paragraph.text.strip():
+            yield f"[段落 {n}] {paragraph.text}"
+    for n, table in enumerate(doc.tables, 1):
+        for i, row in enumerate(table.rows, 1):
+            yield f"[表 {n} 行 {i}] " + " | ".join(cell.text for cell in row.cells)
 
 
 def parse(data, mime):
-    if not data:
-        return result("failed", "文件为空")
     if len(data) > MAX_INPUT:
         return result("oversized", "文件超过 10 MiB")
     stream = io.BytesIO(data)
@@ -189,14 +177,13 @@ def parse(data, mime):
     return result("unsupported", "暂不支持此文件格式")
 
 
-if __name__ in ("__main__", "<run_path>"):
-    try:
-        data = bytearray()
-        while len(data) <= MAX_INPUT and (chunk := sys.stdin.buffer.read(CHUNK)):
-            data.extend(chunk)
-        output = parse(data, sys.argv[1])
-    except ImportError:
-        output = result("metadata_only", "解析器暂不可用，请手工记录")
-    except Exception:
-        output = result("failed", "文件损坏或无法安全解析")
-    print(json.dumps(output, ensure_ascii=True))
+try:
+    data = bytearray()
+    while len(data) <= MAX_INPUT and (chunk := sys.stdin.buffer.read(CHUNK)):
+        data.extend(chunk)
+    output = parse(data, sys.argv[1])
+except ImportError:
+    output = result("metadata_only", "解析器暂不可用，请手工记录")
+except Exception:
+    output = result("failed", "文件损坏或无法安全解析")
+print(json.dumps(output, ensure_ascii=True))

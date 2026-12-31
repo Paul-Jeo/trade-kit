@@ -13,7 +13,7 @@ import {readTranslation} from '../shared/translation-client';
 import {useStore} from '../shared/store-context';
 import {useOrderIssues} from './useOrderIssues';
 import {Btn, Empty} from '../shared/ui';
-import {buildOrderArchive, fallbackXlsxFilename, orderExportDocuments, parseContentDispositionFilename} from './export';
+import {buildOrderArchive, orderExportDocuments} from './export';
 import {contractLanguage, previewJobs, previewLanguage} from './preview';
 
 // Downloading always asks the server, so a page opened before the seal changed cannot hand out the old seal.
@@ -83,7 +83,6 @@ export function PreviewStep({q, doc, pick, saved, onReady, onLocate, single = fa
   const sealState = stampable ? sealNote(q, data.companies ?? []) : 'mismatch';
   const hasUnsaved = useHasUnsavedChanges();
   const [busy, setBusy] = useState(false), [done, setDone] = useState(0), [error, setError] = useState(''), [showIssues, setShowIssues] = useState(false);
-  const [xlsxBusy, setXlsxBusy] = useState(false);
   const running = useRef(false), latest = useRef(q), mounted = useRef(true);
   latest.current = q;
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
@@ -126,39 +125,6 @@ export function PreviewStep({q, doc, pick, saved, onReady, onLocate, single = fa
     }
   }
 
-  async function downloadXlsx() {
-    if (xlsxBusy || doc === 'contract') return;
-    setError('');
-    setXlsxBusy(true);
-    try {
-      if (!(await flush())) { setError('请先完成订单保存，再导出 Excel。'); return; }
-      const snapshot = latest.current;
-      const res = await fetch(`/api/orders/${encodeURIComponent(snapshot.id)}/export-xlsx`, {
-        method: 'POST',
-        headers: {'Content-Type': 'application/json'},
-        body: JSON.stringify({docType: doc, expectedRevision: snapshot.revision, language: chosen}),
-      });
-      if (!res.ok) {
-        const body = await res.json().catch(() => ({}));
-        throw new Error(typeof body?.error === 'string' && body.error.trim() ? body.error : 'Excel 导出失败，请重试。');
-      }
-      const blob = await res.blob();
-      if (!mounted.current) return;
-      const filename = parseContentDispositionFilename(res.headers.get('content-disposition'))
-        ?? fallbackXlsxFilename(doc, snapshot.doc?.docs?.[doc]?.number || snapshot.number, chosen);
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = filename;
-      a.click();
-      setTimeout(() => URL.revokeObjectURL(url), 1000);
-    } catch (e) {
-      if (mounted.current) setError(e instanceof Error ? e.message : 'Excel 导出失败，请重试。');
-    } finally {
-      if (mounted.current) setXlsxBusy(false);
-    }
-  }
-
   return <>
     <div className="order-preview-bar">
       {!single && <DocTabs doc={doc} pick={pick} issues={baseIssues}/>}
@@ -172,9 +138,6 @@ export function PreviewStep({q, doc, pick, saved, onReady, onLocate, single = fa
         <DownloadPdfButton key={`${q.revision}:${doc}:${chosen}:${job?.localization?.id}:${job?.localization?.version}:${sealHash}`} q={q} doc={doc} language={chosen}
           localization={job?.localization} sealHash={sealHash}
           enabled={saved && !!job && !contractGap && !englishIdentityProblem(q, chosen)}/>
-        {doc !== 'contract' && <Btn quiet disabled={xlsxBusy || !saved} onClick={() => void downloadXlsx()}>
-          {xlsxBusy ? '正在导出 Excel…' : '导出 Excel'}
-        </Btn>}
         <Btn disabled={busy} onClick={() => void downloadAll()}>
           {busy ? `正在准备 ${done}/${orderExportDocuments(q, exportLanguage).length}…`
             : orderDocumentTypes(q).length === 1

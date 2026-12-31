@@ -21,7 +21,6 @@ export type CrmProfile = FollowupPlan & {
   owner?: string;
   cityPort?: string;
   cycle?: string;
-  cycleDays?: number | null;
   needs?: string;
   latestSummary?: string;
   legacySilentActivate: boolean;
@@ -35,7 +34,6 @@ export type CrmOpportunity = FollowupPlan & {
   title: string;
   isPrimary: boolean;
   stage: CrmOpportunityStage;
-  stageEnteredAt?: string | null;
   status: CrmOpportunityStatus;
   pausedResumeDate?: string;
   wonAt?: string;

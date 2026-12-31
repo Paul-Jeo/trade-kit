@@ -240,7 +240,7 @@ async function prepare(c: PoolClient, a: Actor, bot: BotProfile, row: Plan, cuto
       !ctx.preGenerate && !inWindow(new Date(),ctx.policy)) return;
     const companies = await companyScope(c, g);
     const knowledge = g.modules.kb && companies.length === 1 && ctx.text.trim()
-      ? await kbSearch(c, companies[0], "fact", ctx.text, 3) : [];
+      ? await kbSearch(c, companies[0], "fact", ctx.text.trim().split(/\s+/)[0].slice(0,100), 3) : [];
     return { candidates: [], ctx, input: { reminder: ctx, knowledge } };
   }
   const auto = await automation(c,a,row);

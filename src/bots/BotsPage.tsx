@@ -6,7 +6,10 @@ import {
   useRef,
   useState,
   useSyncExternalStore,
+  type ChangeEvent,
+  type ClipboardEvent as ReactClipboardEvent,
   type CSSProperties,
+  type DragEvent as ReactDragEvent,
   type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent as ReactPointerEvent,
 } from 'react';
@@ -30,6 +33,7 @@ import {
   List,
   MagnifyingGlass,
   NotePencil,
+  Paperclip,
   Pause,
   Play,
   Plus,
@@ -37,6 +41,7 @@ import {
   Trash,
   UploadSimple,
   WarningCircle,
+  Wrench,
   X,
 } from '@phosphor-icons/react';
 import {
@@ -46,6 +51,7 @@ import {
   type BotAccountTakeoverConfig,
   type BotAutomation,
   type BotAutomationResultNote,
+  type BotAvatarKey,
   type BotChatMessage,
   type BotChatThread,
   type BotDecisionRecord,
@@ -68,11 +74,8 @@ import {
   type BotPermissionMode,
   type BotProviderId,
 } from '../bot-desktop-bridge';
-import {botTurns, buildTurnTrace} from '../shared/bot-turns';
-import {BotExecutionTraceBar} from '../shared/BotExecutionTraceBar';
-import {BotStarterCards, resolveStarterCards} from '../shared/BotStarterCards';
-import {attachmentMeta} from '../bot-attachments.ts';
-import {BotMessageAttachments, useBotAttachments} from '../shared/BotAttachments';
+import {botTurns} from '../shared/bot-turns';
+import {BotAttachments, clipboardFiles, readBrowserFileAttachment} from '../shared/BotAttachments';
 import {
   PERMISSION_MODE_META,
   PROVIDER_META,
@@ -84,6 +87,7 @@ import {
 } from '../bot-models';
 import {useSession} from '../shared/Accounts';
 import {
+  LEGACY_SHELL_UNAVAILABLE_MESSAGE,
   botDesktopClient,
   resolveBotSurfaceMode,
 } from '../shared/bot-desktop-client';
@@ -153,11 +157,11 @@ import {
 } from './bots-layout';
 import {BotMarkdown} from './BotMarkdown';
 import {
+  BOT_AVATAR_OPTIONS,
   BotAvatarIcon,
   BotSettingsView,
   PermissionModeIcon,
 } from './BotSettingsView';
-import {RoleTemplateModal, type RoleTemplateCreatePayload} from './RoleTemplateModal';
 import {scopeSummary} from './BotScope';
 import {NeedsYou} from './NeedsYou';
 import {crmReviewCardKey, mergeInboxPages} from './needs-you-helpers';
@@ -169,6 +173,7 @@ const RING_RADIUS = (RING_SIZE - RING_STROKE) / 2;
 const RING_CIRCUMFERENCE = 2 * Math.PI * RING_RADIUS;
 const HOVER_OPEN_DELAY_MS = 150;
 const HOVER_CLOSE_DELAY_MS = 100;
+const MAX_CHAT_ATTACHMENTS = 6;
 
 type BotsWorkspaceCache = {
   userKey: string;
@@ -416,10 +421,10 @@ function ContextUsageRing({usage}: {usage: BotContextUsageSummary}) {
 
 export function BotsPage() {
   const {user} = useSession();
-  return <BotsWorkspace key={user.id} userKey={user.id} isAdmin={user.role === 'admin'}/>;
+  return <BotsWorkspace key={user.id} userKey={user.id}/>;
 }
 
-function BotsWorkspace({userKey, isAdmin}: {userKey: string; isAdmin: boolean}) {
+function BotsWorkspace({userKey}: {userKey: string}) {
   const [searchParams, setSearchParams] = useSearchParams();
   const [generation] = useState(() => sessionGeneration);
   const [cached] = useState(() => botsWorkspaceCache?.userKey === userKey ? botsWorkspaceCache : null);
@@ -441,6 +446,7 @@ function BotsWorkspace({userKey, isAdmin}: {userKey: string; isAdmin: boolean}) 
   const containerRef = useRef<HTMLDivElement | null>(null);
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const composerRef = useRef<HTMLTextAreaElement | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
   const leftDrawerBtnRef = useRef<HTMLButtonElement | null>(null);
   const rightDrawerBtnRef = useRef<HTMLButtonElement | null>(null);
   const itemsSectionRef = useRef<HTMLElement | null>(null);
@@ -576,6 +582,9 @@ function BotsWorkspace({userKey, isAdmin}: {userKey: string; isAdmin: boolean}) 
   const draftRef = useRef(draft);
   draftRef.current = draft;
   const [attachmentsByChat, setAttachmentsByChat] = useState<Record<string, BotChatAttachmentInput[]>>({});
+  const dragDepth = useRef(0);
+  const [dragging, setDragging] = useState(false);
+  const readingAttachments = useRef(false);
   const sendingRef = useRef(false);
   const botsRef = useRef(bots);
   botsRef.current = bots;
@@ -603,8 +612,11 @@ function BotsWorkspace({userKey, isAdmin}: {userKey: string; isAdmin: boolean}) 
   const [inspectingResult, setInspectingResult] = useState<BotAutomationResultNote | null>(null);
 
   const [newBotOpen, setNewBotOpen] = useState(false);
+  const [newBotName, setNewBotName] = useState('');
+  const [newBotDesc, setNewBotDesc] = useState('');
+  const [newBotAvatar, setNewBotAvatar] = useState<BotAvatarKey>('robot');
+  const [newBotSoul, setNewBotSoul] = useState('');
   const [creatingBot, setCreatingBot] = useState(false);
-  const [createBotError, setCreateBotError] = useState('');
 
   const [autoModalOpen, setAutoModalOpen] = useState(false);
   const [editingAuto, setEditingAuto] = useState<BotAutomation | null>(null);
@@ -1270,25 +1282,19 @@ function BotsWorkspace({userKey, isAdmin}: {userKey: string; isAdmin: boolean}) 
     }
   };
 
-  const handleCreateFromTemplate = async (payload: RoleTemplateCreatePayload) => {
-    if (creatingBot) return;
+  const handleCreateBot = async () => {
+    const name = newBotName.trim();
+    if (!name || creatingBot) return;
     setCreatingBot(true);
-    setCreateBotError('');
     setActionError('');
     try {
-      const res = payload.mode === 'custom'
-        ? await createBotProfile({
-            name: payload.name,
-            description: payload.description,
-            avatar: payload.avatar,
-            presetKind: 'custom',
-          })
-        : await createBotProfile({
-            rolePresetId: payload.rolePresetId,
-            ...(payload.accountIds?.length ? {accountIds: payload.accountIds} : {}),
-            ...(payload.companyId ? {companyId: payload.companyId} : {}),
-            ...(payload.materialTags?.length ? {materialTags: payload.materialTags} : {}),
-          });
+      const res = await createBotProfile({
+        name,
+        description: newBotDesc.trim(),
+        avatar: newBotAvatar,
+        soul: newBotSoul.trim(),
+        presetKind: 'custom',
+      });
       setBots(prev => [...prev, res.bot]);
       setChats(prev => [...prev, res.homeChat]);
       setMessagesByChat(prev => ({...prev, [res.homeChat.id]: []}));
@@ -1296,9 +1302,13 @@ function BotsWorkspace({userKey, isAdmin}: {userKey: string; isAdmin: boolean}) 
       setActiveChatId(res.homeChat.id);
       setRightTab('home');
       setNewBotOpen(false);
+      setNewBotName('');
+      setNewBotDesc('');
+      setNewBotAvatar('robot');
+      setNewBotSoul('');
       if (layoutMode === 'single-column') closeDrawer(false);
     } catch (err) {
-      setCreateBotError(readableError(err instanceof Error ? err.message : '', '启用数字员工失败，请重试。'));
+      setActionError(readableError(err instanceof Error ? err.message : '', '创建 Bot 失败，请重试。'));
     } finally {
       setCreatingBot(false);
     }
@@ -1390,8 +1400,101 @@ function BotsWorkspace({userKey, isAdmin}: {userKey: string; isAdmin: boolean}) 
     if (activeChat) setAttachmentsByChat(prev => ({...prev, [activeChat.id]: attachments}));
   };
 
-  const files = useBotAttachments(activeChat?.id ?? '', pendingAttachments, setPendingAttachments,
-    !activeChat || Boolean(runningChatId && runningChatId !== activeChat.id));
+  const addAttachments = async (files?: File[]) => {
+    if (!activeChat || !desktopState.bridgePresent && !files) return;
+    if (readingAttachments.current) {
+      setActionError('正在读取附件，请稍后重试。');
+      return;
+    }
+    readingAttachments.current = true;
+    setActionError('');
+    try {
+      if (files && files.length > MAX_CHAT_ATTACHMENTS) throw new Error('每次最多添加 6 个附件。');
+      const paths: string[] = [];
+      const browserFiles: File[] = [];
+      for (const file of files ?? []) {
+        const path = desktopState.bridgePresent && botDesktopClient.getPathForFile(file);
+        if (path) paths.push(path);
+        else browserFiles.push(file);
+      }
+      const incoming = await Promise.all(browserFiles.map(readBrowserFileAttachment));
+      if (!files || paths.length) {
+        const result = files
+          ? await botDesktopClient.readChatAttachments(paths)
+          : await botDesktopClient.pickChatAttachments();
+        if (!result.ok) {
+          if (!files && result.error === LEGACY_SHELL_UNAVAILABLE_MESSAGE) fileInputRef.current?.click();
+          else setActionError(result.error || '读取附件失败，请重试。');
+          return;
+        }
+        incoming.push(...result.attachments);
+      }
+      const merged = [...pendingAttachments];
+      for (const item of incoming) {
+        if (merged.some(other => item.path && other.path ? item.path === other.path :
+          item.name === other.name && item.size === other.size && item.dataUrl === other.dataUrl &&
+          item.textExcerpt === other.textExcerpt)) continue;
+        merged.push(item);
+      }
+      if (merged.length > MAX_CHAT_ATTACHMENTS) throw new Error('每条消息最多添加 6 个附件，请移除部分附件后重试。');
+      const added = merged.slice(pendingAttachments.length);
+      if (added.length) {
+        setAttachmentsByChat(prev => ({...prev, [activeChat.id]: [...(prev[activeChat.id] ?? []), ...added]}));
+      }
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : '读取附件失败，请重试。');
+    } finally {
+      readingAttachments.current = false;
+    }
+  };
+
+  const handleAttachClick = () => {
+    if (desktopState.bridgePresent) void addAttachments();
+    else fileInputRef.current?.click();
+  };
+
+  const handleFileInputChange = (e: ChangeEvent<HTMLInputElement>) => {
+    const files = Array.from(e.target.files ?? []);
+    e.target.value = '';
+    if (files.length) void addAttachments(files);
+  };
+
+  const handleComposerPaste = (e: ReactClipboardEvent<HTMLTextAreaElement>) => {
+    const pastedFiles = clipboardFiles(e.clipboardData);
+    if (pastedFiles.length) {
+      e.preventDefault();
+      void addAttachments(pastedFiles);
+    }
+  };
+
+  const captureFileDrag = (event: ReactDragEvent) => {
+    if (!event.dataTransfer.types.includes('Files')) return false;
+    event.preventDefault();
+    event.stopPropagation();
+    return true;
+  };
+
+  const dropHandlers = {
+    onDragEnter(event: ReactDragEvent) {
+      if (!captureFileDrag(event) || !activeChat) return;
+      if (++dragDepth.current === 1) setDragging(true);
+    },
+    onDragOver(event: ReactDragEvent) {
+      if (captureFileDrag(event)) event.dataTransfer.dropEffect = activeChat ? 'copy' : 'none';
+    },
+    onDragLeave(event: ReactDragEvent) {
+      if (!captureFileDrag(event)) return;
+      dragDepth.current = Math.max(0, dragDepth.current - 1);
+      if (!dragDepth.current) setDragging(false);
+    },
+    onDrop(event: ReactDragEvent) {
+      if (!captureFileDrag(event)) return;
+      dragDepth.current = 0;
+      setDragging(false);
+      const files = Array.from(event.dataTransfer.files);
+      if (files.length) void addAttachments(files);
+    },
+  };
 
   const runTurnInChat = async (
     bot: BotProfile,
@@ -1471,7 +1574,15 @@ function BotsWorkspace({userKey, isAdmin}: {userKey: string; isAdmin: boolean}) 
             role: 'user',
             content: contentToSave,
             status: 'done',
-            ...(attachments.length > 0 && {attachments: attachments.map(attachmentMeta)}),
+            ...(attachments.length > 0
+              ? {
+                  attachments: attachments.map(a => ({
+                    name: a.name,
+                    mimeType: a.mimeType,
+                    size: a.size,
+                  })),
+                }
+              : {}),
           });
           if (generation !== sessionGeneration) return;
           currentChat = savedUser.chat;
@@ -1612,15 +1723,12 @@ function BotsWorkspace({userKey, isAdmin}: {userKey: string; isAdmin: boolean}) 
         : (diagnosticError || `未能获得回复，请检查「AI 账户」中的 ${PROVIDER_META[provider].name} 登录或密钥状态后重试。`);
       const status = result.ok ? 'done' : 'error';
 
-      const latestTurn = botTurns.snapshot()[chat.id] ?? turn;
-      const trace = buildTurnTrace(latestTurn, result.usage);
       const savedReply = await appendBotChatMessage(chat.id, {
         role: 'assistant',
         content: assistantContent,
         status,
         codexThreadId: result.codexThreadId,
         expectedProfileVersion: bot.profileVersion,
-        ...(trace ? {trace} : {}),
       });
       setChats(prev => prev.map(c => (c.id === savedReply.chat.id ? savedReply.chat : c)));
       setMessagesByChat(prev => ({
@@ -1714,7 +1822,7 @@ function BotsWorkspace({userKey, isAdmin}: {userKey: string; isAdmin: boolean}) 
   const activeChatQueuedTurns = activeChat ? (queuedTurnsByChat[activeChat.id] ?? []) : [];
 
   const handleSendComposer = async () => {
-    if (files.reading) {
+    if (readingAttachments.current) {
       setActionError('正在读取附件，请稍后发送。');
       return;
     }
@@ -1725,7 +1833,7 @@ function BotsWorkspace({userKey, isAdmin}: {userKey: string; isAdmin: boolean}) 
     }
 
     const rawText = draft;
-    const atts = files.prepared;
+    const atts = [...pendingAttachments];
     const quote = replyingTo;
     const editTarget = editingMsg;
     const text = quote
@@ -1754,12 +1862,12 @@ function BotsWorkspace({userKey, isAdmin}: {userKey: string; isAdmin: boolean}) 
           overrideMessages: rewound.messages,
           resetHistory: true,
           alreadyLocked: true,
-          restoreDraftOnFailure: {rawText, attachments: pendingAttachments},
+          restoreDraftOnFailure: {rawText, attachments: atts},
         });
       } catch (err) {
         sendingRef.current = false;
         setDraft(rawText);
-        if (atts.length > 0) setPendingAttachments(pendingAttachments);
+        if (atts.length > 0) setPendingAttachments(atts);
         setEditingMsg(editTarget);
         setActionError(readableError(err instanceof Error ? err.message : '', '回溯编辑失败，原草稿已保留，请重试。'));
       }
@@ -1795,7 +1903,7 @@ function BotsWorkspace({userKey, isAdmin}: {userKey: string; isAdmin: boolean}) 
     setReplyingTo(null);
     void runTurnInChat(activeBot, activeChat, text, atts, {
       alreadyLocked: true,
-      restoreDraftOnFailure: {rawText, attachments: pendingAttachments, replyQuote: quote},
+      restoreDraftOnFailure: {rawText, attachments: atts, replyQuote: quote},
     });
   };
 
@@ -2308,12 +2416,12 @@ function BotsWorkspace({userKey, isAdmin}: {userKey: string; isAdmin: boolean}) 
   const leftPaneContent = (
     <div className="bots-orca-left">
       <div className="bots-orca-left-head">
-        <span className="bots-orca-left-title">数字员工</span>
+        <span className="bots-orca-left-title">Bots</span>
         <div className="bots-orca-left-actions">
           <button
             type="button"
             className={`icon-btn${searchOpen ? ' is-active' : ''}`}
-            aria-label="搜索数字员工"
+            aria-label="搜索 Bots"
             title="搜索"
             onClick={() => {
               setSearchOpen(prev => {
@@ -2327,12 +2435,9 @@ function BotsWorkspace({userKey, isAdmin}: {userKey: string; isAdmin: boolean}) 
           <button
             type="button"
             className="icon-btn"
-            aria-label="从岗位模板启用数字员工"
-            title="从岗位模板启用"
-            onClick={() => {
-              setCreateBotError('');
-              setNewBotOpen(true);
-            }}
+            aria-label="新建 Bot"
+            title="新建 Bot"
+            onClick={() => setNewBotOpen(true)}
           >
             <Plus size={15} aria-hidden="true"/>
           </button>
@@ -2345,7 +2450,7 @@ function BotsWorkspace({userKey, isAdmin}: {userKey: string; isAdmin: boolean}) 
             type="search"
             value={searchQuery}
             onChange={e => setSearchQuery(e.target.value)}
-            placeholder="搜索数字员工或会话…"
+            placeholder="搜索 Bot 或会话…"
             autoFocus
           />
         </div>
@@ -2356,11 +2461,11 @@ function BotsWorkspace({userKey, isAdmin}: {userKey: string; isAdmin: boolean}) 
           <WorkspaceSkeleton/>
         ) : loadError && !bots.length ? null : filteredBots.length === 0 ? (
           <div className="bots-orca-empty-left">
-            <p>{searchQuery ? '没有匹配的数字员工' : '还没有数字员工'}</p>
+            <p>{searchQuery ? '没有匹配的 Bot' : '还没有 Bot'}</p>
             {!searchQuery && (
               <button type="button" className="btn primary" onClick={() => setNewBotOpen(true)}>
                 <Plus size={14} aria-hidden="true"/>
-                <span>从岗位模板启用</span>
+                <span>新建 Bot</span>
               </button>
             )}
           </div>
@@ -2953,8 +3058,8 @@ function BotsWorkspace({userKey, isAdmin}: {userKey: string; isAdmin: boolean}) 
         </>
       )}
 
-      <section className="bots-pane bots-pane-center" aria-label="Bot 对话" {...files.dropHandlers}>
-        {files.dragging && activeChat && (
+      <section className="bots-pane bots-pane-center" aria-label="Bot 对话" {...dropHandlers}>
+        {dragging && activeChat && (
           <div className="bots-drop-overlay" role="status">
             <UploadSimple size={28} aria-hidden="true"/>
             <span>松开即可添加到对话，支持图片与文档（最多 6 个）</span>
@@ -3029,8 +3134,8 @@ function BotsWorkspace({userKey, isAdmin}: {userKey: string; isAdmin: boolean}) 
               <button
                 type="button"
                 className={`icon-btn${rightTab !== 'home' && isRightPaneVisible ? ' is-active' : ''}`}
-                aria-label="数字员工设置"
-                title="数字员工设置"
+                aria-label="Bot 设置"
+                title="Bot 设置"
                 onClick={() => {
                   if (layoutMode === 'three-pane') {
                     if (!rightPaneOpen) {
@@ -3093,37 +3198,6 @@ function BotsWorkspace({userKey, isAdmin}: {userKey: string; isAdmin: boolean}) 
           </div>
         )}
 
-        {runningChatId && runningChatId !== activeChat?.id && (() => {
-          const runningChatObj = chats.find(c => c.id === runningChatId) ?? null;
-          const runningBotObj = runningChatObj ? (bots.find(b => b.id === runningChatObj.botId) ?? null) : null;
-          return (
-            <div className="bots-center-banner bot-bg-capsule" role="status" data-bg-running-capsule="true">
-              <button
-                type="button"
-                className="bot-bg-capsule-jump"
-                onClick={() => {
-                  if (runningBotObj) setActiveBotId(runningBotObj.id);
-                  setActiveChatId(runningChatId);
-                }}
-              >
-                <span className="bot-bg-capsule-dot" aria-hidden="true"/>
-                <span>
-                  {runningBotObj ? `${runningBotObj.name} · ` : ''}
-                  {runningChatObj?.title || '另一个会话'} 正在后台运行 · 点击切回
-                </span>
-              </button>
-              <button
-                type="button"
-                className="bot-bg-capsule-stop"
-                aria-label="停止后台运行"
-                onClick={() => void handleCancelTurn()}
-              >
-                停止
-              </button>
-            </div>
-          );
-        })()}
-
         <div className="bots-chat-scroll">
           {loading ? (
             <WorkspaceSkeleton/>
@@ -3132,11 +3206,11 @@ function BotsWorkspace({userKey, isAdmin}: {userKey: string; isAdmin: boolean}) 
               <div className="bots-chat-empty-icon">
                 <BotAvatarIcon avatar="robot" size={28}/>
               </div>
-              <h2>还没有数字员工</h2>
-              <p>从 5 个外贸专业岗位模板中一键启用，直接委派获客、核价、交期与单证任务。</p>
+              <h2>还没有 Bot</h2>
+              <p>新建一个 Bot，自定义灵魂、定时自动化与 MCP 工具，直接在聊天中交办任务。</p>
               <button type="button" className="btn primary" onClick={() => setNewBotOpen(true)}>
                 <Plus size={15} aria-hidden="true"/>
-                <span>从岗位模板启用</span>
+                <span>新建 Bot</span>
               </button>
             </div>
           ) : loadingMessages && activeMessages.length === 0 && runningChatId !== activeChat?.id ? (
@@ -3146,17 +3220,8 @@ function BotsWorkspace({userKey, isAdmin}: {userKey: string; isAdmin: boolean}) 
               <div className="bots-chat-empty-icon">
                 <BotAvatarIcon avatar={activeBot.avatar} size={30}/>
               </div>
-              <h2>开始与 {activeBot.name} 协作</h2>
-              <p>{activeBot.description || '发送消息开始对话，或从下方场景快速发起任务'}</p>
-              <BotStarterCards
-                cards={resolveStarterCards({surface: 'workbench', bot: activeBot})}
-                disabled={Boolean(runningChatId)}
-                onSelect={prompt => {
-                  if (activeBot && activeChat) {
-                    void runTurnInChat(activeBot, activeChat, prompt, []);
-                  }
-                }}
-              />
+              <h2>开始与 {activeBot.name} 聊天</h2>
+              <p>{activeBot.description || '发送消息开始对话，或使用右侧自动化按计划执行任务'}</p>
             </div>
           ) : (
             <div className="bots-messages">
@@ -3327,14 +3392,22 @@ function BotsWorkspace({userKey, isAdmin}: {userKey: string; isAdmin: boolean}) 
                       </span>
                     )}
                     <div className="bots-msg-bubble">
-                      <BotMessageAttachments items={msg.attachments}/>
+                      {msg.attachments && msg.attachments.length > 0 && (
+                        <div className="bots-msg-attachments">
+                          {msg.attachments.map((att, idx) => (
+                            <span key={`${att.name}-${idx}`} className="bots-msg-att-chip">
+                              <Paperclip size={11} aria-hidden="true"/>
+                              <span>{att.name}</span>
+                            </span>
+                          ))}
+                        </div>
+                      )}
                       {msg.status === 'error' && (
                         <div className="bots-diagnostic-head">
                           <WarningCircle size={13} className="bot-icon-danger" aria-hidden="true"/>
                           <span>执行诊断详情</span>
                         </div>
                       )}
-                      {msg.role === 'assistant' && <BotExecutionTraceBar trace={msg.trace}/>}
                       <div className="bots-msg-content">
                         {msg.role === 'assistant' ? (
                           <BotMarkdown content={msg.content}/>
@@ -3413,7 +3486,26 @@ function BotsWorkspace({userKey, isAdmin}: {userKey: string; isAdmin: boolean}) 
                     <BotAvatarIcon avatar={activeBot.avatar} size={15}/>
                   </span>
                   <div className="bots-msg-bubble">
-                    <BotExecutionTraceBar liveSteps={runningToolCalls} liveStatus={runningStatus}/>
+                    {runningToolCalls.length > 0 && (
+                      <div className="bots-toolcall-strip" aria-label="工具调用进度">
+                        {runningToolCalls.map((tc, idx) => (
+                          <span
+                            key={`${tc.name}-${idx}`}
+                            className={`bots-toolcall-pill is-${tc.status}`}
+                          >
+                            {tc.status === 'running' ? (
+                              <span className="bots-spinner-ring is-xs" aria-hidden="true"/>
+                            ) : tc.status === 'error' ? (
+                              <WarningCircle size={12} className="bot-icon-danger" aria-hidden="true"/>
+                            ) : (
+                              <Check size={12} className="bot-icon-ok" aria-hidden="true"/>
+                            )}
+                            <Wrench size={11} aria-hidden="true"/>
+                            <span>{tc.label}</span>
+                          </span>
+                        ))}
+                      </div>
+                    )}
                     {runningStreamText ? (
                       <>
                         <div className="bots-msg-content">
@@ -3440,6 +3532,15 @@ function BotsWorkspace({userKey, isAdmin}: {userKey: string; isAdmin: boolean}) 
 
         {activeBot && activeChat && (
           <div className="bots-composer-area">
+            <input
+              ref={fileInputRef}
+              aria-label="选择附件"
+              type="file"
+              multiple
+              hidden
+              onChange={e => void handleFileInputChange(e)}
+            />
+
             {activeChatQueuedTurns.length > 0 && (
               <div className="bots-queue-strip" role="region" aria-label="待发送队列">
                 <div className="bots-queue-head">
@@ -3487,7 +3588,7 @@ function BotsWorkspace({userKey, isAdmin}: {userKey: string; isAdmin: boolean}) 
               </div>
             )}
 
-            <div className="bots-composer-box" {...files.dropHandlers}>
+            <div className="bots-composer-box" {...dropHandlers}>
               {editingMsg && (
                 <div className="bots-composer-context is-rewind" role="status">
                   <span className="bots-composer-context-lead">
@@ -3526,7 +3627,7 @@ function BotsWorkspace({userKey, isAdmin}: {userKey: string; isAdmin: boolean}) 
                 </div>
               )}
 
-              {files.tray}
+              <BotAttachments items={pendingAttachments} onChange={setPendingAttachments}/>
 
               <textarea
                 ref={composerRef}
@@ -3536,18 +3637,27 @@ function BotsWorkspace({userKey, isAdmin}: {userKey: string; isAdmin: boolean}) 
                 disabled={Boolean(runningChatId && runningChatId !== activeChat.id)}
                 onChange={e => setDraft(e.target.value)}
                 onKeyDown={handleComposerKeyDown}
-                onPaste={files.onPaste}
+                onPaste={handleComposerPaste}
                 placeholder={
                   runningChatId === activeChat.id
                     ? '当前轮正在回复，可继续输入加入待发送队列…'
-                    : '有问题尽管问…（可粘贴或拖入附件）'
+                    : '有问题尽管问…（支持粘贴图片或点击 + 添加文件）'
                 }
                 aria-label={`向 ${activeBot.name} 发送消息`}
               />
 
               <div className="bots-composer-bar">
                 <div className="bots-composer-left">
-                  {files.button}
+                  <button
+                    type="button"
+                    className="bots-composer-icon-btn"
+                    title="添加附件或图片"
+                    aria-label="添加附件或图片"
+                    disabled={Boolean(runningChatId && runningChatId !== activeChat.id)}
+                    onClick={() => void handleAttachClick()}
+                  >
+                    <Plus size={15} aria-hidden="true"/>
+                  </button>
 
                   <div className="bots-popover-anchor" data-composer-popover-anchor="">
                     <button
@@ -3643,7 +3753,7 @@ function BotsWorkspace({userKey, isAdmin}: {userKey: string; isAdmin: boolean}) 
                       className="bots-send-btn"
                       aria-label={runningChatId === activeChat.id ? '加入待发送队列' : '发送消息'}
                       title={runningChatId === activeChat.id ? '加入待发送队列（Enter）' : '发送（Enter）'}
-                      disabled={files.reading || !hasDraftOrAttachments || Boolean(runningChatId && runningChatId !== activeChat.id)}
+                      disabled={!hasDraftOrAttachments || Boolean(runningChatId && runningChatId !== activeChat.id)}
                       onClick={() => void handleSendComposer()}
                     >
                       <ArrowUp size={15} weight="bold" aria-hidden="true"/>
@@ -3777,16 +3887,73 @@ function BotsWorkspace({userKey, isAdmin}: {userKey: string; isAdmin: boolean}) 
         </Modal>
       )}
 
-      <RoleTemplateModal
-        open={newBotOpen}
-        isAdmin={isAdmin}
-        companies={activeCompanies}
-        accounts={takeoverAccounts}
-        creating={creatingBot}
-        error={createBotError}
-        onSubmit={handleCreateFromTemplate}
-        onClose={() => setNewBotOpen(false)}
-      />
+      {newBotOpen && (
+        <Modal title="新建 Bot" onClose={() => setNewBotOpen(false)}>
+          <div className="bot-api-form">
+            <div className="bots-avatar-picker" role="radiogroup" aria-label="选择图标">
+              {BOT_AVATAR_OPTIONS.map(opt => (
+                <button
+                  key={opt.key}
+                  type="button"
+                  role="radio"
+                  aria-checked={newBotAvatar === opt.key}
+                  aria-label={opt.label}
+                  title={opt.label}
+                  className={`bots-avatar-opt${newBotAvatar === opt.key ? ' is-active' : ''}`}
+                  onClick={() => setNewBotAvatar(opt.key)}
+                >
+                  <BotAvatarIcon avatar={opt.key} size={16}/>
+                </button>
+              ))}
+            </div>
+
+            <label className="form-field">
+              <span>名称</span>
+              <input
+                type="text"
+                maxLength={60}
+                value={newBotName}
+                onChange={e => setNewBotName(e.target.value)}
+                placeholder="例如：跟单助手 / 英语报价顾问"
+                autoFocus
+              />
+            </label>
+
+            <label className="form-field">
+              <span>一句话说明（可选）</span>
+              <input
+                type="text"
+                maxLength={240}
+                value={newBotDesc}
+                onChange={e => setNewBotDesc(e.target.value)}
+                placeholder="这个 Bot 擅长做什么"
+              />
+            </label>
+
+            <label className="form-field">
+              <span>灵魂设定（SOUL.md，可选）</span>
+              <textarea
+                rows={4}
+                value={newBotSoul}
+                onChange={e => setNewBotSoul(e.target.value)}
+                placeholder="例如：你是一位资深外贸跟单专家，回答简洁实用，遇到价格与交期会提醒核对成本…"
+              />
+            </label>
+
+            <div className="modal-actions">
+              <button type="button" className="btn" onClick={() => setNewBotOpen(false)}>取消</button>
+              <button
+                type="button"
+                className="btn primary"
+                disabled={creatingBot || !newBotName.trim()}
+                onClick={() => void handleCreateBot()}
+              >
+                {creatingBot ? '创建中…' : '创建 Bot'}
+              </button>
+            </div>
+          </div>
+        </Modal>
+      )}
 
       {autoModalOpen && (
         <Modal

@@ -221,8 +221,7 @@ export async function executeCrmActionsTx(c: PoolClient, user: User, request: un
           const orders = new Set(ordersOf(data, o.customerId).map(q => q.id));
           if (o.linkedOrderIds.some(id => !orders.has(id))) invalid("关联订单与客户不匹配");
         } else if (!previous || previous.status !== "open" ||
-          hash({ ...previous, stage: o.stage }) !== hash({ ...o, stageEnteredAt: o.stageEnteredAt ?? previous.stageEnteredAt }))
-          invalid("仅允许调整已有商机阶段");
+          hash({ ...previous, stage: o.stage }) !== hash(o)) invalid("仅允许调整已有商机阶段");
         if (previous?.stage !== o.stage || previous?.status !== o.status)
           await change(o.customerId, "stage_change", o.title + " · " + o.stage + " · " + o.status, o.id);
         cards.set(o.id, { ...o, version: previous?.version ?? 0 });

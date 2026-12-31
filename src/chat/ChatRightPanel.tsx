@@ -59,7 +59,6 @@ import {
   formatTranslateDuration,
   formatTranslateSettingsSummary,
   removeQuickReply,
-  updateQuickReply,
   type ChatDefaultSendLang,
   type ChatQuickReply,
   type ChatTranslateTone,
@@ -647,28 +646,6 @@ export function ChatRightPanel({
     setNewReplyContent('');
     setAddingReply(false);
     onNotify({text: '已保存快捷话术', kind: 'success'});
-  }
-
-  function handleUpdateQuickReply(
-    id: string,
-    input: {title: string; content: string},
-  ): boolean {
-    const title = input.title.trim();
-    const content = input.content.trim();
-    if (!title || !content || !chatPrefs.quickReplies.some(item => item.id === id)) {
-      return false;
-    }
-    setQuickReplyError('');
-    const next = updateQuickReply(chatPrefs.quickReplies, id, {title, content});
-    const saved = onUpdateChatPrefs({quickReplies: next}, {requirePersistence: true});
-    if (!saved) {
-      const message = '本地存储写入失败，未能更新话术，请重试。';
-      setQuickReplyError(message);
-      onNotify({text: message, kind: 'error'});
-      return false;
-    }
-    onNotify({text: '已更新快捷话术', kind: 'success'});
-    return true;
   }
 
   function handleDeleteQuickReply(id: string) {
@@ -1473,7 +1450,7 @@ export function ChatRightPanel({
   }
 
   return (
-    <aside className="chat-right-panel" aria-label="客户信息与数字员工">
+    <aside className="chat-right-panel" aria-label="客户信息与 Bot">
       <div className="chat-rp-narrow-head">
         {onBackToConvo && (
           <button
@@ -1508,7 +1485,7 @@ export function ChatRightPanel({
             className={`chat-rp-tab${activeTab === 'bot' ? ' is-active' : ''}`}
             onClick={() => setActiveTab('bot')}
           >
-            数字员工
+            Bot
           </button>
         </div>
 
@@ -1523,8 +1500,8 @@ export function ChatRightPanel({
             <button
               type="button"
               className="icon-btn chat-rp-expand-btn"
-              title="展开到数字员工工作台承接同一会话"
-              aria-label="展开到数字员工工作台"
+              title="展开到 Bots 工作台承接同一会话"
+              aria-label="展开到 Bots 工作台"
               onClick={handleExpandToBots}
             >
               <LinearExpandOutIcon size={14}/>
@@ -1581,7 +1558,6 @@ export function ChatRightPanel({
           onSetNewReplyContent={setNewReplyContent}
           onClearQuickReplyError={() => setQuickReplyError('')}
           onAddQuickReplySubmit={handleAddQuickReplySubmit}
-          onUpdateQuickReply={handleUpdateQuickReply}
           onDeleteQuickReply={handleDeleteQuickReply}
           onFillReply={reply => void handleFillReply(reply)}
           onCopyField={(k, t, l) => void handleCopyField(k, t, l)}

@@ -33,12 +33,7 @@ import {
   WarningCircle,
   Wrench,
 } from '@phosphor-icons/react';
-import {
-  getBotRoleTemplate,
-  isReadOnlyBossDistiller,
-  resolveBotRolePresetId,
-} from '../bot-role-templates';
-import {BotAdvancedDrawer} from './BotAdvancedDrawer';
+import {BotScope} from './BotScope';
 import {validateBotCoreGrants, type BotCoreGrantsV2} from '../bot-grants';
 import {
   BOT_DEFAULT_LOCAL_TIME,
@@ -238,12 +233,7 @@ export function BotSettingsView({
   onShowNeedsYou,
   onTidyMemoryNow,
 }: BotSettingsViewProps) {
-  const {user} = useSession();
-  const isAdmin = user.role === 'admin';
-  const roleDef = useMemo(() => getBotRoleTemplate(resolveBotRolePresetId(bot)), [bot.presetKind, bot.roleTemplate]);
-  const isBossReadOnly = isReadOnlyBossDistiller(bot);
   const [page, setPage] = useState<SettingsSubpageId>(null);
-  const [advancedDrawerOpen, setAdvancedDrawerOpen] = useState(Boolean(showScope && isAdmin));
   const [avatarPickerOpen, setAvatarPickerOpen] = useState(false);
   const [editingName, setEditingName] = useState(false);
   const [nameDraft, setNameDraft] = useState(bot.name);
@@ -880,10 +870,6 @@ export function BotSettingsView({
     const validated = validateBotCoreGrants(grants);
     if (!validated.ok) {
       setError(validated.error);
-      return false;
-    }
-    if (isBossReadOnly && (validated.value.writeMode !== 'propose' || validated.value.allowProposals !== false)) {
-      setError('经营参谋与销冠蒸馏官锁定为严格只读模式，不可开启写入权限。');
       return false;
     }
     setSavingGrants(true);
@@ -2304,9 +2290,7 @@ export function BotSettingsView({
                     <span className="bot-row-desc">{accessPresentation.summaryDesc}</span>
                   </div>
                 </div>
-                {isBossReadOnly ? (
-                  <span className="st-status-pill">仅管理员 · 只读</span>
-                ) : accessPresentation.isFullAccess ? (
+                {accessPresentation.isFullAccess ? (
                   <span className="st-status-pill is-ok">{accessPresentation.badgeLabel}</span>
                 ) : (
                   <button
@@ -2329,18 +2313,14 @@ export function BotSettingsView({
                   <input
                     type="checkbox"
                     aria-label="CRM 客户整理"
-                    disabled={isBossReadOnly}
-                    checked={isBossReadOnly ? false : bot.capabilities.crmSync}
-                    onChange={e => {
-                      if (isBossReadOnly) return;
-                      void runUpdate({capabilities: {...bot.capabilities, crmSync: e.target.checked}});
-                    }}
+                    checked={bot.capabilities.crmSync}
+                    onChange={e => void runUpdate({capabilities: {...bot.capabilities, crmSync: e.target.checked}})}
                   />
                   <span className="bot-switch-track" aria-hidden="true"/>
                 </label>
               </div>
 
-              {!isBossReadOnly && bot.capabilities.crmSync && (
+              {bot.capabilities.crmSync && (
                 <>
                   <div className="bot-inset-row">
                     <strong className="bot-row-title">未建档单聊自动建客户</strong>
@@ -2397,12 +2377,8 @@ export function BotSettingsView({
                   <input
                     type="checkbox"
                     aria-label="报价单预填"
-                    disabled={isBossReadOnly}
-                    checked={isBossReadOnly ? false : bot.capabilities.orderPrefill}
-                    onChange={e => {
-                      if (isBossReadOnly) return;
-                      void runUpdate({capabilities: {...bot.capabilities, orderPrefill: e.target.checked}});
-                    }}
+                    checked={bot.capabilities.orderPrefill}
+                    onChange={e => void runUpdate({capabilities: {...bot.capabilities, orderPrefill: e.target.checked}})}
                   />
                   <span className="bot-switch-track" aria-hidden="true"/>
                 </label>
@@ -2411,23 +2387,14 @@ export function BotSettingsView({
               <button
                 type="button"
                 className="bot-inset-row bot-inset-row-btn"
-                disabled={isBossReadOnly}
-                onClick={() => {
-                  if (!isBossReadOnly) setPage('auto-reply');
-                }}
+                onClick={() => setPage('auto-reply')}
               >
                 <strong className="bot-row-title">自动回复</strong>
                 <div className="bots-row-value-end">
                   <span className="bots-row-val-text">
-                    {isBossReadOnly
-                      ? '只读禁用'
-                      : !browserAutomationEnabled
-                        ? '关闭'
-                        : allowChatBrowserReply
-                          ? '自动发送'
-                          : '已开启'}
+                    {!browserAutomationEnabled ? '关闭' : allowChatBrowserReply ? '自动发送' : '已开启'}
                   </span>
-                  {!isBossReadOnly && <CaretRight size={14} className="bot-row-chevron" aria-hidden="true"/>}
+                  <CaretRight size={14} className="bot-row-chevron" aria-hidden="true"/>
                 </div>
               </button>
             </div>
@@ -2464,9 +2431,7 @@ export function BotSettingsView({
                     </span>
                   </div>
                 </div>
-                {isBossReadOnly ? (
-                  <span className="st-status-pill">仅管理员 · 只读</span>
-                ) : accessPresentation.isFullAccess ? (
+                {accessPresentation.isFullAccess ? (
                   <span className="st-status-pill is-ok">{accessPresentation.badgeLabel}</span>
                 ) : (
                   <button
@@ -2662,27 +2627,12 @@ export function BotSettingsView({
     }
   };
 
-  useEffect(() => {
-    if (showScope && isAdmin) setAdvancedDrawerOpen(true);
-  }, [showScope, isAdmin]);
-
-  useEffect(() => {
-    if (!isAdmin && (page === 'soul' || page === 'memory' || page === 'tools' || page === 'connectors')) {
-      setPage(null);
-    }
-  }, [isAdmin, page]);
-
-  const effectivePage: SettingsSubpageId =
-    !isAdmin && (page === 'soul' || page === 'memory' || page === 'tools' || page === 'connectors')
-      ? null
-      : page;
-
   return (
     <div ref={rootRef} className="bots-settings-view">
-      {effectivePage ? breadcrumb : null}
+      {breadcrumb}
 
       <div className="bots-settings-scroll">
-        {effectivePage ? (
+        {page ? (
           renderSubpage()
         ) : (
           <div className="bots-settings-pane">
@@ -2692,7 +2642,7 @@ export function BotSettingsView({
                   type="button"
                   className="bots-identity-avatar-btn"
                   title="更换图标"
-                  aria-label="更换数字员工图标"
+                  aria-label="更换 Bot 图标"
                   aria-expanded={avatarPickerOpen}
                   onClick={() => setAvatarPickerOpen(prev => !prev)}
                 >
@@ -2758,15 +2708,13 @@ export function BotSettingsView({
                   ))}
                 </div>
               )}
-              {roleDef && (
-                <div className="bot-role-meta-row">
-                  <span className="bot-role-pill">{roleDef.name}</span>
-                  {isBossReadOnly && <span className="bot-role-pill is-readonly">仅管理员 · 只读</span>}
-                </div>
-              )}
             </div>
 
-            <div className="bots-settings-section-title">数字员工</div>
+            <BotScope key={bot.id} bot={bot} companies={companies} expanded={showScope}
+              accounts={takeoverAccounts} saving={savingGrants} save={saveAccess}
+              loading={takeoverLoading} unavailable={accountsUnavailable} retry={() => setAccountRetry(n => n + 1)}/>
+
+            <div className="bots-settings-section-title">智能体</div>
             <div className="bot-inset-group">
               <button
                 type="button"
@@ -2792,16 +2740,12 @@ export function BotSettingsView({
                   </span>
                   <div className="bot-row-copy">
                     <strong className="bot-row-title">访问权限</strong>
-                    <span className="bot-row-desc">
-                      {isBossReadOnly ? '严格只读诊断模式（不可改写业务数据）' : accessPresentation.summaryDesc}
-                    </span>
+                    <span className="bot-row-desc">{accessPresentation.summaryDesc}</span>
                   </div>
                 </div>
-                {isBossReadOnly ? (
-                  <span className="bots-row-val-text">只读</span>
-                ) : accessPresentation.isFullAccess ? (
+                {accessPresentation.isFullAccess ? (
                   <span className="bots-row-val-text">{accessPresentation.badgeLabel}</span>
-                ) : isAdmin ? (
+                ) : (
                   <button
                     type="button"
                     className="btn"
@@ -2810,8 +2754,6 @@ export function BotSettingsView({
                   >
                     {savingGrants ? '开启中…' : '开启完全访问'}
                   </button>
-                ) : (
-                  <span className="bots-row-val-text">{accessPresentation.badgeLabel}</span>
                 )}
               </div>
 
@@ -2847,6 +2789,39 @@ export function BotSettingsView({
                   <span className="bot-switch-track" aria-hidden="true"/>
                 </label>
               </div>
+            </div>
+
+            <div className="bots-settings-section-title">灵魂与记忆</div>
+            <div className="bot-inset-group">
+              <button
+                type="button"
+                className="bot-inset-row bot-inset-row-btn"
+                onClick={() => setPage('soul')}
+              >
+                <div className="bot-row-lead">
+                  <span className="bot-row-icon" aria-hidden="true"><NotePencil size={15}/></span>
+                  <strong className="bot-row-title">灵魂</strong>
+                </div>
+                <div className="bots-row-value-end">
+                  <span className="bots-row-val-text">SOUL.md</span>
+                  <CaretRight size={14} className="bot-row-chevron" aria-hidden="true"/>
+                </div>
+              </button>
+
+              <button
+                type="button"
+                className="bot-inset-row bot-inset-row-btn"
+                onClick={() => setPage('memory')}
+              >
+                <div className="bot-row-lead">
+                  <span className="bot-row-icon" aria-hidden="true"><Brain size={15}/></span>
+                  <strong className="bot-row-title">记忆</strong>
+                </div>
+                <div className="bots-row-value-end">
+                  <span className="bots-row-val-text">MEMORY.md</span>
+                  <CaretRight size={14} className="bot-row-chevron" aria-hidden="true"/>
+                </div>
+              </button>
             </div>
 
             <div className="bots-settings-section-title">自动化</div>
@@ -2926,8 +2901,40 @@ export function BotSettingsView({
               </button>
             </div>
 
-            <div className="bots-settings-section-title">技能与高级</div>
+            <div className="bots-settings-section-title">访问</div>
             <div className="bot-inset-group">
+              <button
+                type="button"
+                className="bot-inset-row bot-inset-row-btn"
+                onClick={() => setPage('connectors')}
+              >
+                <div className="bot-row-lead">
+                  <span className="bot-row-icon" aria-hidden="true"><PlugsConnected size={15}/></span>
+                  <strong className="bot-row-title">工作区能力</strong>
+                </div>
+                <div className="bots-row-value-end">
+                  <span className="bots-row-val-text">{accessPresentation.badgeLabel}</span>
+                  <CaretRight size={14} className="bot-row-chevron" aria-hidden="true"/>
+                </div>
+              </button>
+
+              <button
+                type="button"
+                className="bot-inset-row bot-inset-row-btn"
+                onClick={() => setPage('tools')}
+              >
+                <div className="bot-row-lead">
+                  <span className="bot-row-icon" aria-hidden="true"><Wrench size={15}/></span>
+                  <strong className="bot-row-title">工具</strong>
+                </div>
+                <div className="bots-row-value-end">
+                  <span className="bots-row-val-text bot-tabular">
+                    {bot.enabledMcpIds.length > 0 ? `${bot.enabledMcpIds.length} 个 MCP` : '内置'}
+                  </span>
+                  <CaretRight size={14} className="bot-row-chevron" aria-hidden="true"/>
+                </div>
+              </button>
+
               <button
                 type="button"
                 className="bot-inset-row bot-inset-row-btn"
@@ -2942,31 +2949,13 @@ export function BotSettingsView({
                   <CaretRight size={14} className="bot-row-chevron" aria-hidden="true"/>
                 </div>
               </button>
-
-              {isAdmin && (
-                <button
-                  type="button"
-                  className="bot-inset-row bot-inset-row-btn"
-                  data-open-advanced-drawer="true"
-                  onClick={() => setAdvancedDrawerOpen(true)}
-                >
-                  <div className="bot-row-lead">
-                    <span className="bot-row-icon" aria-hidden="true"><Wrench size={15}/></span>
-                    <strong className="bot-row-title">高级定制</strong>
-                  </div>
-                  <div className="bots-row-value-end">
-                    <span className="bots-row-val-text">SOUL · MCP · 范围</span>
-                    <CaretRight size={14} className="bot-row-chevron" aria-hidden="true"/>
-                  </div>
-                </button>
-              )}
             </div>
 
             {bot.presetKind !== 'crm' && (
               <div className="bots-danger-zone">
                 <button type="button" className="btn quiet is-danger-text" onClick={() => setDeleteConfirmOpen(true)}>
                   <Trash size={14} aria-hidden="true"/>
-                  <span>删除数字员工…</span>
+                  <span>删除 Bot…</span>
                 </button>
               </div>
             )}
@@ -2982,27 +2971,10 @@ export function BotSettingsView({
         {savedTip && <p className="bots-saved-tip" role="status">{savedTip}</p>}
       </div>
 
-      {isAdmin && (
-        <BotAdvancedDrawer
-          open={advancedDrawerOpen}
-          bot={bot}
-          companies={companies}
-          takeoverAccounts={takeoverAccounts}
-          takeoverLoading={takeoverLoading}
-          accountsUnavailable={accountsUnavailable}
-          savingGrants={savingGrants}
-          accessBadgeLabel={accessPresentation.badgeLabel}
-          onRetryAccounts={() => setAccountRetry(n => n + 1)}
-          onSaveAccess={saveAccess}
-          onOpenSubpage={target => setPage(target)}
-          onClose={() => setAdvancedDrawerOpen(false)}
-        />
-      )}
-
       {deleteConfirmOpen && bot.presetKind !== 'crm' && (
         <Modal title={`删除 ${bot.name}`} onClose={() => setDeleteConfirmOpen(false)}>
           <p className="bots-modal-copy">
-            删除后，这位数字员工的对话记录和自动化任务都会一并移除，无法恢复。
+            删除后，这个 Bot 的对话记录和自动化任务都会一并移除，无法恢复。
           </p>
           <div className="modal-actions">
             <button type="button" className="btn" onClick={() => setDeleteConfirmOpen(false)}>取消</button>

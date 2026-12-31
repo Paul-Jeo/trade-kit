@@ -12,7 +12,6 @@ import {
   type KbEntryStatus,
   type KbEntryWriteInput,
   type KbFormulaMode,
-  type KbMaterialScope,
   type KbPricingConfig,
   type KbQuoteRow,
   type KbQuoteWriteInput,
@@ -20,7 +19,6 @@ import {
 } from '../kb-types';
 import {Btn, IconBtn, Modal, preventImeSubmit} from '../shared/ui';
 import {readableError} from '../shared/ui-errors';
-import {splitTagsInput} from './kb-classify';
 import {computeQuotePreviewUsd} from './kb-client';
 import {extractFilesFromDataTransfer, formatFileSize} from './kb-folder-scanner';
 
@@ -574,8 +572,6 @@ function AssetEditorModal({
   const [sendPolicy, setSendPolicy] = useState<KbAssetPolicy>(existing?.sendPolicy === 'forbidden' ? 'forbidden' : 'allow');
   const [useCase, setUseCase] = useState(existing?.useCase ?? '');
   const [cautionNote, setCautionNote] = useState(existing?.cautionNote ?? '');
-  const [materialScope, setMaterialScope] = useState<KbMaterialScope>(existing?.materialScope ?? 'company');
-  const [tagsText, setTagsText] = useState((existing?.tags ?? []).join(', '));
   const [queued, setQueued] = useState<QueuedAssetItem[]>([]);
   const [dragOver, setDragOver] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -669,15 +665,12 @@ function AssetEditorModal({
     const trimmedTitle = title.trim();
     const trimmedUseCase = useCase.trim();
     const trimmedNote = cautionNote.trim();
-    const parsedTags = splitTagsInput(tagsText);
     const byKey = new Map<string, KbAssetWriteInput>();
     for (const item of queued) {
       byKey.set(item.key, {
         filename: item.filename,
         relativePath: item.relativePath,
         sendPolicy: item.lockedForbidden ? 'forbidden' : item.sendPolicy,
-        materialScope,
-        ...(parsedTags.length ? {tags: parsedTags} : {}),
         ...(queued.length === 1 && trimmedTitle ? {title: trimmedTitle} : {}),
         ...(trimmedUseCase ? {useCase: trimmedUseCase} : {}),
         ...(trimmedNote ? {cautionNote: trimmedNote} : {}),
@@ -692,8 +685,6 @@ function AssetEditorModal({
           filename: parsedManual.filename,
           relativePath: parsedManual.relativePath,
           sendPolicy: lockedForbidden ? 'forbidden' : sendPolicy,
-          materialScope,
-          ...(parsedTags.length ? {tags: parsedTags} : {}),
           ...(trimmedTitle ? {title: trimmedTitle} : {}),
           ...(trimmedUseCase ? {useCase: trimmedUseCase} : {}),
           ...(trimmedNote ? {cautionNote: trimmedNote} : {}),
@@ -701,7 +692,7 @@ function AssetEditorModal({
       }
     }
     return [...byKey.values()];
-  }, [existing, queued, manualPath, title, useCase, cautionNote, sendPolicy, materialScope, tagsText]);
+  }, [existing, queued, manualPath, title, useCase, cautionNote, sendPolicy]);
 
   const handleSubmit = async () => {
     setError('');
@@ -722,8 +713,6 @@ function AssetEditorModal({
           useCase: useCase.trim(),
           sendPolicy,
           cautionNote: cautionNote.trim(),
-          materialScope,
-          tags: splitTagsInput(tagsText),
         });
         onClose();
       } catch (err) {
@@ -930,17 +919,6 @@ function AssetEditorModal({
               <input value={useCase} onChange={e => setUseCase(e.target.value)} placeholder="例如：发客户看公司画册或工厂实拍" />
             </label>
 
-            <label className="form-field">
-              <span>可见范围</span>
-              <select value={materialScope} onChange={e => setMaterialScope(e.target.value as KbMaterialScope)}>
-                <option value="company">公司共享</option>
-                <option value="role">按角色复用</option>
-              </select>
-            </label>
-            <label className="form-field">
-              <span>标签（逗号分隔）</span>
-              <input value={tagsText} onChange={e => setTagsText(e.target.value)} placeholder="例如：光伏组件, 证书" />
-            </label>
             <label className="form-field kb-span-2">
               <span>备注（选填）</span>
               <input

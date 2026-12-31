@@ -48,7 +48,6 @@ export type DesktopTrayNavigatePayload = {
 
 export type DesktopSlotMetadataSync = {
   aliases?: Record<string, string>;
-  companyIds?: Record<string, string>;
   order?: string[];
 };
 

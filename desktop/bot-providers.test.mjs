@@ -37,26 +37,6 @@ const screenshot = {
   dataUrl: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=',
 };
 
-test('PDF pages share six image slots with pasted images across native and HTTP providers', async t => {
-  const {runner} = fixture(t);
-  const pdf = {name:'scan.pdf', mimeType:'application/pdf', size:123, pageImages:Array(3).fill(screenshot)};
-  const attachments = [pdf, pdf, screenshot];
-  let staged;
-  runner.providers.run = async input => {
-    staged = input;
-    return {text:'ok'};
-  };
-  assert.ok((await runner.startBotChatTurn({...chat, attachments})).ok);
-  const args = cliArguments('codex', {id:'test'}, staged, null, '', '');
-  assert.equal(args.filter(arg => arg === '-i').length, 6);
-  assert.ok(staged.attachments.some(item => item.parseNotice?.includes('仅发送 2 页')));
-  for (const item of staged.attachments.filter(item => item.dataUrl)) assert.equal(existsSync(item.path), false);
-  const body = apiRequest({provider:'glm'}, findProviderModel('glm', 'glm-4.7'), {attachments}, [{role:'user', content:'看图'}]);
-  assert.equal(body.messages[0].content.length, 7);
-  const bad = {...pdf, pageImages:[{...screenshot, size:4194305}]};
-  assert.equal((await runner.startBotChatTurn({...chat, attachments:[bad]})).ok, false);
-});
-
 test('pasted images reach native CLI inputs, expire after the turn and reject forged bytes', async t => {
   const {runner} = fixture(t);
   let captured;
@@ -785,25 +765,6 @@ test('WorkBuddy and Kimi CLI pass >35K prompts via stdin without ENAMETOOLONG an
   assert.match(state.error, /损坏/);
 });
 
-test('native selection sends original bytes to the authenticated Bot parser', async t => {
-  const {runner, root} = fixture(t, {coreSession:{origin:identity.origin, session:{fetch: async (url, init) => {
-    assert.equal(url, identity.origin + '/api/bots/attachments/parse');
-    assert.equal(init.headers['content-type'], 'application/octet-stream');
-    assert.equal(init.credentials, 'include');
-    assert.equal(init.body.length, 5 * 1024 * 1024);
-    return Response.json({name:'a.pdf', mimeType:'application/pdf', size:init.body.length, pageImages:[screenshot]});
-  }}}});
-  const pdf = join(root, 'a.pdf');
-  writeFileSync(pdf, Buffer.alloc(5 * 1024 * 1024));
-  runner.openFileDialog = async ({filters}) => {
-    assert.ok(filters[0].extensions.includes('heif'));
-    return {filePaths:[pdf]};
-  };
-  const result = await runner.pickChatAttachments();
-  assert.equal(result.attachments[0].pageImages.length, 1);
-  assert.match((await runner.readChatAttachments([join(root, 'old.xls')])).error, /另存为/);
-});
-
 test('attachment picker bounds text, images, count and denies unpicked local paths', async t => {
   const { runner, root } = fixture(t);
   const file = join(root, 'a.md'), png = join(root, 'a.png');
@@ -1017,7 +978,7 @@ test('drop validates the whole selection before registering local paths', async 
   const {runner, root} = fixture(t);
   const text = join(root, 'doc.txt'), big = join(root, 'large.txt');
   writeFileSync(text, '样'.repeat(20000));
-  writeFileSync(big, Buffer.alloc(16 * 1024 * 1024 + 1));
+  writeFileSync(big, Buffer.alloc(4194305));
   for (const paths of [null, [null], ['doc.txt'], [text, big], [root], Array(7).fill(text)]) {
     const result = await runner.readChatAttachments(paths);
     assert.equal(result.ok, false);

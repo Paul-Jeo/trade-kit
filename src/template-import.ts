@@ -1,4 +1,4 @@
-import type {CompanyTemplate, DocType, TemplateFieldMapping} from './domain.ts';
+import type {CompanyTemplate, TemplateFieldMapping} from './domain.ts';
 
 export const templateUploadLimit = 15_000_000;
 export const templateUploadTypes = ['.xlsx', '.docx', '.pdf', '.png', '.jpg', '.jpeg', '.webp'];
@@ -9,5 +9,4 @@ export type TemplateImportResult = {
   fieldMappings: TemplateFieldMapping[];
   previewPages: {src: string; width: number; height: number}[];
   warnings: string[];
-  detectedDocType?: DocType;
 };

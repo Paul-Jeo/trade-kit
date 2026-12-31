@@ -140,7 +140,7 @@ export function primaryNavItems({
     ...(!openAccess ? [{id: 'prospecting' as const, to: '/prospecting', label: '获客', zone: 'primary' as const}] : []),
     ...(phase3Enabled ? [{id: 'customers' as const, to: '/customers', label: '客户', zone: 'primary' as const}] : []),
     {id: 'orders', to: '/records', label: '订单', zone: 'primary'},
-    ...(!openAccess ? [{id: 'bots' as const, to: '/bots', label: '数字员工', zone: 'tools' as const}] : []),
+    ...(!openAccess ? [{id: 'bots' as const, to: '/bots', label: 'Bots', zone: 'tools' as const}] : []),
     ...(phase2Enabled ? [{id: 'library' as const, to: '/library', label: '资料库', zone: 'tools' as const}] : []),
     ...(!openAccess ? [{id: 'trade-guide' as const, to: '/trade-guide', label: '外贸知识库', zone: 'tools' as const}] : []),
   ];

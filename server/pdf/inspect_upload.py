@@ -1,34 +1,14 @@
 """Inspect uploaded office files and create blank templates or visual references."""
-from contextlib import closing
-from io import BytesIO
 import json
+from contextlib import closing
 from pathlib import Path, PurePosixPath
 import re
 import sys
 from zipfile import ZipFile, ZIP_DEFLATED
 
-
-def checked_zip(path, required):
-    with ZipFile(path) as archive:
-        members = archive.infolist()
-        if (required not in archive.namelist() or len(members) > 1000 or
-                sum(entry.file_size for entry in members) > 80 * 1024 * 1024 or
-                len({entry.filename for entry in members}) != len(members) or
-                any(entry.flag_bits & 1 or entry.file_size > 24 * 1024 * 1024 for entry in members)):
-            raise ValueError("文件里的内容太多，或文件受到了保护。")
-
-
-def safe_picture(data):
-    from PIL import Image, ImageOps
-
-    with Image.open(BytesIO(data), formats=["PNG", "JPEG", "WEBP", "GIF"]) as image:
-        if image.width * image.height > 16_000_000:
-            raise ValueError("图片尺寸太大。")
-        corrected = ImageOps.exif_transpose(image)
-        corrected.thumbnail((1600, 1600))
-        output = BytesIO()
-        corrected.convert("RGBA").save(output, format="PNG")
-    return output.getvalue()
+from openpyxl.utils.cell import coordinate_to_tuple
+from openpyxl.worksheet.cell_range import CellRange
+from xlsx_template import checked_zip, clear_source_images, safe_picture, stripped_workbook, template_row, workbook
 
 
 def style_summary(cell):
@@ -44,8 +24,6 @@ def style_summary(cell):
 
 
 def inspect_xlsx(source, _work):
-    from xlsx_template import workbook
-
     book = workbook(source)
     sheets, remaining = [], 2400
     for sheet in book.worksheets:
@@ -68,9 +46,6 @@ def inspect_xlsx(source, _work):
 
 
 def blank_xlsx(source, output):
-    from openpyxl.utils.cell import coordinate_to_tuple
-    from xlsx_template import clear_source_images, stripped_workbook, template_row, workbook
-
     instructions = json.load(sys.stdin)
     book = stripped_workbook(workbook(source))
     for sheet in list(book.worksheets):
@@ -100,8 +75,6 @@ def blank_xlsx(source, output):
 def remove_rows(sheet, rows):
     if not rows:
         return
-    from openpyxl.worksheet.cell_range import CellRange
-
     start, end = min(rows), max(rows)
     if sorted(rows) != list(range(start, end + 1)) or start < 2 or end > sheet.max_row:
         raise ValueError("无法确认商品行的位置。")

@@ -1,5 +1,4 @@
 import type {
-  ChatAccountPatchRequest,
   ChatActivity,
   ChatReminder,
   ChatCustomer,
@@ -321,7 +320,7 @@ function runExclusiveMutation<T>(
 async function chatRequest<T>(
   path: string,
   options: {
-    method?: 'GET' | 'POST' | 'PATCH';
+    method?: 'GET' | 'POST';
     body?: unknown;
     signal?: AbortSignal;
     fallback: string;
@@ -424,29 +423,6 @@ export function setReminderPolicy(account: WaAccount, enabled: boolean, scopeKey
       method: 'POST', body, fallback: '未能更改提醒设置，请重试。',
     });
     recordAccountWrite(store, result.account);
-  });
-}
-
-export function patchChatAccount(
-  accountId: string,
-  patch: ChatAccountPatchRequest,
-  scopeKey = activeSessionScopeKey || 'default',
-  signal?: AbortSignal,
-): Promise<WaAccount> {
-  const store = ensureSessionStore(scopeKey);
-  const signature = JSON.stringify(patch);
-  return runExclusiveMutation(`${scopeKey}:account-patch:${accountId}`, signature, async () => {
-    const result = await chatRequest<{account: WaAccount}>(
-      `/api/chat/accounts/${encodeURIComponent(accountId)}`,
-      {
-        method: 'PATCH',
-        body: patch,
-        signal,
-        fallback: '保存账号设置失败，请稍后重试。',
-      },
-    );
-    recordAccountWrite(store, result.account);
-    return result.account;
   });
 }
 

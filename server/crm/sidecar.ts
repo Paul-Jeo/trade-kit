@@ -12,7 +12,7 @@ export async function workspace(): Promise<Data> {
 }
 
 const profileFields = ["customerId","tier","archivedAt","doNotContact","owner","nextFollowup","nextAction",
-  "cityPort","cycle","cycleDays","needs","latestSummary","legacySilentActivate","stageNeedsConfirm","version"] as const;
+  "cityPort","cycle","needs","latestSummary","legacySilentActivate","stageNeedsConfirm","version"] as const;
 const opportunityFields = ["id","customerId","title","isPrimary","stage","status","pausedResumeDate","wonAt",
   "wonBasis","historicalWon","lostAt","lostFromStage","lossReasonTagIds","linkedOrderIds","nextFollowup","nextAction","version"] as const;
 const tagFields = ["id","dimension","label","aliases","tone","system","disabled"] as const;
@@ -53,11 +53,8 @@ export async function saveProfile(c: PoolClient, profile: CrmProfile) {
 }
 
 export async function saveOpportunity(c: PoolClient, opportunity: CrmOpportunity) {
-  // The server owns the stage clock, including writes from clients that predate it.
   const saved = await insert(c, "crm_opportunities", opportunityFields, [opportunity],
-    `(workspace_id,id) DO UPDATE SET updated_at=now(),stage_entered_at=CASE
-      WHEN (crm_opportunities.stage,crm_opportunities.status) IS DISTINCT FROM (excluded.stage,excluded.status)
-      THEN now() ELSE crm_opportunities.stage_entered_at END,` + update(opportunityFields.slice(2)) +
+    "(workspace_id,id) DO UPDATE SET " + update(opportunityFields.slice(2)) +
     " WHERE crm_opportunities.customer_id=excluded.customer_id AND crm_opportunities.version=excluded.version-1");
   if (!saved) throw new ApiError(409, "商机编号冲突");
 }
@@ -95,8 +92,7 @@ export async function readEntities(c: PoolClient, customers?: Set<string>) {
   const lock = customers ? " FOR UPDATE" : "";
   const profiles = await c.query<CrmProfile>(`SELECT ${select(profileFields)} FROM crm_profiles
     WHERE workspace_id=$1${scope} ORDER BY customer_id${lock}`, args);
-  const opportunities = await c.query<CrmOpportunity>(`SELECT ${select(opportunityFields)},
-    to_char(stage_entered_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS "stageEnteredAt" FROM crm_opportunities
+  const opportunities = await c.query<CrmOpportunity>(`SELECT ${select(opportunityFields)} FROM crm_opportunities
     WHERE workspace_id=$1${scope} ORDER BY id${lock}`, args);
   for (const row of [...profiles.rows, ...opportunities.rows]) {
     for (const [key, value] of Object.entries(row)) if (value === null) Reflect.deleteProperty(row, key);

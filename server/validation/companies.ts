@@ -22,10 +22,7 @@ export function company(v: any) {
   for (const key of optional) if (v[key] !== undefined) text(v[key]);
 }
 
-export const bank = (v: any) => {
-  textFields(v, ["beneficiary", "account", "bank", "swift", "bankAddress"], ["beneficiaryAddress"]);
-  if (v.beneficiaryAddress !== undefined) text(v.beneficiaryAddress);
-};
+export const bank = (v: any) => textFields(v, ["beneficiary", "account", "bank", "swift", "bankAddress"]);
 
 export const profile = (v: any) => {
   const texts = [...companyTexts, ...foreignTexts, "registration"];
@@ -36,10 +33,9 @@ export const profile = (v: any) => {
   if (v.whatsapp !== undefined) text(v.whatsapp);
   if (!v.name.trim()) fail("公司中文名称不能为空");
   bank(v.bank);
-  keys(v.defaults, ["quotationTerms", "incoterm", "payment", "leadTime", "paymentMethods", "declaration"]);
+  keys(v.defaults, ["quotationTerms", "incoterm", "payment", "leadTime"]);
   arr(v.defaults.quotationTerms, 100).forEach(text);
   ["incoterm", "payment", "leadTime"].forEach((k) => text(v.defaults[k]));
-  for (const k of ["paymentMethods", "declaration"]) if (v.defaults[k] !== undefined) text(v.defaults[k]);
   image(v.logo);
   const seal = v.seal === undefined ? "" : v.seal;
   if (seal !== "") {

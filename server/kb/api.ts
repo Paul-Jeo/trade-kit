@@ -1,16 +1,13 @@
 import {
   normalizeKbAssetPath,
-  type KbAssetWriteInput, type KbCompanyConfigPatch, type KbEntryWriteInput, type KbImportFilePayload, type KbMaterialMetadata, type KbQuoteWriteInput,
+  type KbAssetWriteInput, type KbCompanyConfigPatch, type KbEntryWriteInput, type KbImportFilePayload, type KbQuoteWriteInput,
 } from "../../src/kb-types.ts";
 import { ApiError } from "../api-error.ts";
 import { defineApi, jsonReply, readJson, uuidPattern } from "../api-plugin.ts";
 import { requestUser } from "../auth.ts";
 import { requestAbort } from "../http/budget.ts";
 import { checkWrite, requestUrl } from "../http/guards.ts";
-import { uploadKbImageAsset } from "./asset-upload.ts";
 import { assetPolicy } from "./importer.ts";
-import { runKbRecallTest } from "./recall-test.ts";
-import { syncProductLibraryToKb } from "./sku-sync.ts";
 import { batchUpsertAssets, editRecord, exportKb, finishImport, patchCompany, preview, workspace, type AssetCreatePatch, type Collection } from "./store.ts";
 
 function invalid(): never {
@@ -53,23 +50,12 @@ function canonicalAssetPath(value: unknown, fallback?: string): string {
   const normalized = normalizeKbAssetPath(value);
   return normalized || invalid();
 }
-function materialMeta(data: Record<string, unknown>): KbMaterialMetadata {
-  const out: KbMaterialMetadata = {};
-  if (data.materialScope !== undefined) out.materialScope = choice(data.materialScope, ["company", "role"]);
-  if (data.tags !== undefined) {
-    if (!Array.isArray(data.tags) || data.tags.length > 20) invalid();
-    const cleaned = [...new Set(data.tags.map(t => text(t, 64)).filter(Boolean))];
-    out.tags = cleaned;
-  }
-  return out;
-}
-
 function parseAssetCreate(data: Record<string, unknown>): AssetCreatePatch {
   const filename = canonicalAssetPath(data.filename);
   const relativePath = canonicalAssetPath(data.relativePath, filename);
   const policy = choice(data.sendPolicy, ["allow", "forbidden"]);
   const sendPolicy = assetPolicy(relativePath + "/" + filename) === "forbidden" ? "forbidden" : policy;
-  const out: AssetCreatePatch = { filename, relativePath, sendPolicy, ...materialMeta(data) };
+  const out: AssetCreatePatch = { filename, relativePath, sendPolicy };
   if (data.assetHash !== undefined) out.assetHash = data.assetHash === null ? null : text(data.assetHash);
   if (data.title !== undefined) out.title = text(data.title);
   if (data.useCase !== undefined) out.useCase = text(data.useCase);
@@ -112,17 +98,16 @@ function config(body: Record<string, unknown>): KbCompanyConfigPatch {
 }
 
 function record(collection: Collection, data: Record<string, unknown>): KbEntryWriteInput | KbQuoteWriteInput | KbAssetWriteInput {
-  const meta = materialMeta(data);
   if (collection === "assets") {
     const filename = canonicalAssetPath(data.filename);
     const relativePath = canonicalAssetPath(data.relativePath, filename);
     const rawPolicy = data.sendPolicy === "restricted" ? "forbidden" : data.sendPolicy;
     const policy = choice(rawPolicy, ["allow", "forbidden"]);
-    return { ...meta, filename, relativePath, assetHash: data.assetHash == null ? null : text(data.assetHash),
+    return { filename, relativePath, assetHash: data.assetHash == null ? null : text(data.assetHash),
       title: text(data.title ?? filename), useCase: text(data.useCase ?? ""), cautionNote: text(data.cautionNote ?? ""),
       sendPolicy: assetPolicy(relativePath + "/" + filename) === "forbidden" ? "forbidden" : policy };
   }
-  const common = { ...meta, searchAliases: text(data.searchAliases ?? "", 65536), sourceRef: text(data.sourceRef ?? "") };
+  const common = { searchAliases: text(data.searchAliases ?? "", 65536), sourceRef: text(data.sourceRef ?? "") };
   if (collection === "entries") {
     return { ...common, kind: choice(data.kind, ["rule", "fact"]), topic: required(data.topic), title: required(data.title),
       content: required(data.content, 256 * 1024), priority: numeric(data.priority ?? 100, -1e9),
@@ -165,47 +150,14 @@ export const kbApi = defineApi("kb-api", () => async (req, res, next) => {
       if (path === "export") return reply(200, await exportKb(company()));
       return next();
     }
-    if (method === "POST" && path === "recall-test") {
-      checkWrite(req);
-      const body: unknown = await readJson(req, 64 * 1024, "检索请求超过 64 KiB");
-      object(body);
-      const companyId = body.companyId !== undefined ? required(body.companyId, 128) : company();
-      const queryText = text(body.queryText ?? "", 1024);
-      const tags = body.tags === undefined ? undefined : strings(body.tags);
-      const limit = body.limit === undefined ? undefined : numeric(body.limit, 1, 20);
-      return reply(200, await runKbRecallTest({ companyId, queryText, tags, limit }, { userRole: user.role }));
-    }
     if (user.role !== "admin") throw new ApiError(403, "仅管理员可修改公司知识库与价格规则");
     checkWrite(req);
     const run = /^imports\/([^/]+)\/(apply|discard)$/.exec(path);
     if (method === "POST" && run?.[2] === "discard") return reply(200, await finishImport(uuid(run[1])));
     const isPreview = method === "POST" && path === "imports/preview";
-    const isImageUpload = method === "POST" && path === "assets/upload";
-    const limit = isImageUpload ? 20 * 1024 * 1024 : isPreview ? 12 * 1024 * 1024 : 1024 * 1024;
-    const limitMsg = isImageUpload ? "图片上传超过 14 MiB" : isPreview ? "导入内容超过 12 MiB" : "请求超过 1 MiB";
-    const body: unknown = method === "DELETE" ? {} : await readJson(req, limit, limitMsg);
+    const limit = isPreview ? 12 * 1024 * 1024 : 1024 * 1024;
+    const body: unknown = method === "DELETE" ? {} : await readJson(req, limit, isPreview ? "导入内容超过 12 MiB" : "请求超过 1 MiB");
     object(body);
-    if (isImageUpload) {
-      const companyId = body.companyId !== undefined ? required(body.companyId, 128) : company();
-      const filename = canonicalAssetPath(body.filename);
-      const relativePath = body.relativePath !== undefined ? canonicalAssetPath(body.relativePath, filename) : filename;
-      const sendPolicy = body.sendPolicy === undefined ? undefined : choice(body.sendPolicy, ["allow", "forbidden"]);
-      const dataUrl = typeof body.dataUrl === "string" ? body.dataUrl : invalid();
-      return reply(200, await uploadKbImageAsset(companyId, {
-        filename,
-        relativePath,
-        dataUrl,
-        title: body.title === undefined ? undefined : text(body.title),
-        useCase: body.useCase === undefined ? undefined : text(body.useCase),
-        cautionNote: body.cautionNote === undefined ? undefined : text(body.cautionNote),
-        sendPolicy,
-        ...materialMeta(body),
-      }));
-    }
-    if (method === "POST" && path === "sync-products") {
-      const companyId = body.companyId !== undefined ? required(body.companyId, 128) : company();
-      return reply(200, await syncProductLibraryToKb(companyId));
-    }
     if (isPreview) {
       if (!Array.isArray(body.files) || !body.files.length) invalid();
       const files = body.files.map(filePayload);

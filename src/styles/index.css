@@ -17,15 +17,12 @@
 @import './theme/settings.css';
 @import './theme/bots.css';
 @import './theme/bot-scope.css';
-@import './theme/digital-employees.css';
 @import './theme/global-bot.css';
 @import './theme/orchestration.css';
 @import './theme/prospecting.css';
 @import './theme/templates.css';
-@import './theme/template-sandbox.css';
 @import './chat.css';
 @import './chat-filing.css';
 @import './theme/orbit-rail.css';
 @import './kb.css';
-@import './kb-workbench.css';
 @import './theme/trade-guide.css';

@@ -17,16 +17,9 @@ const values: Record<string, [string, string]> = {
   'seller.phone': ['卖方电话', 'tel|telephone|mobile|phone|seller phone|电话|手机'],
   'buyer.phone': ['买方电话', 'buyer phone|买方电话'],
   'seller.email': ['卖方邮箱', 'email|e mail|seller email|邮箱|电子邮件'],
-  'buyer.email': ['买方邮箱', 'buyer email|客户邮箱|买方邮箱'],
-  'seller.whatsapp': ['卖方 WhatsApp', 'whatsapp'],
-  'seller.zalo': ['卖方 Zalo', 'zalo'],
-  'seller.registration': ['卖方税号', 'seller tax|seller registration|统一社会信用代码|卖方税号'],
-  'buyer.registration': ['买方税号', 'buyer tax|buyer registration|买方税号|客户税号'],
-  'doc.declaration': ['交易声明', 'declaration|motto|交易声明|诚信条款'],
   'trade.incoterm': ['贸易术语', 'incoterm|incoterms|price term|trade term|贸易术语|价格条款'],
   'trade.currency': ['币种', 'currency|币种|货币'],
   'trade.payment': ['付款方式', 'payment|payment term|payment terms|付款|付款方式|付款条件'],
-  'trade.paymentMethods': ['付款渠道', 'payment methods|payment method|付款渠道|汇款方式'],
   'trade.leadTime': ['交货期', 'lead time|delivery|delivery time|delivery date|交货期|交期'],
   'trade.validUntil': ['有效期', 'valid until|validity|有效期|有效日期'],
   'trade.origin': ['原产地', 'origin|country of origin|原产地|产地'],
@@ -42,7 +35,6 @@ const values: Record<string, [string, string]> = {
   'bank.bank': ['开户银行', 'bank|bank name|beneficiary bank|开户行|开户银行|银行'],
   'bank.swift': ['银行识别码', 'swift|swift code|bic|银行识别码'],
   'bank.bankAddress': ['银行地址', 'bank address|银行地址'],
-  'bank.beneficiaryAddress': ['收款人地址', 'beneficiary address|收款人地址|受益人地址'],
   'totals.subtotal': ['货值小计', 'subtotal|sub total|goods subtotal|货值小计|小计'],
   'totals.discount': ['折扣', 'discount|折扣|优惠'],
   'totals.freight': ['运费', 'freight|shipping cost|运费|海运费'],
@@ -74,7 +66,6 @@ const itemColumns: Record<string, [string, string]> = {
   'item.packing.packing': ['商品包装', 'packing|package|包装'],
   'item.packing.cartons': ['商品箱数', 'ctns|cartons|箱数'],
   'item.packing.perCarton': ['每箱件数', 'pcs per carton|pcs ctn|每箱数量'],
-  'item.packing.size': ['纸箱尺寸', 'carton size|dimensions|纸箱尺寸|外箱尺寸'],
   'item.packing.netWeight': ['商品净重', 'net weight|net wt|n w|净重'],
   'item.packing.grossWeight': ['商品毛重', 'gross weight|gross wt|g w|毛重'],
   'item.packing.volume': ['商品体积', 'volume|cbm|体积'],
@@ -94,26 +85,7 @@ const commonLabels = new Set(generic.split('|').map(normalize));
 const lookup = (list: Map<string, string>, text: string) => list.get(normalize(text)) ??
   (text.includes('/') ? text.split('/').map(part => list.get(normalize(part))).find(Boolean) : undefined);
 const isLabel = (text: string) => !!(lookup(valueAliases, text) || lookup(columnAliases, text) || commonLabels.has(normalize(text)));
-const summaryLabels: Record<string, string> = {
-  'terms.0.text': values.termsText[0],
-  'packing.quantity': '数量合计',
-  'bank.bankName': '开户银行',
-  'totals.currency': '币种',
-  'totals.feeItems': '附加费用明细',
-  'seller.nameZh': '卖方中文名称',
-  'seller.nameEn': '卖方英文名称',
-  'seller.partner': '当地联系方',
-  'seller.partnerAddress': '当地联系方地址',
-  'shipping.originStatement': '原产地声明',
-  'parties.seller': '卖方抬头',
-  'parties.buyer': '买方抬头',
-  'doc.titlePrimary': '单据主标题',
-  'doc.titleSecondary': '单据副标题',
-  'doc.pi': '形式发票号',
-  'doc.sc': '合同号',
-  'doc.ci': '商业发票号',
-  'item.extras': '自定义商品栏目',
-};
+const summaryLabels: Record<string, string> = {'terms.0.text': values.termsText[0], 'packing.quantity': '数量合计'};
 export const recognizedMapping = (path: string) => Object.hasOwn(summaryLabels, path) || Object.hasOwn(values, path) || Object.hasOwn(itemColumns, path);
 export const templateMappingLabel = (path: string) => values[path]?.[0] ?? itemColumns[path]?.[0] ?? summaryLabels[path] ?? '单据内容';
 const captionKeys: Record<string, string> = {

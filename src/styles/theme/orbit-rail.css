@@ -160,20 +160,19 @@
 
 .chat-orbit-logo-box {
   position: relative;
-  width: 34px;
-  height: 34px;
+  width: 36px;
+  height: 36px;
   border-radius: var(--r-lg);
-  background: transparent;
+  background: var(--surface);
+  border: 1px solid var(--sep);
   display: inline-flex;
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
 }
 
-.chat-left-rail.is-orbit .chat-slot-item.is-active .chat-orbit-unread-badge,
-.chat-left-rail.is-orbit .chat-slot-item.is-active .chat-slot-dot,
-.chat-left-rail.is-orbit .chat-slot-item.is-active .chat-orbit-alias-badge {
-  border-color: var(--nav-active-surface);
+.chat-left-rail.is-orbit .chat-slot-item.is-active .chat-orbit-logo-box {
+  border-color: var(--nav-active-border);
 }
 
 /* Corner 1 (Top-Right): Unread Count Badge */
@@ -202,9 +201,9 @@
   left: -2px;
   right: auto;
   bottom: -2px;
-  width: 10px;
-  height: 10px;
-  border: 2px solid var(--side-bg);
+  width: 9px;
+  height: 9px;
+  border: 1.5px solid var(--side-bg);
 }
 
 /* Corner 3 (Bottom-Right): Multi-slot Index / Custom Short Alias Micro-Badge */

@@ -23,7 +23,7 @@ export async function takeoverAccounts(c: PoolClient, a: Actor, id?: string, bot
   const bot = botId ? await ownedBot(c,a,botId,false) : null;
   const { rows } = await c.query<BotAccountTakeoverConfig>(`SELECT a.id AS "accountId",${platformSql} AS platform,label,
     display_phone AS "displayPhone",takeover_mode AS "takeoverMode",takeover_bot_id AS "takeoverBotId",
-    takeover_version::float8 AS "takeoverVersion",$4::jsonb || (takeover_policy - 'draftAssistEnabled') AS "takeoverPolicy",false AS "officialChannelReady",
+    takeover_version::float8 AS "takeoverVersion",$4::jsonb || takeover_policy AS "takeoverPolicy",false AS "officialChannelReady",
     (${platformSql}='whatsapp') AS "browserAutoReady"
     FROM wa_accounts a WHERE workspace_id=$1 AND member_id=$2 AND status='active' AND ($3::uuid IS NULL OR id=$3)
     AND ($5::uuid IS NULL OR EXISTS (SELECT FROM bot_profiles b JOIN bot_policies p ON p.workspace_id=b.workspace_id
@@ -44,9 +44,7 @@ export async function saveTakeover(c: PoolClient, a: Actor, id: string, body: un
   if (number(body.expectedVersion) !== Number(account.takeover_version)) conflict();
   const patch = body.takeoverPolicy ?? {};
   fields(patch, Object.keys(defaults));
-  const rawOld = { ...account.takeover_policy };
-  delete rawOld.draftAssistEnabled;
-  const old: Required<ChatTakeoverPolicy> = { ...defaults, ...rawOld };
+  const old: Required<ChatTakeoverPolicy> = { ...defaults, ...account.takeover_policy };
   const silent = patch.silentActivation === undefined ? {} : patch.silentActivation;
   fields(silent, Object.keys(defaults.silentActivation));
   const cfg = { ...old, ...patch, silentActivation: { ...old.silentActivation, ...silent } };

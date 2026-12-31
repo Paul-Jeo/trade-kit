@@ -7,7 +7,6 @@ import {
   CHAT_PLATFORMS,
   isChatPlatform,
   type ChatPlatform,
-  type WaAccount,
 } from '../chat-types.ts';
 import type {DesktopStatusPresentation, DesktopStatusTone} from './chat-desktop-state.ts';
 import {avatarInitials, type StorageLike} from './chat-prefs.ts';
@@ -26,18 +25,11 @@ export const PLATFORM_SHORT_LABEL: Readonly<Record<ChatPlatform, string>> = Obje
   meta: 'Meta',
 });
 
-export interface OrbitPendingSlotSync {
-  alias?: boolean;
-  companyId?: boolean;
-}
-
 export interface OrbitRailPrefs {
   compact: boolean;
   unreadOnly: boolean;
   slotOrder: string[];
   aliases: Record<string, string>;
-  companyIds?: Record<string, string>;
-  pendingSync?: Record<string, OrbitPendingSlotSync>;
 }
 
 export interface OrbitSlotItem {
@@ -48,11 +40,7 @@ export interface OrbitSlotItem {
   platformSlotCount: number;
   isPrimary: boolean;
   isActive: boolean;
-  waJid: string;
-  accountId: string | null;
   alias: string;
-  companyId: string;
-  companyName: string;
   microBadge: string;
   defaultTitle: string;
   displayName: string;
@@ -152,40 +140,7 @@ export function sanitizeOrbitRailPrefs(raw: unknown): OrbitRailPrefs {
     }
   }
 
-  const companyIds: Record<string, string> = {};
-  if (obj.companyIds && typeof obj.companyIds === 'object' && !Array.isArray(obj.companyIds)) {
-    for (const [rawKey, rawValue] of Object.entries(obj.companyIds as Record<string, unknown>)) {
-      const parsed = parseSlotCompositeKey(rawKey);
-      if (!parsed || typeof rawValue !== 'string') continue;
-      const clean = rawValue.trim().slice(0, 128);
-      if (!clean || /[\x00-\x1f]/.test(clean)) continue;
-      companyIds[slotCompositeKey(parsed.platform, parsed.slot)] = clean;
-    }
-  }
-
-  const pendingSync: Record<string, OrbitPendingSlotSync> = {};
-  if (obj.pendingSync && typeof obj.pendingSync === 'object' && !Array.isArray(obj.pendingSync)) {
-    for (const [rawKey, rawValue] of Object.entries(obj.pendingSync as Record<string, unknown>)) {
-      const parsed = parseSlotCompositeKey(rawKey);
-      if (!parsed || !rawValue || typeof rawValue !== 'object' || Array.isArray(rawValue)) continue;
-      const rec = rawValue as Record<string, unknown>;
-      const entry: OrbitPendingSlotSync = {};
-      if (rec.alias === true) entry.alias = true;
-      if (rec.companyId === true) entry.companyId = true;
-      if (entry.alias || entry.companyId) {
-        pendingSync[slotCompositeKey(parsed.platform, parsed.slot)] = entry;
-      }
-    }
-  }
-
-  return {
-    compact,
-    unreadOnly,
-    slotOrder,
-    aliases,
-    ...(Object.keys(companyIds).length > 0 ? {companyIds} : {}),
-    ...(Object.keys(pendingSync).length > 0 ? {pendingSync} : {}),
-  };
+  return {compact, unreadOnly, slotOrder, aliases};
 }
 
 function resolveDefaultStorage(): StorageLike | null {
@@ -243,139 +198,13 @@ export function setSlotAlias(
   return next;
 }
 
-export function setSlotCompanyId(
-  companyIds: Readonly<Record<string, string>> | undefined,
-  key: string,
-  rawCompanyId: string | null | undefined,
-): Record<string, string> | undefined {
-  const parsed = parseSlotCompositeKey(key);
-  if (!parsed) return companyIds ? {...companyIds} : undefined;
-  const normalizedKey = slotCompositeKey(parsed.platform, parsed.slot);
-  const clean = typeof rawCompanyId === 'string' ? rawCompanyId.trim().slice(0, 128) : '';
-  const next = {...(companyIds ?? {})};
-  if (!clean) {
-    delete next[normalizedKey];
-  } else {
-    next[normalizedKey] = clean;
-  }
-  return Object.keys(next).length > 0 ? next : undefined;
-}
-
-export function setSlotPendingSync(
-  pendingSync: Readonly<Record<string, OrbitPendingSlotSync>> | undefined,
-  key: string,
-  patch: OrbitPendingSlotSync | null,
-): Record<string, OrbitPendingSlotSync> | undefined {
-  const parsed = parseSlotCompositeKey(key);
-  if (!parsed) return pendingSync ? {...pendingSync} : undefined;
-  const normalizedKey = slotCompositeKey(parsed.platform, parsed.slot);
-  const next = {...(pendingSync ?? {})};
-  if (!patch) {
-    delete next[normalizedKey];
-  } else {
-    const merged: OrbitPendingSlotSync = {
-      ...(next[normalizedKey] ?? {}),
-      ...patch,
-    };
-    if (!merged.alias) delete merged.alias;
-    if (!merged.companyId) delete merged.companyId;
-    if (merged.alias || merged.companyId) {
-      next[normalizedKey] = merged;
-    } else {
-      delete next[normalizedKey];
-    }
-  }
-  return Object.keys(next).length > 0 ? next : undefined;
-}
-
-export function reconcileOrbitPrefsFromAccounts(input: {
-  prefs: OrbitRailPrefs;
-  accounts: readonly WaAccount[];
-  liveViews?: readonly DesktopLiveViewSummary[];
-  activePlatform?: ChatPlatform;
-  desktopStatus?: DesktopSyncStatus | null;
-}): OrbitRailPrefs {
-  const {prefs, accounts, liveViews = [], activePlatform, desktopStatus} = input;
-  if (!accounts.length) return prefs;
-  const byJid = new Map<string, WaAccount>();
-  for (const account of accounts) {
-    if (account.waJid) byJid.set(account.waJid, account);
-  }
-  const slotToView = new Map<string, {waJid: string; accountName: string}>();
-  for (const view of liveViews) {
-    if (view.waJid) {
-      slotToView.set(slotCompositeKey(view.platform, view.slot), {
-        waJid: view.waJid,
-        accountName: view.accountName?.trim() || '',
-      });
-    }
-  }
-  if (activePlatform && desktopStatus?.slot && desktopStatus.waJid) {
-    slotToView.set(slotCompositeKey(activePlatform, desktopStatus.slot), {
-      waJid: desktopStatus.waJid,
-      accountName: desktopStatus.accountName?.trim() || '',
-    });
-  }
-  let changed = false;
-  const nextAliases = {...prefs.aliases};
-  const nextCompanyIds = {...(prefs.companyIds ?? {})};
-  let nextPending: Record<string, OrbitPendingSlotSync> | undefined = prefs.pendingSync
-    ? {...prefs.pendingSync}
-    : undefined;
-
-  for (const [key, info] of slotToView) {
-    const account = byJid.get(info.waJid);
-    if (!account) continue;
-    const pending = nextPending?.[key];
-    const serverLabel = account.label.trim().slice(0, MAX_SLOT_ALIAS_LENGTH);
-    const serverCustomAlias = serverLabel && serverLabel !== info.accountName ? serverLabel : '';
-    const currentAlias = nextAliases[key] ?? '';
-
-    if (pending?.alias) {
-      if (currentAlias === serverCustomAlias || (currentAlias && currentAlias === serverLabel)) {
-        nextPending = setSlotPendingSync(nextPending, key, {alias: false});
-        changed = true;
-      }
-    } else if (currentAlias !== serverCustomAlias) {
-      if (serverCustomAlias) nextAliases[key] = serverCustomAlias;
-      else delete nextAliases[key];
-      changed = true;
-    }
-
-    const serverCompany = account.companyId?.trim() || '';
-    const currentCompany = nextCompanyIds[key] ?? '';
-    if (pending?.companyId) {
-      if (currentCompany === serverCompany) {
-        nextPending = setSlotPendingSync(nextPending, key, {companyId: false});
-        changed = true;
-      }
-    } else if (currentCompany !== serverCompany) {
-      if (serverCompany) nextCompanyIds[key] = serverCompany;
-      else delete nextCompanyIds[key];
-      changed = true;
-    }
-  }
-  if (!changed) return prefs;
-  return {
-    ...prefs,
-    aliases: nextAliases,
-    ...(Object.keys(nextCompanyIds).length > 0 ? {companyIds: nextCompanyIds} : {companyIds: undefined}),
-    ...(nextPending && Object.keys(nextPending).length > 0 ? {pendingSync: nextPending} : {pendingSync: undefined}),
-  };
-}
-
 export function removeSlotMetadata(prefs: OrbitRailPrefs, key: string): OrbitRailPrefs {
   const nextAliases = {...prefs.aliases};
   delete nextAliases[key];
-  const nextCompanyIds = {...(prefs.companyIds ?? {})};
-  delete nextCompanyIds[key];
-  const nextPending = setSlotPendingSync(prefs.pendingSync, key, null);
   return {
     ...prefs,
     slotOrder: prefs.slotOrder.filter(item => item !== key),
     aliases: nextAliases,
-    ...(Object.keys(nextCompanyIds).length > 0 ? {companyIds: nextCompanyIds} : {companyIds: undefined}),
-    ...(nextPending ? {pendingSync: nextPending} : {pendingSync: undefined}),
   };
 }
 
@@ -422,16 +251,8 @@ export function buildOrbitSlotItems(input: {
   desktopStatusView: DesktopStatusPresentation | null;
   latestStatus: DesktopSyncStatus | null;
   prefs: OrbitRailPrefs;
-  accounts?: readonly WaAccount[];
-  companies?: readonly {id: string; name: string}[];
 }): OrbitSlotItem[] {
-  const {activePlatform, desktopStatus, desktopStatusView, latestStatus, prefs, accounts = [], companies = []} = input;
-  const accountByJid = new Map<string, WaAccount>();
-  for (const acc of accounts) {
-    if (acc.waJid) accountByJid.set(acc.waJid, acc);
-  }
-  const companyNameById = new Map<string, string>();
-  for (const c of companies) companyNameById.set(c.id, c.name);
+  const {activePlatform, desktopStatus, desktopStatusView, latestStatus, prefs} = input;
   const activeSlot = desktopStatusView?.slot ?? desktopStatus?.slot ?? 'primary';
   const liveViews = latestStatus?.liveViews ?? desktopStatus?.liveViews ?? [];
   const viewByKey = new Map<string, DesktopLiveViewSummary>();
@@ -488,39 +309,27 @@ export function buildOrbitSlotItems(input: {
       const isPrimary = slot === 'primary';
       const isActive = plat === activePlatform && slot === activeSlot;
       const defaultTitle = isPrimary ? '主账号' : `账号 ${index + 1}`;
-      const rawJid =
-        (isActive ? desktopStatus?.waJid?.trim() : '') ||
-        view?.waJid?.trim() ||
+      const alias =
+        prefs.aliases[key]?.trim() ||
+        (isActive ? desktopStatus?.alias?.trim() : '') ||
+        view?.alias?.trim() ||
         '';
-      const matchedAccount = rawJid ? (accountByJid.get(rawJid) ?? null) : null;
       const accountName =
         (isActive ? desktopStatus?.accountName?.trim() : '') ||
         view?.accountName?.trim() ||
         '';
-      const serverLabel = matchedAccount?.label?.trim() || '';
-      const serverCustomAlias = serverLabel && serverLabel !== accountName ? serverLabel : '';
-      const aliasPending = Boolean(prefs.pendingSync?.[key]?.alias);
-      const companyPending = Boolean(prefs.pendingSync?.[key]?.companyId);
-      const alias = matchedAccount
-        ? (aliasPending ? (prefs.aliases[key]?.trim() || '') : serverCustomAlias)
-        : (
-            prefs.aliases[key]?.trim() ||
-            (isActive ? desktopStatus?.alias?.trim() : '') ||
-            view?.alias?.trim() ||
-            ''
-          );
-      const companyId = matchedAccount
-        ? (companyPending ? (prefs.companyIds?.[key]?.trim() || '') : (matchedAccount.companyId?.trim() || ''))
-        : (prefs.companyIds?.[key]?.trim() || '');
-      const companyName = companyId ? (companyNameById.get(companyId) ?? '') : '';
+      const rawJid =
+        (isActive ? desktopStatus?.waJid?.trim() : '') ||
+        view?.waJid?.trim() ||
+        '';
       const slotIdText = rawJid ? stripJid(rawJid) : '';
       const displayName = alias || accountName || defaultTitle;
       const platformShort = PLATFORM_SHORT_LABEL[plat];
       const detailText = alias
-        ? (companyName || accountName || slotIdText || CHAT_PLATFORMS[plat])
+        ? (accountName || slotIdText || CHAT_PLATFORMS[plat])
         : accountName
-          ? (companyName || slotIdText || CHAT_PLATFORMS[plat])
-          : (companyName || slotIdText || CHAT_PLATFORMS[plat]);
+          ? (slotIdText || CHAT_PLATFORMS[plat])
+          : (slotIdText || CHAT_PLATFORMS[plat]);
       const subText = detailText === CHAT_PLATFORMS[plat]
         ? CHAT_PLATFORMS[plat]
         : `${platformShort} · ${detailText}`;
@@ -552,11 +361,7 @@ export function buildOrbitSlotItems(input: {
         platformSlotCount: slots.length,
         isPrimary,
         isActive,
-        waJid: rawJid,
-        accountId: matchedAccount?.id ?? null,
         alias,
-        companyId,
-        companyName,
         microBadge,
         defaultTitle,
         displayName,

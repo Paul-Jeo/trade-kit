@@ -544,10 +544,7 @@ test("botDesktopClient stays in web_degraded on 404 or non-loopback host, and ac
     homeDir,
     resolveCli: (provider) =>
       provider === "antigravity" ? { file: "/usr/local/bin/agy", args: [], version: "1.6.4" } : null,
-    executeCli: async ({ input, onStdout }) => {
-      assert.match(input, /单价/);
-      assert.match(input, /未发送扫描页图片/);
-      assert.doesNotMatch(input, /base64/);
+    executeCli: async ({ onStdout }) => {
       onStdout(
         Buffer.from(
           JSON.stringify({
@@ -611,8 +608,6 @@ test("botDesktopClient stays in web_degraded on 404 or non-loopback host, and ac
     chatId: "web-local-chat-1",
     botName: "测试助手",
     provider: "antigravity",
-    attachments: [{name: "混合.pdf", size: 450000, mimeType: "application/pdf", textExcerpt: "单价",
-      pageImages: [{name: "page-1.jpg", mimeType: "image/jpeg", size: 300000, dataUrl: "data:image/jpeg;base64," + "A".repeat(400000)}]}],
     prompt: "你好",
   });
   unsubEvents();

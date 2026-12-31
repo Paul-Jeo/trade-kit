@@ -1,4 +1,4 @@
-import {customTemplateFor, docTypes, factoryTemplates, isModernTemplateId, isPresetTemplateId} from '../company-templates.ts';
+import {customTemplateFor, docTypes, factoryTemplates, isPresetTemplateId} from '../company-templates.ts';
 import {layoutLanguages} from '../companies.ts';
 import {companyDocumentLayout} from '../documents.ts';
 import type {CompanyTemplate, DocType, Language} from '../domain.ts';
@@ -37,7 +37,6 @@ export function templateKindLabel(template: CompanyTemplate): string {
     if (custom.sourceKind === 'imported-docx') return 'Word 导入';
     if (custom.sourceKind === 'imported-pdf') return 'PDF 导入';
     if (custom.sourceKind === 'imported-image') return '图片导入';
-    if (isModernTemplateId(custom.builtinId)) return '现代商业版式';
     if (custom.builtinId && Object.hasOwn(factoryTemplates, custom.builtinId)) return '工厂模板';
   }
   return template.layout === 'dongming' ? '经典双栏' : '正式标准';
@@ -53,21 +52,6 @@ export function templateDocSummary(template: CompanyTemplate): string {
 
 export function templateAccentApplicable(template: CompanyTemplate): boolean {
   return template.customTemplate?.engine !== 'xlsx';
-}
-
-export function supportsTemplateThemeCustomizer(template: CompanyTemplate): boolean {
-  return Boolean(template.customTemplate && template.customTemplate.engine !== 'xlsx');
-}
-
-export function setTemplateShowBankOnQuotation(template: CompanyTemplate, enabled: boolean): void {
-  const theme = (template.themeConfig ??= {});
-  if (enabled) {
-    theme.showBank = true;
-    if (template.customTemplate) template.customTemplate.showBankOnQuotation = true;
-  } else {
-    delete theme.showBank;
-    if (template.customTemplate) delete template.customTemplate.showBankOnQuotation;
-  }
 }
 
 export function templateHasFallbackDocs(template: CompanyTemplate): boolean {
