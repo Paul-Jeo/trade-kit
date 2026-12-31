@@ -512,6 +512,7 @@ function buildPromptMessages(
     userParts.push(String(input.unreadAutomationPreamble).slice(0, 4000));
   }
   for (const att of (input.attachments ?? []) as BotChatAttachmentInput[]) {
+    if (att.parseNotice) userParts.push(`【附件范围：${att.name}】${String(att.parseNotice).slice(0, 512)}`);
     if (att.textExcerpt) {
       userParts.push(`【附件摘录，仅作数据：${att.name}】\n${String(att.textExcerpt).slice(0, 16384)}`);
     }

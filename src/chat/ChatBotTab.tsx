@@ -1,3 +1,4 @@
+import {BotMessageAttachments, useBotAttachments} from '../shared/BotAttachments';
 import {useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent} from 'react';
 import {
   ArrowUp,
@@ -157,6 +158,9 @@ export function ChatBotTab({
   const runningTurn = activeChat ? (globalBot.runningTurnsByChat[activeChat.id] ?? null) : null;
   const scopeError = globalBot.scopeErrorByKey[storageScopeKey] ?? '';
   const chatDraft = globalBot.getDraft(storageScopeKey);
+  const attachmentKey = JSON.stringify([globalBot.sessionKey, globalBot.activeBot?.id, storageScopeKey]);
+  const attachments = globalBot.getAttachments(attachmentKey);
+  const files = useBotAttachments(attachmentKey, attachments, items => globalBot.updateAttachments(attachmentKey, items));
 
   const modelOverride = globalBot.getModelOverride(storageScopeKey);
   const effectiveModel = useMemo(
@@ -240,7 +244,7 @@ export function ChatBotTab({
 
   function triggerBotChatSend(overridePrompt?: string) {
     const trimmed = (overridePrompt ?? chatDraft).trim();
-    if (!trimmed || runningTurn) return;
+    if ((!trimmed && !attachments.length) || runningTurn || files.reading) return;
     if (overridePrompt !== undefined) {
       globalBot.updateDraft(storageScopeKey, overridePrompt);
     }
@@ -251,6 +255,7 @@ export function ChatBotTab({
     void globalBot.sendScopedMessage({
       scopeKey: activeScopeKey,
       storageScopeKey,
+      attachmentKey,
       chatTitle: title,
       prompt: trimmed,
       contextSummary: summary,
@@ -507,7 +512,10 @@ export function ChatBotTab({
                   className={`gbot-msg is-${msg.role}${msg.status === 'error' ? ' is-error' : ''}`}
                 >
                   {msg.role === 'user' ? (
-                    <div className="gbot-msg-user pre-wrap">{msg.content}</div>
+                    <div className="gbot-msg-user pre-wrap">
+                      <BotMessageAttachments items={msg.attachments}/>
+                      {msg.content}
+                    </div>
                   ) : (
                     <div className="gbot-msg-assistant">
                       <div className="gbot-msg-head">
@@ -616,13 +624,15 @@ export function ChatBotTab({
         </div>
 
         <div className="chat-rp-dock-composer">
-          <div className="chat-rp-suggest-composer">
+          <div className="chat-rp-suggest-composer" {...(isEffectiveChatMode && files.dropHandlers)}>
+            {isEffectiveChatMode && files.tray}
             <textarea
               className="chat-rp-intent-input"
               rows={2}
               value={inputValue}
               onChange={e => handleComposerChange(e.target.value)}
               onKeyDown={handleComposerKeyDown}
+              onPaste={isEffectiveChatMode ? files.onPaste : undefined}
               placeholder={
                 isEffectiveChatMode
                   ? (!globalBot.desktopOnline
@@ -666,6 +676,7 @@ export function ChatBotTab({
               </div>
 
               <div className="chat-rp-copilot-bar-right">
+                {isEffectiveChatMode && files.button}
                 <ProviderModelPicker
                   providers={globalBot.providers}
                   provider={effectiveModel.provider}
@@ -704,7 +715,7 @@ export function ChatBotTab({
                   <button
                     type="button"
                     className="chat-rp-send-btn"
-                    disabled={isEffectiveChatMode ? (!chatDraft.trim() || !globalBot.activeBot) : !canGenerate}
+                    disabled={isEffectiveChatMode ? (files.reading || (!chatDraft.trim() && !attachments.length) || !globalBot.activeBot) : !canGenerate}
                     title={isEffectiveChatMode ? '发送消息（Enter）' : '生成双语回复建议（Enter）'}
                     aria-label={isEffectiveChatMode ? '发送消息' : '生成回复方案'}
                     onClick={handlePrimarySubmit}

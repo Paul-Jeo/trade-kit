@@ -189,13 +189,14 @@ def parse(data, mime):
     return result("unsupported", "暂不支持此文件格式")
 
 
-try:
-    data = bytearray()
-    while len(data) <= MAX_INPUT and (chunk := sys.stdin.buffer.read(CHUNK)):
-        data.extend(chunk)
-    output = parse(data, sys.argv[1])
-except ImportError:
-    output = result("metadata_only", "解析器暂不可用，请手工记录")
-except Exception:
-    output = result("failed", "文件损坏或无法安全解析")
-print(json.dumps(output, ensure_ascii=True))
+if __name__ == "__main__":
+    try:
+        data = bytearray()
+        while len(data) <= MAX_INPUT and (chunk := sys.stdin.buffer.read(CHUNK)):
+            data.extend(chunk)
+        output = parse(data, sys.argv[1])
+    except ImportError:
+        output = result("metadata_only", "解析器暂不可用，请手工记录")
+    except Exception:
+        output = result("failed", "文件损坏或无法安全解析")
+    print(json.dumps(output, ensure_ascii=True))

@@ -1078,6 +1078,7 @@ export interface BotChatAttachmentMeta {
   name: string;
   mimeType: string;
   size: number;
+  parseNotice?: string;
 }
 
 export type BotMessageTraceStep = NonNullable<BotChatTurnEvent['toolCall']> & {

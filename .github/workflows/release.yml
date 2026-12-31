@@ -116,12 +116,13 @@ jobs:
           if [ "$TARGET_OS" = "win" ]; then
             "$STAGED/postgres/bin/postgres.exe" --version
             "$STAGED/postgres/bin/initdb.exe" --version
-            "$STAGED/python/python.exe" -X utf8 -c "import reportlab, PIL, pypdf, pypdfium2, openpyxl, pdfplumber, docx; print('Windows PDF runtime OK')"
+            PYTHON="$STAGED/python/python.exe"
           else
             "$STAGED/postgres/bin/postgres" --version
             "$STAGED/postgres/bin/initdb" --version
-            "$STAGED/python/bin/python3" -X utf8 -c "import reportlab, PIL, pypdf, pypdfium2, openpyxl, pdfplumber, docx; print('macOS PDF runtime OK')"
+            PYTHON="$STAGED/python/bin/python3"
           fi
+          "$PYTHON" -X utf8 -I -B -c "import reportlab, PIL, pypdf, pypdfium2, openpyxl, pdfplumber, docx; import pillow_heif; import sys; sys.path.insert(0, 'server/crm/extraction'); import bot_attachment; assert bot_attachment.parse(b'a,b', '.csv')['textExcerpt'] == 'a,b'; print('PDF and bot attachment runtime OK')"
 
       - name: Build Vela desktop bundle and installer
         shell: bash

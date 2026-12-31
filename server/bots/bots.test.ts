@@ -260,6 +260,24 @@ test("Bots API and CRM on isolated PostgreSQL", async t => {
     const decide = (id: string, evidenceVersion: string, status: number) => call("/crm/actions", web,
       { commands: [{ kind: "decide_suggestion", status: "rejected", id, evidenceVersion }], opId: randomUUID(), expectedVersions: {} }, status);
 
+    await t.test("binary Bot attachments require a trusted write and cap the streamed file", async () => {
+      const upload = (body: Uint8Array<ArrayBuffer>, headers: Headers = {}, name = "价格.csv") =>
+        fetch(base + "/api/bots/attachments/parse", {method: "POST", body, headers: {
+          ...web, "content-type": "application/octet-stream", "x-file-name": encodeURIComponent(name),
+          "x-file-type": "text/csv", ...headers,
+        }});
+      const bytes = Buffer.from("单价,20");
+      assert.equal((await upload(bytes, {cookie: ""})).status, 401);
+      assert.equal((await upload(bytes, {origin: "https://example.org"})).status, 403);
+      assert.equal((await upload(bytes, {"content-type": "application/json"})).status, 415);
+      assert.equal((await upload(bytes, {}, "price.xls")).status, 400);
+      assert.equal((await upload(bytes, {}, "bad.pdf")).status, 422);
+      const parsed = await upload(bytes);
+      assert.equal(parsed.status, 200);
+      assert.deepEqual(await parsed.json(), {name: "价格.csv", mimeType: "text/csv", size: bytes.length, textExcerpt: "单价,20"});
+      assert.equal((await upload(Buffer.alloc(16 * 1024 * 1024 + 1))).status, 413);
+    });
+
     await t.test("open, anonymous, other owner, no proof, CAS, pause and kill switches", async () => {
       await call("/bots/me", {}, undefined, 401);
       process.env.QUOTE_OPEN_ACCESS = "1";
@@ -782,9 +800,9 @@ test("Bots API and CRM on isolated PostgreSQL", async t => {
       await call(profile, web, { agent: "unknown" }, 400, "PATCH");
       const updated = (await ws()).bots[0];
       for (const [key, value] of Object.entries(settings)) assert.deepEqual(updated[key], value);
-      const file = { name: "a.txt", mimeType: "text/plain", size: 10 };
+      const file = { name: "a.pdf", mimeType: "application/pdf", size: 10, parseNotice: "第 1 页已转图片" };
       const msg = (await call(chat + "/messages", web, { role: "user", content: "摘要",
-        attachments: [{ ...file, path: "private", textExcerpt: "private" }] })).data.message;
+        attachments: [{ ...file, path: "private", textExcerpt: "private", pageImages: [{dataUrl: "private"}] }] })).data.message;
       assert.deepEqual(msg.attachments, [file]);
       const existing = (await call("/state", privileged)).data;
       existing.data.customers[0].phone = "+86 138-0000-1111";
