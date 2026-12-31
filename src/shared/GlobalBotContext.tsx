@@ -89,6 +89,8 @@ export interface GlobalBotContextValue {
     attachmentKey?: string;
     chatTitle: string;
     prompt: string;
+    displayPrompt?: string;
+    sourceDraftText?: string;
     contextSummary?: string;
   }) => Promise<BotChatThread | null>;
   cancelScopedTurn: (chatId: string) => Promise<void>;
@@ -368,6 +370,8 @@ export function GlobalBotProvider({
       attachmentKey = storageScopeKey,
       chatTitle,
       prompt,
+      displayPrompt,
+      sourceDraftText,
       contextSummary,
     }: {
       scopeKey: string | null;
@@ -375,10 +379,13 @@ export function GlobalBotProvider({
       attachmentKey?: string;
       chatTitle: string;
       prompt: string;
+      displayPrompt?: string;
+      sourceDraftText?: string;
       contextSummary?: string;
     }): Promise<BotChatThread | null> => {
       const attachments = scopedStoreRef.current.attachmentsByScope[attachmentKey] ?? [];
       const trimmed = prompt.trim() || (attachments.length ? '请查看附件。' : '');
+      const savedUserContent = displayPrompt?.trim() || trimmed;
       if (!trimmed || !enabledRef.current) return null;
       const bot = activeBotRef.current;
       if (!bot) {
@@ -436,7 +443,7 @@ export function GlobalBotProvider({
         try {
           const savedUser = await appendBotChatMessage(targetChat.id, {
             role: 'user',
-            content: trimmed,
+            content: savedUserContent,
             status: 'done',
             ...(attachments.length > 0 && {attachments: attachments.map(({name, size, mimeType}) => ({name, size, mimeType}))}),
           });
@@ -451,7 +458,12 @@ export function GlobalBotProvider({
             [currentChat.id]: appendScopedChatMessage(prev[currentChat.id], savedUser.message),
           }));
           setScopedStore(prev => {
-            const next = prev.draftByScope[storageScopeKey]?.trim() === prompt.trim() ? setScopedDraft(prev, storageScopeKey, '') : prev;
+            const currentDraft = prev.draftByScope[storageScopeKey]?.trim() ?? '';
+            const matchesSubmitted =
+              currentDraft === prompt.trim() ||
+              (displayPrompt !== undefined && currentDraft === displayPrompt.trim()) ||
+              (sourceDraftText !== undefined && currentDraft === sourceDraftText.trim());
+            const next = matchesSubmitted ? setScopedDraft(prev, storageScopeKey, '') : prev;
             return prev.attachmentsByScope[attachmentKey] === attachments ? setScopedAttachments(next, attachmentKey, []) : next;
           });
         } catch (err) {
@@ -524,7 +536,7 @@ export function GlobalBotProvider({
           }
           if (!result.ok && result.code === 'busy') {
             setScopedStore(prev => {
-              const next = prev.draftByScope[storageScopeKey] ? prev : setScopedDraft(prev, storageScopeKey, prompt);
+              const next = prev.draftByScope[storageScopeKey] ? prev : setScopedDraft(prev, storageScopeKey, sourceDraftText ?? displayPrompt ?? prompt);
               return next.attachmentsByScope[attachmentKey]?.length ? next : setScopedAttachments(next, attachmentKey, attachments);
             });
             setScopeErrorByKey(prev => ({...prev, [storageScopeKey]: '上一条还在处理，消息已保留。'}));

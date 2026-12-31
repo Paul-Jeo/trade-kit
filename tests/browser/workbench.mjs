@@ -3119,8 +3119,7 @@ test('M2 global right Bot sidebar, navigation convergence, fused chat Bot panel,
   await rightPanel.getByRole('button', {name: '恢复绑定', exact: true}).click();
   assert.equal(await rightPanel.locator('.chat-bot-detached-bar').count(), 0);
 
-  // Per-thread draft isolation A <-> B in chat Bot mode
-  await rightPanel.getByRole('button', {name: '对话', exact: true}).click();
+  // Per-thread draft isolation A <-> B in unified chat Bot composer
   await rightPanel.locator('.chat-rp-intent-input').fill('Thread A private draft');
   await page.locator('.chat-thread-item', {hasText: 'Somsak Lighting Co.'}).click();
   assert.equal(await rightPanel.locator('.chat-rp-intent-input').inputValue(), '');
@@ -5992,9 +5991,11 @@ test('UI Distill Plan A: chat 312px stream without dual-Bot binding, Bots Home a
   assert.equal(await rightPanel.locator('.chat-filing-bar.is-filed').count(), 0);
   assert.equal(await rightPanel.getByRole('button', {name: /快捷改绑|快捷更新/}).count(), 0);
 
-  // 2. Switch to Bot tab: verify 312px width, 0 overflow, all 4 removals, AND BLOCKER 6 real DOM Range measurement on GPT-5.4 & Claude Sonnet 4.6
+  // 2. Switch to Bot tab: verify 312px width, 0 overflow, zero dual-mode switch, zero adoptedIndex coloring, AND BLOCKER 6 real DOM Range measurement on GPT-5.4 & Claude Sonnet 4.6
   await rightPanel.getByRole('tab', {name: 'Bot'}).click();
-  await rightPanel.locator('.chat-rp-suggestion-item.is-adopted').waitFor();
+  await rightPanel.locator('.chat-rc-line').first().waitFor();
+  assert.equal(await rightPanel.locator('.chat-bot-mode-btn').count(), 0, 'dual-mode switch must be removed');
+  assert.equal(await rightPanel.locator('.chat-rc-line.is-used').count(), 0, 'adoptedIndex must never color cards green');
 
   async function measureModelTriggerFit() {
     return rightPanel.evaluate(el => {
@@ -6059,88 +6060,26 @@ test('UI Distill Plan A: chat 312px stream without dual-Bot binding, Bots Home a
   await rightPanel.getByRole('tab', {name: 'Codex'}).click();
   await rightPanel.getByRole('option', {name: 'GPT-5.4', exact: true}).click();
 
-  // Collapsible 参考依据 + 深度策略重拟
+  // Collapsible 参考依据 on legacy suggestion round
   const citeBtn = rightPanel.getByRole('button', {name: /参考依据 \(1\)/});
   assert.equal(await citeBtn.getAttribute('aria-expanded'), 'false');
   await citeBtn.click();
   assert.equal(await citeBtn.getAttribute('aria-expanded'), 'true');
   await rightPanel.getByText('报价底线 · 18W 投光灯').waitFor();
 
-  // BLOCKER 4: Older suggestion card copy updates button to 已复制 AND fires /adopt for sugOldId
-  const olderTurn = rightPanel.locator('.chat-bot-turn', {hasText: 'OLDER_SAMPLE'});
-  await olderTurn.getByRole('button', {name: '复制外文'}).click();
-  await olderTurn.getByRole('button', {name: '已复制'}).waitFor();
-  await olderTurn.getByText('已采用').waitFor();
+  // BLOCKER 4: Earlier legacy suggestion round is collapsed by default; expanding and copying marks line 已复制 AND fires /adopt for sugOldId
+  const olderTurn = rightPanel.locator(`.chat-bot-turn[data-suggestion-id="${sugOldId}"]`);
+  await olderTurn.locator('.chat-rc-peek').click();
+  await olderTurn.getByRole('button', {name: '复制第 1 句外文'}).click();
+  await olderTurn.locator('.chat-rc-line.is-used .chat-rc-mark', {hasText: '已复制'}).waitFor();
   assert.equal(adoptRequests.some(r => r.suggestionId === sugOldId && r.adoptedIndex === 0), true);
   assert.equal(await page.evaluate(() => window.__copiedTexts.includes('OLDER_SAMPLE')), true);
 
-  // BLOCKER 5: Clicking 深度策略重拟 on older card submits OLDER_INTENT + deepMode:true and keeps bottom UNSENT_DRAFT untouched
+  // Unified Bot composer sends directly into Bot chat turn without mode switch
   const intentInput = rightPanel.locator('.chat-rp-intent-input');
-  await intentInput.fill('UNSENT_DRAFT');
-  const deepGate = armNextPrepare('hold');
-  await olderTurn.getByRole('button', {name: '深度策略重拟'}).click();
-  await deepGate.started;
-  assert.equal(preparePayloads.at(-1).userIntent, 'OLDER_INTENT');
-  assert.equal(preparePayloads.at(-1).deepMode, true);
-  assert.equal(preparePayloads.at(-1).targetLang, undefined);
-  assert.equal(await intentInput.inputValue(), 'UNSENT_DRAFT', 'card deep-mode must never swallow or clear bottom draft');
-  deepGate.release('ok');
-  await rightPanel.getByText('Sample reply #1: OLDER_INTENT').waitFor();
-  assert.equal(await intentInput.inputValue(), 'UNSENT_DRAFT');
-  await intentInput.fill('');
-
-  // BLOCKER 2 (failure path): submit FIRST_FAILED -> type SECOND_UNSENT -> 500 -> keeps SECOND_UNSENT + shows FIRST_FAILED + retry sends FIRST_FAILED
-  const failGate = armNextPrepare('hold');
-  await intentInput.fill('FIRST_FAILED');
-  await intentInput.press('Enter');
-  await failGate.started;
-  assert.equal(await intentInput.inputValue(), '', 'input must clear immediately on submit');
-  await intentInput.fill('SECOND_UNSENT');
-  failGate.release('error');
-  const errAlert = rightPanel.locator('.chat-rp-alert', {hasText: 'FIRST_FAILED'});
-  await errAlert.waitFor();
-  assert.equal(await intentInput.inputValue(), 'SECOND_UNSENT');
-  await errAlert.getByRole('button', {name: '恢复原稿'}).waitFor();
-  const retryGate = armNextPrepare('hold');
-  await errAlert.getByRole('button', {name: '重试'}).click();
-  await retryGate.started;
-  assert.equal(preparePayloads.at(-1).userIntent, 'FIRST_FAILED', 'retry must send failed snapshot, not SECOND_UNSENT');
-  assert.equal(await intentInput.inputValue(), 'SECOND_UNSENT');
-  retryGate.release('ok');
-  await rightPanel.getByText('Sample reply #2: FIRST_FAILED').waitFor();
-  await intentInput.fill('');
-
-  // BLOCKER 2 (cancel path): submit FIRST_MESSAGE -> type NEXT_DRAFT -> cancel -> keeps NEXT_DRAFT + shows FIRST_MESSAGE + restore fills FIRST_MESSAGE
-  const cancelGate = armNextPrepare('hold');
-  await intentInput.fill('FIRST_MESSAGE');
-  await intentInput.press('Enter');
-  await cancelGate.started;
-  await intentInput.fill('NEXT_DRAFT');
-  await rightPanel.locator('.chat-bot-gen-block').getByRole('button', {name: '停止'}).click();
-  cancelGate.release('ok');
-  const cancelNotice = rightPanel.locator('.chat-rp-notice', {hasText: 'FIRST_MESSAGE'});
-  await cancelNotice.waitFor();
-  assert.equal(await intentInput.inputValue(), 'NEXT_DRAFT');
-  await cancelNotice.getByRole('button', {name: '恢复原稿'}).click();
-  assert.equal(await intentInput.inputValue(), 'FIRST_MESSAGE');
-  await intentInput.fill('');
-
-  // BLOCKER 3: In-stream suggestion 停止 cancels ONLY suggestion A, NOT concurrent Bot chat turn B
-  const concGate = armNextPrepare('hold');
-  await intentInput.fill('SUGGEST_A');
-  await intentInput.press('Enter');
-  await concGate.started;
-  await rightPanel.locator('.chat-bot-gen-block').waitFor();
-  await rightPanel.locator('.chat-bot-mode-btn', {hasText: '对话'}).click();
   await intentInput.fill('CHAT_TURN_B');
   await intentInput.press('Enter');
-  await rightPanel.locator('.gbot-msg.is-running').waitFor();
-  assert.equal(await rightPanel.locator('.chat-bot-gen-block').count(), 1);
-  assert.equal(await rightPanel.locator('.gbot-msg.is-running').count(), 1);
-  await rightPanel.locator('.chat-bot-gen-block').getByRole('button', {name: '停止'}).click();
-  concGate.release('ok');
-  await page.waitForFunction(() => document.querySelectorAll('.chat-bot-gen-block').length === 0);
-  assert.equal(await rightPanel.locator('.gbot-msg.is-running').count(), 1, 'concurrent Bot chat turn must stay running');
+  await rightPanel.locator('.chat-rc-exchange.is-running').waitFor();
   assert.equal(await page.evaluate(() => window.__cancelledChatTurnIds.length), 0);
   await page.evaluate(() => window.__releaseChatTurn());
   await rightPanel.getByText('并发对话已完成').waitFor();
@@ -8040,5 +7979,526 @@ test('Library subpages (/library, /glossary, /knowledge) share --paper-stage bac
     assert.equal(mobile.sheetShadow, 'none', `${target.path} 390px mobile must drop paper shadow`);
     assert.equal(mobile.sheetRadius, '0px', `${target.path} 390px mobile must drop rounded corners`);
     assert.equal(mobile.overflowX, 0, `${target.path} 390px mobile must have 0 overflow`);
+  }
+});
+
+test('Scheme 3 unified Chat Bot: single composer, streaming vela-reply-cards mask, non-interrupting thread switch, B1 deck fill/usage/more, revision quote & jump-back, 260/312/440/520px & IME safety', async context => {
+  const botId = '11111111-1111-4111-8111-111111111131';
+  const homeChatId = '22222222-2222-4222-8222-222222222231';
+  const chatAId = '22222222-2222-4222-8222-222222222232';
+  const chatBId = '22222222-2222-4222-8222-222222222233';
+  const accId = '33333333-3333-4333-8333-333333333331';
+  const threadAId = '44444444-4444-4444-8444-444444444431';
+  const threadBId = '44444444-4444-4444-8444-444444444432';
+  const longForeign =
+    'Roughly how many units do you have in mind for the first SAMPLE-SOLAR-550W-2026-CUSTOM-XL batch?';
+
+  const data = qaWorkspace();
+  data.customers = [
+    {
+      id: 'cust-s3-a',
+      name: 'Alpha Solar VN',
+      address: 'Ho Chi Minh',
+      contact: 'Minh',
+      phone: '+84 90 111 2222',
+      registration: '',
+      email: 'minh@alpha.vn',
+      note: '',
+      language: 'en',
+      currency: 'USD',
+      disabled: false,
+      version: 1,
+      updated: '2026-12-31T06:00:00Z',
+    },
+    {
+      id: 'cust-s3-b',
+      name: 'Beta Grid PH',
+      address: 'Manila',
+      contact: 'Lan',
+      phone: '+63 917 222 3333',
+      registration: '',
+      email: 'lan@beta.ph',
+      note: '',
+      language: 'en',
+      currency: 'USD',
+      disabled: false,
+      version: 1,
+      updated: '2026-12-31T06:00:00Z',
+    },
+  ];
+  const snapshot = makeBrowserCrmSnapshot([
+    {id: 'cust-s3-a', name: 'Alpha Solar VN', stage: 'S2', status: 'open', tier: 'A', owner: '测试员', mustReply: true, tags: []},
+    {id: 'cust-s3-b', name: 'Beta Grid PH', stage: 'S1', status: 'open', tier: 'B', owner: '测试员', mustReply: false, tags: []},
+  ]);
+
+  const threadA = {
+    id: threadAId,
+    waAccountId: accId,
+    memberId: 'qa',
+    memberName: '测试员',
+    platform: 'whatsapp',
+    peerJid: '84901112222@s.whatsapp.net',
+    peerPhone: '+84 90 111 2222',
+    peerName: 'Minh',
+    isGroup: false,
+    customerId: 'cust-s3-a',
+    customer: {id: 'cust-s3-a', name: 'Alpha Solar VN', phone: '+84 90 111 2222', contact: 'Minh'},
+    customerCandidates: [],
+    detectedLang: 'en',
+    lastMessageAt: '2026-12-31T06:15:00Z',
+    lastDirection: 'in',
+    lastPreview: 'Can you quote for first batch?',
+    needsReply: true,
+    messageCount: 1,
+  };
+  const threadB = {
+    id: threadBId,
+    waAccountId: accId,
+    memberId: 'qa',
+    memberName: '测试员',
+    platform: 'whatsapp',
+    peerJid: '639172223333@s.whatsapp.net',
+    peerPhone: '+63 917 222 3333',
+    peerName: 'Lan',
+    isGroup: false,
+    customerId: 'cust-s3-b',
+    customer: {id: 'cust-s3-b', name: 'Beta Grid PH', phone: '+63 917 222 3333', contact: 'Lan'},
+    customerCandidates: [],
+    detectedLang: 'en',
+    lastMessageAt: '2026-12-31T06:10:00Z',
+    lastDirection: 'in',
+    lastPreview: 'Hello, any update?',
+    needsReply: false,
+    messageCount: 1,
+  };
+
+  const chatsByScope = new Map();
+  const messagesByChat = new Map([
+    [homeChatId, []],
+    [chatAId, []],
+    [chatBId, []],
+  ]);
+  const nowIso = '2026-12-31T06:16:00Z';
+  let msgSeq = 0;
+
+  const page = await browser.newPage({viewport: {width: 1440, height: 900}});
+  const errors = [];
+  context.after(async () => {
+    await page.close();
+    assert.deepEqual(errors, []);
+  });
+  page.setDefaultTimeout(6000);
+  page.on('pageerror', err => errors.push(err.message));
+
+  await page.addInitScript(({companyId}) => {
+    localStorage.setItem('trade-kit-current-company', companyId);
+    window.__s3Copied = [];
+    window.__s3Filled = [];
+    window.__s3FillFail = false;
+    window.__s3TurnInputs = [];
+    window.__s3CancelledRuns = [];
+    window.__s3PendingTurn = null;
+    const listeners = new Set();
+    const activeChatListeners = new Set();
+
+    window.__switchLiveChat = chat => {
+      for (const cb of activeChatListeners) cb(chat);
+    };
+    window.__hasActiveChatListener = () => activeChatListeners.size > 0;
+
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: {
+        writeText: async text => {
+          window.__s3Copied.push(text);
+        },
+      },
+    });
+
+    window.__emitBotStream = (chatId, text) => {
+      for (const cb of listeners) {
+        cb({
+          generation: 1,
+          runId: window.__s3PendingTurn?.runId || 'run-s3',
+          chatId,
+          kind: 'status',
+          text,
+          updatedAt: new Date().toISOString(),
+        });
+      }
+    };
+    window.__finishBotTurn = text => {
+      const p = window.__s3PendingTurn;
+      if (!p) return;
+      window.__s3PendingTurn = null;
+      p.resolve({
+        ok: true,
+        runId: p.runId,
+        chatId: p.chatId,
+        codexThreadId: 'codex-thr-s3',
+        text,
+        error: '',
+      });
+    };
+
+    window.tradeKitDesktop = {
+      getStatus: async () => ({
+        generation: 1,
+        platform: 'whatsapp',
+        slot: 'primary',
+        waState: 'ready',
+        waJid: '8613800009999@s.whatsapp.net',
+        accountStatus: 'active',
+        liveViews: [{platform: 'whatsapp', slot: 'primary', warm: true, waState: 'ready'}],
+      }),
+      onStatus: () => () => {},
+      onActiveChat: cb => {
+        activeChatListeners.add(cb);
+        return () => activeChatListeners.delete(cb);
+      },
+      setWhatsAppLayout: async () => ({ok: true}),
+      fillComposer: async ({peerJid, text}) => {
+        if (window.__s3FillFail) return {ok: false, reason: '填入失败，原稿已保留'};
+        window.__s3Filled.push({peerJid, text});
+        return {ok: true};
+      },
+      bot: {
+        getStatus: async () => ({available: true, generation: 1, cliState: 'ready', deviceBound: true, defaultEffort: 'medium'}),
+        checkCli: async () => ({available: true, generation: 1, cliState: 'ready', deviceBound: true, defaultEffort: 'medium'}),
+        setDefaultEffort: async () => ({available: true, generation: 1, cliState: 'ready', deviceBound: true, defaultEffort: 'medium'}),
+        startSmokeTest: async () => ({ok: true, runId: 'smoke', phase: 'completed', durationMs: 1, timings: {resolveMs: 0, startupMs: 0, totalMs: 1}, output: null, error: ''}),
+        cancelRun: async () => ({ok: true, cancelled: true}),
+        revokeDevice: async () => ({available: true, generation: 1, cliState: 'ready', deviceBound: false, defaultEffort: 'medium'}),
+        getProviderAccounts: async () => ({
+          available: true,
+          autoSwitchEnabled: false,
+          providers: [
+            {
+              id: 'codex',
+              name: 'Codex',
+              kind: 'cli',
+              cliInstalled: true,
+              cliVersion: '0.1',
+              activeAccountId: 'acc-codex',
+              accounts: [{id: 'acc-codex', provider: 'codex', kind: 'managed_cli', label: '主账号', loggedIn: true, active: true, paused: false, priority: 1}],
+              models: [{id: 'gpt-5.4', label: 'GPT-5.4', provider: 'codex', thinkingMode: 'effort', efforts: [{value: 'medium', label: '中'}], defaultEffort: 'medium', contextWindow: 200000}],
+              defaultModelId: 'gpt-5.4',
+              loginInProgress: false,
+              pendingLoginUrl: null,
+              error: '',
+            },
+          ],
+          lastCheckedAt: new Date().toISOString(),
+          error: '',
+        }),
+        refreshProviderAccounts: async () => ({available: true, autoSwitchEnabled: false, providers: [], lastCheckedAt: new Date().toISOString(), error: ''}),
+        selectProviderAccount: async () => ({available: true, autoSwitchEnabled: false, providers: [], lastCheckedAt: new Date().toISOString(), error: ''}),
+        onStatus: () => () => {},
+        onProgress: () => () => {},
+        onProviderAccounts: () => () => {},
+        onBotChatEvent: cb => {
+          listeners.add(cb);
+          return () => listeners.delete(cb);
+        },
+        startBotChatTurn: input => {
+          window.__s3TurnInputs.push(input);
+          const runId = `run-s3-${window.__s3TurnInputs.length}`;
+          for (const cb of listeners) {
+            cb({generation: 1, runId, chatId: input.chatId, kind: 'started', text: '正在思考…', updatedAt: new Date().toISOString()});
+          }
+          return new Promise(resolve => {
+            window.__s3PendingTurn = {runId, chatId: input.chatId, resolve};
+          });
+        },
+        cancelBotChatTurn: async runId => {
+          window.__s3CancelledRuns.push(runId);
+          return {ok: true, cancelled: true};
+        },
+      },
+    };
+  }, {companyId: data.companies[0].id});
+
+  await page.route('**/*', route => {
+    const req = route.request();
+    const url = new URL(req.url());
+    const {pathname} = url;
+    if (req.isNavigationRequest()) return route.fulfill({path: 'dist/index.html'});
+    if (pathname.startsWith('/assets/')) return route.fulfill({path: join('dist/assets', basename(pathname))});
+    if (pathname === '/favicon.ico' || pathname === '/favicon.svg') return route.fulfill({status: 204});
+    if (pathname === '/api/session') return route.fulfill({json: {openAccess: false, user: {id: 'qa', role: 'admin', name: '测试员'}}});
+    if (pathname === '/api/state' && req.method() === 'GET') return route.fulfill({json: {revision: 1, data}});
+    if (pathname === '/api/crm/snapshot') return route.fulfill({json: snapshot});
+    if (pathname.startsWith('/api/crm/')) return route.fulfill({json: {suggestions: [], latestJob: null, documents: [], events: [], nextCursor: null}});
+    if (pathname === '/api/chat/accounts') {
+      return route.fulfill({
+        json: {
+          accounts: [
+            {id: accId, memberId: 'qa', memberName: '测试员', platform: 'whatsapp', waJid: '8613800009999@s.whatsapp.net', displayPhone: '+86 138 0000 9999', label: '主号', status: 'active', lastCursor: 0, lastSeenAt: nowIso, createdAt: nowIso, updatedAt: nowIso},
+          ],
+        },
+      });
+    }
+    if (pathname === '/api/chat/threads') return route.fulfill({json: {threads: [threadA, threadB], hasMore: false}});
+    if (pathname === '/api/chat/reminders') return route.fulfill({json: {reminders: []}});
+    if (pathname === `/api/chat/threads/${threadAId}/messages`) {
+      return route.fulfill({
+        json: {
+          thread: threadA,
+          messages: [
+            {id: 'm-a-1', waAccountId: accId, threadId: threadAId, externalMsgId: 'ext-1', canonicalKey: null, direction: 'in', msgType: 'chat', bodyText: 'Can you quote for first batch?', translatedText: '第一批能报价吗？', translatedLang: 'zh', ack: null, sentAt: nowIso, firstSentAt: nowIso, editedAt: null, deletedAt: null, media: [], revisionsCount: 0},
+          ],
+          hasMore: false,
+        },
+      });
+    }
+    if (pathname === `/api/chat/threads/${threadBId}/messages`) {
+      return route.fulfill({json: {thread: threadB, messages: [], hasMore: false}});
+    }
+    if (pathname === `/api/chat/threads/${threadAId}/customer-context`) {
+      return route.fulfill({
+        json: {
+          threadId: threadAId,
+          linkedCustomer: {...data.customers[0], recentOrders: []},
+          candidates: [],
+          recentSuggestions: [],
+        },
+      });
+    }
+    if (pathname === `/api/chat/threads/${threadBId}/customer-context`) {
+      return route.fulfill({
+        json: {
+          threadId: threadBId,
+          linkedCustomer: {...data.customers[1], recentOrders: []},
+          candidates: [],
+          recentSuggestions: [],
+        },
+      });
+    }
+    if (pathname === '/api/bots/me') return route.fulfill({json: {pendingReviewCount: 0, policy: {enabled: false}, activeRun: null, killSwitch: {disabled: false, reason: ''}}});
+    if (pathname === '/api/bots/inbox') return route.fulfill({json: {items: []}});
+    if (pathname === '/api/bots/decisions/pending') return route.fulfill({json: {count: 0, decisions: []}});
+    if (pathname === '/api/bots/plans') return route.fulfill({json: {plans: []}});
+    if (pathname === '/api/bots/workspace') {
+      return route.fulfill({
+        json: {
+          bots: [{id: botId, name: 'Vela Bot', description: '', avatar: 'robot', presetKind: 'crm', agent: 'codex', model: 'gpt-5.4', reasoningEffort: 'medium', paused: false, soul: '', memory: '', enabledMcpIds: [], capabilities: {crmSync: true, orderPrefill: true, browserAutomation: true}, createdAt: nowIso, updatedAt: nowIso}],
+          chats: [
+            {id: homeChatId, botId, title: '主聊天', isHome: true, contextScopeKey: null, codexThreadId: null, lastMessagePreview: '', lastMessageAt: nowIso, createdAt: nowIso, updatedAt: nowIso},
+            ...[...chatsByScope.values()],
+          ],
+          automations: [],
+        },
+      });
+    }
+    if (pathname === '/api/bots/chats/by-scope') {
+      const scope = url.searchParams.get('contextScopeKey');
+      const chat = scope ? (chatsByScope.get(scope) ?? null) : null;
+      return route.fulfill({json: {chat, messages: chat ? (messagesByChat.get(chat.id) ?? []) : []}});
+    }
+    if (pathname === `/api/bots/profiles/${botId}/chats` && req.method() === 'POST') {
+      const body = JSON.parse(req.postData() || '{}');
+      const id = body.contextScopeKey === `chat:${threadAId}` ? chatAId : chatBId;
+      const chat = {id, botId, title: body.title || '新会话', isHome: false, contextScopeKey: body.contextScopeKey || null, codexThreadId: null, lastMessagePreview: '', lastMessageAt: nowIso, createdAt: nowIso, updatedAt: nowIso};
+      if (body.contextScopeKey) chatsByScope.set(body.contextScopeKey, chat);
+      return route.fulfill({json: chat});
+    }
+    if (pathname.startsWith('/api/bots/chats/') && pathname.endsWith('/messages')) {
+      const id = pathname.split('/')[4];
+      if (req.method() === 'GET') {
+        return route.fulfill({json: {messages: messagesByChat.get(id) ?? []}});
+      }
+      if (req.method() === 'POST') {
+        const body = JSON.parse(req.postData() || '{}');
+        const msg = {
+          id: `s3-msg-${++msgSeq}`,
+          chatId: id,
+          botId,
+          role: body.role || 'user',
+          content: body.content || '',
+          status: body.status || 'done',
+          createdAt: new Date(Date.parse(nowIso) + msgSeq * 60000).toISOString(),
+        };
+        const list = messagesByChat.get(id) ?? [];
+        list.push(msg);
+        messagesByChat.set(id, list);
+        const chat = [...chatsByScope.values()].find(c => c.id === id) ?? {id, botId, title: '聊天', isHome: false, contextScopeKey: null, codexThreadId: body.codexThreadId ?? null, lastMessagePreview: msg.content, lastMessageAt: msg.createdAt, createdAt: nowIso, updatedAt: msg.createdAt};
+        return route.fulfill({json: {message: msg, chat}});
+      }
+    }
+    return route.fulfill({status: 200, json: {}});
+  });
+
+  await page.goto('https://trade-kit.test/chat?platform=whatsapp');
+  await page.waitForFunction(() => window.__hasActiveChatListener());
+  const liveChatA = {
+    platform: 'whatsapp',
+    waJid: '8613800009999@s.whatsapp.net',
+    peerJid: threadA.peerJid,
+    peerPhone: threadA.peerPhone,
+    peerName: threadA.peerName,
+    isGroup: false,
+    threadId: threadAId,
+  };
+  const liveChatB = {
+    platform: 'whatsapp',
+    waJid: '8613800009999@s.whatsapp.net',
+    peerJid: threadB.peerJid,
+    peerPhone: threadB.peerPhone,
+    peerName: threadB.peerName,
+    isGroup: false,
+    threadId: threadBId,
+  };
+  await page.evaluate(chat => window.__switchLiveChat(chat), liveChatA);
+  const rightPanel = page.locator('.chat-right-panel');
+  await rightPanel.getByRole('link', {name: 'Alpha Solar VN'}).waitFor();
+  await rightPanel.getByRole('tab', {name: 'Bot'}).click();
+
+  // 1. No dual-mode switch (回复建议 / 对话); single unified composer + 起草回复 shortcut
+  assert.equal(await rightPanel.locator('.chat-bot-mode-btn').count(), 0);
+  assert.equal(await rightPanel.getByRole('button', {name: '回复建议', exact: true}).count(), 0);
+  const composer = rightPanel.locator('.chat-rp-intent-input');
+  await composer.waitFor();
+
+  // 6a. IME composition Enter safety: pressing Enter while composing must NOT send
+  await composer.fill('先问数量');
+  await composer.evaluate(el => {
+    const ev = new KeyboardEvent('keydown', {key: 'Enter', bubbles: true, cancelable: true, isComposing: true});
+    el.dispatchEvent(ev);
+  });
+  assert.equal(await page.evaluate(() => window.__s3TurnInputs.length), 0, 'IME composing Enter must not send');
+
+  // 2. Send prompt -> streaming unclosed vela-reply-cards shows loading mask without raw JSON
+  await composer.press('Enter');
+  await rightPanel.locator('.chat-rc-exchange.is-running').waitFor();
+  await page.evaluate(chatId => {
+    window.__emitBotStream(chatId, '先轻量问下数量：\n```vela-reply-cards\n{"options":[{"strategy":"轻松口语","lines":[{"foreignText":"RAW_JSON_SECRET');
+  }, chatAId);
+  await rightPanel.locator('[data-reply-cards-loading="true"]').waitFor();
+  const streamingText = await rightPanel.locator('.chat-bot-stream').innerText();
+  assert.equal(streamingText.includes('RAW_JSON_SECRET'), false, 'must mask raw JSON during streaming');
+  assert.ok(streamingText.includes('正在整理双语回复卡'));
+
+  // 3. CORE REGRESSION: switch to Customer B while Customer A is streaming -> NEVER cancels A -> finish A in background -> switch back -> A has full cards, B has none
+  await page.evaluate(chat => window.__switchLiveChat(chat), liveChatB);
+  await rightPanel.locator('.gbot-bg-bar').waitFor();
+  assert.equal(await page.evaluate(() => window.__s3CancelledRuns.length), 0, 'switching threads must NEVER cancel running Bot turn');
+
+  const finalReplyA = [
+    '先轻量问数量，避免一次抛太多问题。',
+    '```vela-reply-cards',
+    JSON.stringify({
+      diagnosis: '先确认首批采购量',
+      unverifiedItems: ['确认首批 MOQ'],
+      options: [
+        {
+          strategy: '轻松口语',
+          lines: [
+            {foreignText: 'Sure, happy to help with that!', chineseMeaning: '好的，很乐意帮忙！'},
+            {foreignText: longForeign, chineseMeaning: '第一批大概需要多少件？'},
+            {foreignText: 'A rough estimate is fine for now.', chineseMeaning: '现在给个大概数字就行。'},
+          ],
+        },
+      ],
+    }),
+    '```',
+  ].join('\n');
+  await page.evaluate(text => window.__finishBotTurn(text), finalReplyA);
+
+  // Customer B must stay clean (no cross-thread leak)
+  await page.waitForFunction(() => document.querySelectorAll('.gbot-bg-bar').length === 0);
+  assert.equal(await rightPanel.locator('.chat-rc-line').count(), 0, 'thread A cards must never leak into thread B');
+
+  // Switch back to Customer A -> completed B1 deck cards are immediately visible!
+  await page.evaluate(chat => window.__switchLiveChat(chat), liveChatA);
+  await rightPanel.locator('.chat-rc-line').first().waitFor();
+  assert.equal(await rightPanel.locator('.chat-rc-line.is-used').count(), 0);
+  assert.ok((await rightPanel.locator('.chat-rc-progress').first().innerText()).includes('已用 0/3'));
+
+  // 4. Single-line fill failure stays non-green + retry succeeds -> green 已填入 + dedupe count + deck flip + More 填入整段
+  await page.evaluate(() => { window.__s3FillFail = true; });
+  await rightPanel.locator('.chat-rc-content').first().click();
+  await rightPanel.locator('.chat-rc-problem').waitFor();
+  assert.equal(await rightPanel.locator('.chat-rc-line.is-used').count(), 0, 'failed fill must never turn card green');
+  assert.ok((await rightPanel.locator('.chat-rc-progress').first().innerText()).includes('已用 0/3'));
+
+  await page.evaluate(() => { window.__s3FillFail = false; });
+  await rightPanel.locator('.chat-rc-problem').getByRole('button', {name: '重试'}).click();
+  await rightPanel.locator('.chat-rc-line.is-used .chat-rc-mark', {hasText: '已填入'}).waitFor();
+  assert.deepEqual(
+    await page.evaluate(() => window.__s3Filled.at(-1)),
+    {peerJid: threadA.peerJid, text: 'Sure, happy to help with that!'},
+  );
+  assert.ok((await rightPanel.locator('.chat-rc-progress').first().innerText()).includes('已用 1/3'));
+  // Repeating copy on line 1 deduplicates count (still 1/3)
+  await rightPanel.getByRole('button', {name: '复制第 1 句外文'}).click();
+  assert.ok((await rightPanel.locator('.chat-rc-progress').first().innerText()).includes('已用 1/3'));
+
+  // Flip to line 2 (flipping must NOT color line 2 green)
+  await rightPanel.getByRole('button', {name: '下一张'}).click();
+  await rightPanel.getByText('第 2 张，共 3 张').waitFor();
+  assert.equal(await rightPanel.locator('.chat-rc-line.is-used').count(), 0);
+
+  // Open More menu -> 填入整段 -> fills all lines and marks 3/3
+  await rightPanel.getByRole('button', {name: '轻松口语的整段操作'}).click();
+  await rightPanel.getByRole('button', {name: '填入整段外文'}).click();
+  await page.waitForFunction(() => document.querySelector('.chat-rc-progress')?.textContent?.includes('已用 3/3'));
+  assert.ok((await page.evaluate(() => window.__s3Filled.at(-1)?.text ?? '')).includes(longForeign));
+
+  // 5. Click「改这句」on line 2 -> switch to「客户信息」tab -> switch back -> quote persists -> submit revision -> new independent card + 返回原版 jumps back
+  await rightPanel.getByRole('button', {name: '改写第 2 句'}).click();
+  await rightPanel.locator('.chat-rc-quote-bar').waitFor();
+  await composer.fill('再短一点');
+
+  await rightPanel.getByRole('tab', {name: '客户信息'}).click();
+  await rightPanel.getByRole('link', {name: 'Alpha Solar VN'}).waitFor();
+  await rightPanel.getByRole('tab', {name: 'Bot'}).click();
+  await rightPanel.locator('.chat-rc-quote-bar').waitFor();
+  assert.equal(await composer.inputValue(), '再短一点');
+
+  await composer.press('Enter');
+  await rightPanel.locator('.chat-rc-exchange.is-running').waitFor();
+  const revisedReply = [
+    '```vela-reply-cards',
+    JSON.stringify({
+      options: [
+        {
+          strategy: '改写',
+          lines: [{foreignText: 'About how many units for the first batch?', chineseMeaning: '第一批大概多少件？'}],
+        },
+      ],
+    }),
+    '```',
+  ].join('\n');
+  await page.evaluate(text => window.__finishBotTurn(text), revisedReply);
+  await rightPanel.getByText('只改了这一句').waitFor();
+  await rightPanel.getByText('About how many units for the first batch?').waitFor();
+  // Revision card usage is independent (not green even though original round was 3/3)
+  const latestExchange = rightPanel.locator('.chat-rc-exchange[data-timeline-kind="revision"]');
+  assert.equal(await latestExchange.locator('.chat-rc-line.is-used').count(), 0);
+
+  // Earlier round collapsed automatically; clicking 返回原版 expands it and focuses line 2!
+  await latestExchange.getByRole('button', {name: '返回原版'}).click();
+  await rightPanel.locator('.chat-rc-en', {hasText: longForeign}).waitFor();
+
+  // 6b. 260 / 312 / 440 / 520px widths in light & dark mode: 0 horizontal overflow
+  for (const theme of ['light', 'dark']) {
+    await page.emulateMedia({colorScheme: theme});
+    for (const width of [260, 312, 440, 520]) {
+      await page.evaluate(w => {
+        const body = document.querySelector('.chat-body');
+        if (body) body.style.setProperty('--chat-right-w', `${w}px`);
+      }, width);
+      const metrics = await rightPanel.evaluate(el => {
+        const stream = el.querySelector('.chat-bot-stream');
+        return {
+          width: Math.round(el.getBoundingClientRect().width),
+          panelOverflow: el.scrollWidth - el.clientWidth,
+          streamOverflow: stream ? stream.scrollWidth - stream.clientWidth : -1,
+        };
+      });
+      assert.ok(Math.abs(metrics.width - width) <= 2, `${theme} ${width}px actual width=${metrics.width}`);
+      assert.equal(metrics.panelOverflow, 0, `${theme} ${width}px panel overflow=${metrics.panelOverflow}`);
+      assert.equal(metrics.streamOverflow, 0, `${theme} ${width}px stream overflow=${metrics.streamOverflow}`);
+    }
   }
 });

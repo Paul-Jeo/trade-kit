@@ -5,52 +5,60 @@ import {
   CaretUp,
   LinkBreak,
   LinkSimple,
-  Plus,
   Stop,
-  Trash,
 } from '@phosphor-icons/react';
 import type {DesktopActiveChat} from '../chat-desktop-bridge';
 import type {
+  ChatCustomerDetail,
+  ChatMessage,
   ChatPlatform,
   ChatSuggestionRecord,
   ChatThread,
 } from '../chat-types';
-import {BotMarkdown} from '../shared/BotMarkdown';
+import {languages} from '../companies';
+import type {Language} from '../domain';
 import {botDesktopClient} from '../shared/bot-desktop-client';
 import {useGlobalBot} from '../shared/GlobalBotContext';
 import {GLOBAL_BOT_OFFLINE_COPY, resolveEffectiveScopedModel} from '../shared/global-bot-state';
-import {
-  ProviderModelPicker,
-  pickActiveAccount,
-} from '../shared/ProviderModelPicker';
+import {ProviderModelPicker} from '../shared/ProviderModelPicker';
 import {Btn, isImeComposing} from '../shared/ui';
+import {ChatBotTimeline} from './ChatBotTimeline';
 import {ChatFilingStatusBar} from './ChatFilingStatusBar';
-import {ChatSuggestionResultBlock} from './ChatSuggestionResultBlock';
+import {ChatQuickRepliesPopover} from './ChatQuickRepliesPopover';
+import type {ReplyCardActionPayload, ReplyCardQuotePayload} from './ChatSuggestionResultBlock';
 import type {ChatFilingViewModel} from './chat-filing-state';
 import {
-  MAX_QUICK_REPLIES,
-  MAX_QUICK_REPLY_CONTENT_LENGTH,
-  MAX_QUICK_REPLY_TITLE_LENGTH,
+  resolveConfiguredTargetLang,
   type ChatQuickReply,
   type ChatWorkbenchPrefs,
 } from './chat-prefs';
 import {
-  MAX_SUGGESTION_INTENT_CODE_POINTS,
-  suggestionGeneratingLabel,
-  type SuggestionDraftState,
-  type SuggestionGenerateOptions,
-} from './chat-right-panel-state';
+  buildUnifiedTimelineItems,
+  cardScopeIdForBotBlock,
+  cardScopeIdForLegacySuggestion,
+  formatTimelineClock,
+  lineUsageKey,
+  resolveLatestCardsRoundId,
+  type ChatReplyCardQuoteTarget,
+  type ReplyCardInlineFailure,
+  type RevisionSourceLocation,
+  type UsedReplyLinesMap,
+} from './chat-reply-cards-state';
 import {
-  countCodePoints,
-  threadDisplayTitle,
-  type ChatForeignLanguage,
-} from './chat-utils';
-
-export type ChatBotInputMode = 'suggest' | 'chat';
+  ONE_CLICK_DRAFT_DISPLAY_PROMPT,
+  ONE_CLICK_DRAFT_MODEL_PROMPT,
+  buildChatBotContextSummary,
+  buildRevisionModelPrompt,
+  formatRevisionDisplayPrompt,
+} from './reply-cards-markdown';
+import {resolveDefaultTargetLang, threadDisplayTitle} from './chat-utils';
 
 export function ChatBotTab({
+  sessionKey,
   platformLabel,
   thread,
+  linkedCustomer,
+  threadMessages,
   isLiveMode,
   liveActiveChat,
   filingViewModel,
@@ -59,18 +67,19 @@ export function ChatBotTab({
   onLinkExisting,
   onResolveConflict,
   recentSuggestions,
-  suggestionDraft,
   contextLoading,
   hasEffectiveContext,
   refreshingBinding,
   bindingRefreshError,
   canShowFillAction,
   canFillQuickReplyTarget,
-  usePrimaryGenerateBtn,
   activeFill,
-  copiedKey,
   copiedFieldKey,
-  usedLineKeys,
+  usedLinesByKey,
+  justUsedKey,
+  inlineActionFailure,
+  liveAnnouncement,
+  replyCardQuote,
   chatPrefs,
   quickReplyError,
   addingReply,
@@ -84,18 +93,18 @@ export function ChatBotTab({
   onDeleteQuickReply,
   onFillReply,
   onCopyField,
-  onCopyOption,
-  onFillOption,
-  onIntentChange,
-  onRestoreSuggestionSnapshot,
-  onDismissSuggestionSnapshot,
-  onGenerateSuggestions,
-  onCancelGenerate,
+  onCopyCard,
+  onFillCard,
+  onRetryInlineAction,
+  onReplyCardQuoteChange,
   onRetryBindingRefresh,
 }: {
+  sessionKey: string;
   platform: ChatPlatform;
   platformLabel: string;
   thread: ChatThread | null;
+  linkedCustomer: ChatCustomerDetail | null;
+  threadMessages: readonly ChatMessage[];
   isLiveMode: boolean;
   liveActiveChat: DesktopActiveChat | null;
   filingViewModel: ChatFilingViewModel | null;
@@ -104,18 +113,19 @@ export function ChatBotTab({
   onLinkExisting?: () => void;
   onResolveConflict?: () => void;
   recentSuggestions: readonly ChatSuggestionRecord[];
-  suggestionDraft: SuggestionDraftState;
   contextLoading: boolean;
   hasEffectiveContext: boolean;
   refreshingBinding: boolean;
   bindingRefreshError: string;
   canShowFillAction: boolean;
   canFillQuickReplyTarget: boolean;
-  usePrimaryGenerateBtn: boolean;
   activeFill: {kind: 'suggestion' | 'quickReply'; key: string} | null;
-  copiedKey: string;
   copiedFieldKey: string;
-  usedLineKeys: ReadonlySet<string>;
+  usedLinesByKey: UsedReplyLinesMap;
+  justUsedKey: string;
+  inlineActionFailure: ReplyCardInlineFailure | null;
+  liveAnnouncement: string;
+  replyCardQuote: ChatReplyCardQuoteTarget | null;
   chatPrefs: ChatWorkbenchPrefs;
   quickReplyError: string;
   addingReply: boolean;
@@ -129,56 +139,84 @@ export function ChatBotTab({
   onDeleteQuickReply: (id: string) => void;
   onFillReply: (reply: ChatQuickReply) => void;
   onCopyField: (fieldKey: string, text: string, label: string) => void;
-  onCopyOption: (record: ChatSuggestionRecord, index: number, text: string, lineIdx?: number) => void;
-  onFillOption: (record: ChatSuggestionRecord, index: number, text: string, lineIdx?: number) => void;
-  onIntentChange: (threadId: string, intent: string) => void;
-  onRestoreSuggestionSnapshot: (threadId: string) => void;
-  onDismissSuggestionSnapshot: (threadId: string) => void;
-  onGenerateSuggestions: (
-    threadId: string,
-    lang?: ChatForeignLanguage,
-    options?: SuggestionGenerateOptions,
-  ) => void;
-  onCancelGenerate: (threadId: string) => void;
+  onCopyCard: (payload: ReplyCardActionPayload) => void;
+  onFillCard: (payload: ReplyCardActionPayload) => void;
+  onRetryInlineAction: (failure: ReplyCardInlineFailure) => void;
+  onReplyCardQuoteChange: (quote: ChatReplyCardQuoteTarget | null) => void;
   onRetryBindingRefresh?: () => void;
 }) {
   const globalBot = useGlobalBot();
-  const [mode, setMode] = useState<ChatBotInputMode>('suggest');
   const [qrOpen, setQrOpen] = useState(false);
+  const [expandedRoundsById, setExpandedRoundsById] = useState<Record<string, boolean>>({});
+  const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({});
+  const [activeDeckByGroup, setActiveDeckByGroup] = useState<Record<string, number>>({});
+  const [openMoreGroupKey, setOpenMoreGroupKey] = useState('');
+
+  const paneRef = useRef<HTMLDivElement | null>(null);
   const qrPopoverRef = useRef<HTMLDivElement | null>(null);
   const qrTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const composerRef = useRef<HTMLTextAreaElement | null>(null);
   const feedEndRef = useRef<HTMLDivElement | null>(null);
 
   const threadId = thread?.id ?? null;
+  const waAccountId = thread?.waAccountId ?? '';
   const baseScopeKey = threadId ? `chat:${threadId}` : 'page:chat';
   const detached = globalBot.isDetached(baseScopeKey);
   const boundToThread = Boolean(threadId) && !detached;
   const activeScopeKey = boundToThread ? baseScopeKey : null;
-  const storageScopeKey = boundToThread ? baseScopeKey : '__chat_detached__';
+  const storageScopeKey = boundToThread
+    ? `chat:${waAccountId}:${threadId}`
+    : '__chat_detached__';
 
   const activeChat = globalBot.resolveChatForScope(activeScopeKey);
   const activeBotMessages = activeChat ? (globalBot.messagesByChat[activeChat.id] ?? []) : [];
   const runningTurn = activeChat ? (globalBot.runningTurnsByChat[activeChat.id] ?? null) : null;
+  const otherRunningTurn = useMemo(() => {
+    if (runningTurn) return null;
+    const all = Object.values(globalBot.runningTurnsByChat);
+    return all.find(t => !activeChat || t.chatId !== activeChat.id) ?? null;
+  }, [runningTurn, globalBot.runningTurnsByChat, activeChat]);
+
   const scopeError = globalBot.scopeErrorByKey[storageScopeKey] ?? '';
   const chatDraft = globalBot.getDraft(storageScopeKey);
+
+  const activeQuote = useMemo(() => {
+    if (!boundToThread || !threadId || !replyCardQuote) return null;
+    if (
+      replyCardQuote.sessionKey !== sessionKey ||
+      replyCardQuote.waAccountId !== waAccountId ||
+      replyCardQuote.threadId !== threadId
+    ) {
+      return null;
+    }
+    return replyCardQuote;
+  }, [boundToThread, threadId, waAccountId, sessionKey, replyCardQuote]);
+
+  const preferredTargetLang = useMemo(() => {
+    const rawLang = linkedCustomer?.language?.trim();
+    const validCustomerLang =
+      rawLang && (languages as readonly string[]).includes(rawLang)
+        ? ({language: rawLang as Language})
+        : null;
+    return resolveConfiguredTargetLang(
+      chatPrefs.defaultSendLang,
+      resolveDefaultTargetLang(thread, validCustomerLang),
+    );
+  }, [chatPrefs.defaultSendLang, thread, linkedCustomer]);
 
   const modelOverride = globalBot.getModelOverride(storageScopeKey);
   const effectiveModel = useMemo(
     () => resolveEffectiveScopedModel(globalBot.activeBot, globalBot.providers, modelOverride),
     [globalBot.activeBot, globalBot.providers, modelOverride],
   );
-  const providerSummary = useMemo(
-    () => globalBot.providers.find(p => p.id === effectiveModel.provider) ?? null,
-    [globalBot.providers, effectiveModel.provider],
-  );
-  const activeProviderAccount = useMemo(
-    () => pickActiveAccount(providerSummary),
-    [providerSummary],
-  );
 
-  const chronologicalSuggestions = useMemo(
-    () => [...recentSuggestions].reverse(),
-    [recentSuggestions],
+  const timelineItems = useMemo(
+    () => buildUnifiedTimelineItems(boundToThread ? recentSuggestions : [], activeBotMessages),
+    [boundToThread, recentSuggestions, activeBotMessages],
+  );
+  const latestCardsRoundId = useMemo(
+    () => resolveLatestCardsRoundId(timelineItems),
+    [timelineItems],
   );
 
   useEffect(() => {
@@ -195,17 +233,36 @@ export function ChatBotTab({
 
   useEffect(() => {
     setQrOpen(false);
-  }, [threadId]);
+    setOpenMoreGroupKey('');
+  }, [threadId, detached]);
 
   useEffect(() => {
-    if (!qrOpen) return;
+    if (!qrOpen && !openMoreGroupKey) return;
     const onPointerDown = (event: MouseEvent) => {
-      const target = event.target as Node;
-      if (qrPopoverRef.current?.contains(target) || qrTriggerRef.current?.contains(target)) return;
-      setQrOpen(false);
+      const target = event.target as HTMLElement | null;
+      if (
+        qrOpen &&
+        target &&
+        !qrPopoverRef.current?.contains(target) &&
+        !qrTriggerRef.current?.contains(target)
+      ) {
+        setQrOpen(false);
+      }
+      if (openMoreGroupKey && (!target || !target.closest('[data-more-menu]'))) {
+        setOpenMoreGroupKey('');
+      }
     };
     const onKeyDown = (event: globalThis.KeyboardEvent) => {
-      if (event.key === 'Escape') setQrOpen(false);
+      if (event.key !== 'Escape') return;
+      if (openMoreGroupKey) {
+        const triggerSelector = `[data-more-trigger="${openMoreGroupKey}"]`;
+        setOpenMoreGroupKey('');
+        requestAnimationFrame(() => {
+          paneRef.current?.querySelector<HTMLElement>(triggerSelector)?.focus({preventScroll: true});
+        });
+        return;
+      }
+      if (qrOpen) setQrOpen(false);
     };
     document.addEventListener('mousedown', onPointerDown);
     document.addEventListener('keydown', onKeyDown);
@@ -213,92 +270,202 @@ export function ChatBotTab({
       document.removeEventListener('mousedown', onPointerDown);
       document.removeEventListener('keydown', onKeyDown);
     };
-  }, [qrOpen]);
+  }, [qrOpen, openMoreGroupKey]);
 
   useEffect(() => {
-    if (
-      chronologicalSuggestions.length > 0 ||
-      suggestionDraft.generating ||
-      activeBotMessages.length > 0 ||
-      runningTurn
-    ) {
+    if (timelineItems.length > 0 || runningTurn) {
       feedEndRef.current?.scrollIntoView({block: 'end'});
     }
-  }, [
-    chronologicalSuggestions.length,
-    suggestionDraft.generating,
-    activeBotMessages.length,
-    runningTurn?.streamText,
-  ]);
+  }, [timelineItems.length, runningTurn?.streamText]);
 
-  const intentCodePoints = countCodePoints(suggestionDraft.intent);
-  const intentOverLimit = intentCodePoints > MAX_SUGGESTION_INTENT_CODE_POINTS;
-  const intentNearLimit = !intentOverLimit && intentCodePoints >= 900;
-  const bindingBlocked = refreshingBinding || Boolean(bindingRefreshError);
-  const canTriggerCardAction =
-    Boolean(threadId) && boundToThread && !suggestionDraft.generating && !bindingBlocked;
-  const canGenerate = canTriggerCardAction && !intentOverLimit;
-
-  function triggerGenerate(extra: SuggestionGenerateOptions = {}) {
-    if (!threadId) return;
-    onGenerateSuggestions(threadId, undefined, {
-      provider: effectiveModel.provider,
-      model: effectiveModel.modelCap.id,
-      accountId: activeProviderAccount?.id ?? null,
-      effort: effectiveModel.effort,
-      thinkingEnabled: effectiveModel.thinkingEnabled,
-      ...extra,
+  function buildContextSummary(): string | undefined {
+    if (!boundToThread || !thread) return undefined;
+    return buildChatBotContextSummary({
+      platformLabel,
+      thread,
+      linkedCustomer,
+      preferredLang: preferredTargetLang,
+      messages: threadMessages,
     });
   }
 
-  function triggerBotChatSend() {
-    const trimmed = chatDraft.trim();
-    if (!trimmed || runningTurn) return;
-    const title = boundToThread && thread ? `聊天 · ${threadDisplayTitle(thread)}` : '聊天通用问询';
-    const summary = boundToThread && thread
-      ? `当前聊天对象：${threadDisplayTitle(thread)}（${platformLabel}${thread.peerPhone ? ` · ${thread.peerPhone}` : ''}）`
-      : undefined;
+  function currentChatTitle(): string {
+    if (boundToThread && thread) {
+      return `聊天 · ${linkedCustomer?.name || threadDisplayTitle(thread)}`;
+    }
+    return '聊天通用问询';
+  }
+
+  function sendUnifiedMessage(params: {
+    prompt: string;
+    displayPrompt?: string;
+    sourceDraftText?: string;
+  }) {
+    if (runningTurn || !globalBot.activeBot) return;
     void globalBot.sendScopedMessage({
       scopeKey: activeScopeKey,
       storageScopeKey,
-      chatTitle: title,
-      prompt: trimmed,
-      contextSummary: summary,
+      chatTitle: currentChatTitle(),
+      prompt: params.prompt,
+      displayPrompt: params.displayPrompt,
+      sourceDraftText: params.sourceDraftText,
+      contextSummary: buildContextSummary(),
     });
   }
 
-  const isEffectiveChatMode = mode === 'chat' || !boundToThread;
-  const isGeneratingCurrent = isEffectiveChatMode ? Boolean(runningTurn) : suggestionDraft.generating;
-  const inputValue = isEffectiveChatMode ? chatDraft : suggestionDraft.intent;
-  const generatingLabel = suggestionGeneratingLabel(suggestionDraft.generatingKind);
+  function handlePrimarySubmit() {
+    const trimmed = chatDraft.trim();
+    if (!trimmed || runningTurn || !globalBot.activeBot) return;
 
-  function handleComposerChange(val: string) {
-    if (isEffectiveChatMode) {
-      globalBot.updateDraft(storageScopeKey, val);
-    } else if (threadId) {
-      onIntentChange(threadId, val);
+    if (activeQuote) {
+      const sourceTime = formatTimelineClock(activeQuote.sourceCreatedAt);
+      const displayPrompt = formatRevisionDisplayPrompt(
+        {
+          sourceTime,
+          displayNumber: activeQuote.displayNumber,
+          foreignText: activeQuote.foreignText,
+        },
+        trimmed,
+      );
+      const modelPrompt = buildRevisionModelPrompt(activeQuote, trimmed);
+      const canBeginImmediately =
+        !globalBot.activeBot.paused && Object.keys(globalBot.runningTurnsByChat).length === 0;
+      if (canBeginImmediately) {
+        onReplyCardQuoteChange(null);
+      }
+      sendUnifiedMessage({
+        prompt: modelPrompt,
+        displayPrompt,
+        sourceDraftText: chatDraft,
+      });
+      return;
     }
+
+    sendUnifiedMessage({
+      prompt: trimmed,
+      displayPrompt: trimmed,
+      sourceDraftText: chatDraft,
+    });
+  }
+
+  function handleOneClickDraft() {
+    if (!boundToThread || runningTurn || !globalBot.activeBot) return;
+    sendUnifiedMessage({
+      prompt: ONE_CLICK_DRAFT_MODEL_PROMPT,
+      displayPrompt: ONE_CLICK_DRAFT_DISPLAY_PROMPT,
+    });
   }
 
   function handleComposerKeyDown(e: KeyboardEvent<HTMLTextAreaElement>) {
     if (isImeComposing(e)) return;
+    if (e.key === 'Escape' && activeQuote && !openMoreGroupKey) {
+      e.preventDefault();
+      handleDismissQuote();
+      return;
+    }
     if (e.key === 'Enter' && !e.shiftKey && !e.altKey) {
       e.preventDefault();
-      if (isEffectiveChatMode) triggerBotChatSend();
-      else if (canGenerate) triggerGenerate();
+      handlePrimarySubmit();
     }
   }
 
-  function handlePrimarySubmit() {
-    if (isEffectiveChatMode) triggerBotChatSend();
-    else if (canGenerate) triggerGenerate();
+  function handleCancelCurrent() {
+    if (runningTurn) {
+      void globalBot.cancelScopedTurn(runningTurn.chatId);
+    }
   }
 
-  function handleCancelCurrent() {
-    if (isEffectiveChatMode) {
-      if (runningTurn) void globalBot.cancelScopedTurn(runningTurn.chatId);
-    } else if (threadId) {
-      onCancelGenerate(threadId);
+  function handleQuoteBotCard(params: {
+    messageId: string;
+    blockIndex: number;
+    createdAt: string;
+    payload: ReplyCardQuotePayload;
+  }) {
+    if (!boundToThread || !threadId || runningTurn) return;
+    onReplyCardQuoteChange({
+      sessionKey,
+      waAccountId,
+      threadId,
+      sourceKind: 'bot',
+      messageId: params.messageId,
+      blockIndex: params.blockIndex,
+      optionIndex: params.payload.optionIndex,
+      lineIndex: params.payload.lineIndex,
+      displayNumber: params.payload.displayNumber,
+      strategy: params.payload.strategy,
+      foreignText: params.payload.foreignText,
+      chineseMeaning: params.payload.chineseMeaning,
+      sourceCreatedAt: params.createdAt,
+    });
+    requestAnimationFrame(() => {
+      composerRef.current?.focus({preventScroll: true});
+    });
+  }
+
+  function handleQuoteLegacyCard(params: {
+    suggestionId: string;
+    createdAt: string;
+    payload: ReplyCardQuotePayload;
+  }) {
+    if (!boundToThread || !threadId || runningTurn) return;
+    onReplyCardQuoteChange({
+      sessionKey,
+      waAccountId,
+      threadId,
+      sourceKind: 'legacy',
+      messageId: params.suggestionId,
+      blockIndex: 0,
+      optionIndex: params.payload.optionIndex,
+      lineIndex: params.payload.lineIndex,
+      displayNumber: params.payload.displayNumber,
+      strategy: params.payload.strategy,
+      foreignText: params.payload.foreignText,
+      chineseMeaning: params.payload.chineseMeaning,
+      sourceCreatedAt: params.createdAt,
+    });
+    requestAnimationFrame(() => {
+      composerRef.current?.focus({preventScroll: true});
+    });
+  }
+
+  function handleDismissQuote() {
+    if (!activeQuote) return;
+    const scopeId =
+      activeQuote.sourceKind === 'bot'
+        ? cardScopeIdForBotBlock(activeQuote.messageId, activeQuote.blockIndex)
+        : cardScopeIdForLegacySuggestion(activeQuote.messageId);
+    const triggerKey = lineUsageKey(scopeId, activeQuote.optionIndex, activeQuote.lineIndex);
+    onReplyCardQuoteChange(null);
+    requestAnimationFrame(() => {
+      paneRef.current
+        ?.querySelector<HTMLElement>(`[data-quote-trigger="${triggerKey}"]`)
+        ?.focus({preventScroll: true});
+    });
+  }
+
+  function handleJumpToRevisionSource(location: RevisionSourceLocation) {
+    setExpandedRoundsById(prev => ({...prev, [location.roundId]: true}));
+    setCollapsedGroups(prev => ({...prev, [location.groupKey]: false}));
+    setActiveDeckByGroup(prev => ({...prev, [location.groupKey]: location.lineIndex}));
+    requestAnimationFrame(() => {
+      const target = paneRef.current?.querySelector<HTMLElement>(
+        `[data-card-key="${location.lineKey}"]`,
+      );
+      if (target) {
+        target.scrollIntoView({behavior: 'smooth', block: 'nearest'});
+        target.focus({preventScroll: true});
+      }
+    });
+  }
+
+  function handleSelectDeckIndex(groupKey: string, nextIndex: number, focusSelector?: string) {
+    setActiveDeckByGroup(prev => ({...prev, [groupKey]: nextIndex}));
+    if (focusSelector) {
+      requestAnimationFrame(() => {
+        const el = paneRef.current?.querySelector<HTMLElement>(focusSelector);
+        el?.scrollIntoView({block: 'nearest'});
+        el?.focus({preventScroll: true});
+      });
     }
   }
 
@@ -311,36 +478,16 @@ export function ChatBotTab({
   const noThreadHint =
     isLiveMode && liveActiveChat
       ? liveActiveChat.isGroup
-        ? '群聊暂不提供回复建议，可切换「对话」直接向 Bot 提问。'
-        : '当前对话尚未入库，同步完成后自动启用回复建议。'
-      : '请选择左侧会话，或直接切换「对话」向 Bot 提问。';
+        ? '群聊可直接向 Bot 提问、查资料或起草回复。'
+        : '当前对话同步中，可直接向 Bot 提问或下达操作指令。'
+      : '请选择左侧会话，或直接向 Bot 提问、查单与起草回复。';
 
-  const pendingBubbleText =
-    suggestionDraft.pendingIntent.trim() ||
-    (suggestionDraft.generatingKind === 'deep'
-      ? '深度策略重拟：结合全部策略卡重新起草'
-      : '生成双语回复建议');
-  const pendingBubbleIsTrigger = !suggestionDraft.pendingIntent.trim();
-
-  const hasFailedSnapshot = Boolean(
-    suggestionDraft.failedIntent !== null &&
-    suggestionDraft.failedIntent.trim() &&
-    suggestionDraft.intent !== suggestionDraft.failedIntent,
-  );
-  const hasCancelledSnapshot = Boolean(
-    !suggestionDraft.generating &&
-    !suggestionDraft.error &&
-    suggestionDraft.cancelledIntent &&
-    suggestionDraft.cancelledIntent.trim(),
-  );
-
-  const hasAnyStreamItems =
-    (boundToThread && (chronologicalSuggestions.length > 0 || suggestionDraft.generating)) ||
-    activeBotMessages.length > 0 ||
-    Boolean(runningTurn);
+  const hasAnyStreamItems = timelineItems.length > 0 || Boolean(runningTurn);
+  const botDisplayName = globalBot.activeBot?.name ?? 'Vela Bot';
+  const quoteSourceTime = activeQuote ? formatTimelineClock(activeQuote.sourceCreatedAt) : '';
 
   return (
-    <div className="chat-bot-pane" data-chat-scope-key={storageScopeKey}>
+    <div ref={paneRef} className="chat-bot-pane" data-chat-scope-key={storageScopeKey}>
       {showBotFilingStrip && filingViewModel && (
         <div className="chat-bot-filing-wrap">
           <ChatFilingStatusBar
@@ -366,10 +513,16 @@ export function ChatBotTab({
         </div>
       )}
 
-      {isEffectiveChatMode && !globalBot.desktopOnline && (
+      {!globalBot.desktopOnline && (
         <div className="gbot-offline-bar" role="status">
           <span>{GLOBAL_BOT_OFFLINE_COPY.banner}</span>
           <strong>{GLOBAL_BOT_OFFLINE_COPY.badge}</strong>
+        </div>
+      )}
+
+      {otherRunningTurn && (
+        <div className="gbot-bg-bar" role="status">
+          <span>另一客户会话仍在后台生成中，可继续浏览或切回查看进度。</span>
         </div>
       )}
 
@@ -384,63 +537,6 @@ export function ChatBotTab({
             </div>
           )}
 
-          {!bindingRefreshError && boundToThread && suggestionDraft.error && (
-            <div className="chat-rp-alert" role="alert">
-              <div className="chat-rp-alert-copy">
-                <span>{suggestionDraft.error}</span>
-                {hasFailedSnapshot && (
-                  <span className="chat-rp-alert-quote">原意图：{suggestionDraft.failedIntent}</span>
-                )}
-              </div>
-              <div className="chat-rp-alert-actions">
-                {hasFailedSnapshot && threadId && (
-                  <Btn quiet onClick={() => onRestoreSuggestionSnapshot(threadId)}>恢复原稿</Btn>
-                )}
-                <Btn
-                  quiet
-                  disabled={!canTriggerCardAction}
-                  onClick={() =>
-                    triggerGenerate({
-                      ...(suggestionDraft.failedIntent !== null
-                        ? {intentOverride: suggestionDraft.failedIntent}
-                        : {}),
-                      deepMode: suggestionDraft.lastDeepMode || undefined,
-                      forceTakeover: suggestionDraft.lastForceTakeover || undefined,
-                    })
-                  }
-                >
-                  {refreshingBinding ? '同步中…' : '重试'}
-                </Btn>
-              </div>
-            </div>
-          )}
-
-          {!bindingRefreshError && boundToThread && hasCancelledSnapshot && threadId && (
-            <div className="chat-rp-notice" role="status">
-              <div className="chat-rp-alert-copy">
-                <span>已停止生成，底部新草稿已保留</span>
-                <span className="chat-rp-alert-quote">原意图：{suggestionDraft.cancelledIntent}</span>
-              </div>
-              <div className="chat-rp-alert-actions">
-                <Btn quiet onClick={() => onRestoreSuggestionSnapshot(threadId)}>恢复原稿</Btn>
-                <Btn
-                  quiet
-                  disabled={!canTriggerCardAction}
-                  onClick={() =>
-                    triggerGenerate({
-                      intentOverride: suggestionDraft.cancelledIntent ?? '',
-                      deepMode: suggestionDraft.lastDeepMode || undefined,
-                      forceTakeover: suggestionDraft.lastForceTakeover || undefined,
-                    })
-                  }
-                >
-                  重试
-                </Btn>
-                <Btn quiet onClick={() => onDismissSuggestionSnapshot(threadId)}>忽略</Btn>
-              </div>
-            </div>
-          )}
-
           {scopeError && (
             <div className="chat-rp-alert" role="alert">
               <span>{scopeError}</span>
@@ -448,252 +544,116 @@ export function ChatBotTab({
             </div>
           )}
 
-          {boundToThread && chronologicalSuggestions.length > 0 && (
-            <div className="chat-bot-turns" aria-live="polite">
-              {chronologicalSuggestions.map(record => {
-                const customIntent = record.userIntent.trim();
-                const userLabel =
-                  customIntent ||
-                  (record.metadata?.metrics?.deepMode ? '深度策略重拟' : '生成双语回复建议');
-                return (
-                  <div key={record.id} className="chat-bot-turn">
-                    <div className={`chat-bot-user-bubble${customIntent ? '' : ' is-trigger'}`}>
-                      {userLabel}
-                    </div>
-                    <ChatSuggestionResultBlock
-                      visibleSuggestion={record}
-                      canGenerate={canTriggerCardAction}
-                      canShowFillAction={canShowFillAction}
-                      canFillQuickReplyTarget={canFillQuickReplyTarget}
-                      usePrimaryGenerateBtn={usePrimaryGenerateBtn}
-                      activeFill={activeFill}
-                      copiedKey={copiedKey}
-                      copiedFieldKey={copiedFieldKey}
-                      usedLineKeys={usedLineKeys}
-                      onTriggerGenerate={triggerGenerate}
-                      onCopyField={onCopyField}
-                      onCopyOption={onCopyOption}
-                      onFillOption={onFillOption}
-                    />
-                  </div>
-                );
-              })}
+          {hasAnyStreamItems ? (
+            <ChatBotTimeline
+              timelineItems={timelineItems}
+              latestCardsRoundId={latestCardsRoundId}
+              runningTurn={runningTurn}
+              botDisplayName={botDisplayName}
+              preferredTargetLang={preferredTargetLang}
+              expandedRoundsById={expandedRoundsById}
+              collapsedGroups={collapsedGroups}
+              activeDeckByGroup={activeDeckByGroup}
+              openMoreGroupKey={openMoreGroupKey}
+              canQuote={boundToThread && !refreshingBinding && !bindingRefreshError}
+              isGenerating={Boolean(runningTurn)}
+              canShowFillAction={canShowFillAction}
+              canFillQuickReplyTarget={canFillQuickReplyTarget}
+              activeFill={activeFill}
+              copiedFieldKey={copiedFieldKey}
+              usedLinesByKey={usedLinesByKey}
+              justUsedKey={justUsedKey}
+              inlineActionFailure={inlineActionFailure}
+              onToggleRound={(roundId, nextExpanded) =>
+                setExpandedRoundsById(prev => ({...prev, [roundId]: nextExpanded}))
+              }
+              onToggleGroup={groupKey =>
+                setCollapsedGroups(prev => ({...prev, [groupKey]: !prev[groupKey]}))
+              }
+              onSelectDeckIndex={handleSelectDeckIndex}
+              onToggleMoreMenu={groupKey =>
+                setOpenMoreGroupKey(prev => (prev === groupKey ? '' : groupKey))
+              }
+              onQuoteBotCard={handleQuoteBotCard}
+              onQuoteLegacyCard={handleQuoteLegacyCard}
+              onJumpToRevisionSource={handleJumpToRevisionSource}
+              onCopyField={onCopyField}
+              onCopyCard={onCopyCard}
+              onFillCard={onFillCard}
+              onRetryInlineAction={onRetryInlineAction}
+              onCancelRunningTurn={chatId => void globalBot.cancelScopedTurn(chatId)}
+            />
+          ) : contextLoading && !hasEffectiveContext ? (
+            <p className="chat-rp-empty-line" role="status">正在读取会话记录…</p>
+          ) : (
+            <div className="gbot-empty">
+              <p>
+                {!thread
+                  ? noThreadHint
+                  : detached
+                    ? '已脱离当前聊天，直接输入问题即可通用问询。'
+                    : '输入问题、查单改档，或点上方「起草回复」直接生成可逐句填入的双语卡片。'}
+              </p>
             </div>
-          )}
-
-          {boundToThread && suggestionDraft.generating && (
-            <div className="chat-bot-turn is-generating">
-              <div className={`chat-bot-user-bubble${pendingBubbleIsTrigger ? ' is-trigger' : ''}`}>
-                {pendingBubbleText}
-              </div>
-              <div className="chat-bot-gen-block" role="status" aria-live="polite">
-                <span className="chat-bot-gen-status">
-                  <span className="chat-bot-spinner" aria-hidden="true"/>
-                  <span>{generatingLabel}</span>
-                </span>
-                <button
-                  type="button"
-                  className="chat-rp-mini-btn"
-                  onClick={() => {
-                    if (threadId) onCancelGenerate(threadId);
-                  }}
-                >
-                  停止
-                </button>
-              </div>
-            </div>
-          )}
-
-          {(activeBotMessages.length > 0 || runningTurn) && (
-            <div className="gbot-feed chat-bot-messages">
-              {activeBotMessages.map(msg => (
-                <div
-                  key={msg.id}
-                  className={`gbot-msg is-${msg.role}${msg.status === 'error' ? ' is-error' : ''}`}
-                >
-                  {msg.role === 'user' ? (
-                    <div className="gbot-msg-user pre-wrap">{msg.content}</div>
-                  ) : (
-                    <div className="gbot-msg-assistant">
-                      <div className="gbot-msg-head">
-                        <span>{globalBot.activeBot?.name ?? 'Vela Bot'}</span>
-                        <time className="bot-tabular">{msg.createdAt.slice(11, 16)}</time>
-                      </div>
-                      <BotMarkdown content={msg.content}/>
-                    </div>
-                  )}
-                </div>
-              ))}
-              {runningTurn && (
-                <div className="gbot-msg is-assistant is-running" role="status">
-                  <div className="gbot-msg-head">
-                    <span>{globalBot.activeBot?.name ?? 'Vela Bot'}</span>
-                    <span>{runningTurn.status}</span>
-                  </div>
-                  {runningTurn.streamText && <BotMarkdown content={runningTurn.streamText}/>}
-                </div>
-              )}
-            </div>
-          )}
-
-          {!hasAnyStreamItems && (
-            contextLoading && !hasEffectiveContext ? (
-              <p className="chat-rp-empty-line" role="status">正在读取历史建议…</p>
-            ) : (
-              <div className="gbot-empty">
-                <p>
-                  {!thread
-                    ? noThreadHint
-                    : detached
-                      ? '已脱离当前聊天，直接输入问题即可通用问询。'
-                      : '输入回复意图或直接回车，按当前聊天自动匹配语种生成双语方案。'}
-                </p>
-              </div>
-            )
           )}
           <div ref={feedEndRef}/>
         </div>
       </div>
 
+      <output className="chat-rc-sr-only" role="status" aria-live="polite">
+        {liveAnnouncement}
+      </output>
+
       <div className="chat-rp-dock">
         {qrOpen && (
-          <div
-            ref={qrPopoverRef}
-            className="chat-qr-popover"
-            role="dialog"
-            aria-label="快捷话术"
-          >
-            <div className="chat-qr-popover-head">
-              <strong>快捷话术</strong>
-              <span className="chat-rp-subcount">{chatPrefs.quickReplies.length} 条</span>
-            </div>
-            {quickReplyError && (
-              <div className="chat-rp-alert" role="alert">
-                <span>{quickReplyError}</span>
-              </div>
-            )}
-            <div className="chat-qr-popover-list">
-              {chatPrefs.quickReplies.length === 0 ? (
-                <p className="chat-rp-empty-line">暂无快捷话术</p>
-              ) : (
-                <ul className="chat-rp-qr-list">
-                  {chatPrefs.quickReplies.map(reply => {
-                    const copied = copiedFieldKey === `qr:${reply.id}`;
-                    const filling = activeFill?.kind === 'quickReply' && activeFill.key === reply.id;
-                    return (
-                      <li key={reply.id} className="chat-rp-qr-item">
-                        <div className="chat-rp-qr-top">
-                          <strong className="chat-rp-qr-title" title={reply.title}>{reply.title}</strong>
-                          <div className="chat-rp-qr-actions">
-                            {canShowFillAction && (
-                              <button
-                                type="button"
-                                className="chat-rp-mini-btn"
-                                disabled={Boolean(activeFill) || !canFillQuickReplyTarget}
-                                title={!canFillQuickReplyTarget ? `请先在左侧选择 ${platformLabel} 对话` : undefined}
-                                onClick={() => onFillReply(reply)}
-                              >
-                                {filling ? '填入中…' : '填入'}
-                              </button>
-                            )}
-                            <button
-                              type="button"
-                              className="chat-rp-mini-btn"
-                              onClick={() => onCopyField(`qr:${reply.id}`, reply.content, '话术')}
-                            >
-                              {copied ? '已复制' : '复制'}
-                            </button>
-                            <button
-                              type="button"
-                              className="icon-btn chat-rp-qr-del"
-                              aria-label={`删除话术 ${reply.title}`}
-                              title="删除"
-                              onClick={() => onDeleteQuickReply(reply.id)}
-                            >
-                              <Trash size={13} aria-hidden/>
-                            </button>
-                          </div>
-                        </div>
-                        <p className="chat-rp-qr-preview">{reply.content}</p>
-                      </li>
-                    );
-                  })}
-                </ul>
-              )}
-
-              {addingReply ? (
-                <form className="chat-rp-qr-form" onSubmit={onAddQuickReplySubmit}>
-                  <label className="chat-rp-field">
-                    <span>标题</span>
-                    <input
-                      type="text"
-                      required
-                      maxLength={MAX_QUICK_REPLY_TITLE_LENGTH}
-                      value={newReplyTitle}
-                      onChange={e => onSetNewReplyTitle(e.target.value)}
-                      placeholder="如：确认付款方式"
-                      autoComplete="off"
-                    />
-                  </label>
-                  <label className="chat-rp-field">
-                    <span>内容</span>
-                    <textarea
-                      rows={2}
-                      required
-                      maxLength={MAX_QUICK_REPLY_CONTENT_LENGTH}
-                      value={newReplyContent}
-                      onChange={e => onSetNewReplyContent(e.target.value)}
-                      placeholder="输入常用回复内容…"
-                    />
-                  </label>
-                  <div className="chat-rp-form-actions">
-                    <Btn
-                      quiet
-                      onClick={() => {
-                        onSetAddingReply(false);
-                        onSetNewReplyTitle('');
-                        onSetNewReplyContent('');
-                        onClearQuickReplyError();
-                      }}
-                    >
-                      取消
-                    </Btn>
-                    <Btn
-                      type="submit"
-                      className="chat-rp-outline-btn"
-                      disabled={!newReplyTitle.trim() || !newReplyContent.trim()}
-                    >
-                      保存话术
-                    </Btn>
-                  </div>
-                </form>
-              ) : (
-                chatPrefs.quickReplies.length < MAX_QUICK_REPLIES && (
-                  <button
-                    type="button"
-                    className="chat-rp-add-qr-btn"
-                    onClick={() => onSetAddingReply(true)}
-                  >
-                    <Plus size={13} aria-hidden/>
-                    <span>新增话术</span>
-                  </button>
-                )
-              )}
-            </div>
-          </div>
+          <ChatQuickRepliesPopover
+            popoverRef={qrPopoverRef}
+            platformLabel={platformLabel}
+            quickReplies={chatPrefs.quickReplies}
+            quickReplyError={quickReplyError}
+            canShowFillAction={canShowFillAction}
+            canFillQuickReplyTarget={canFillQuickReplyTarget}
+            activeFill={activeFill}
+            copiedFieldKey={copiedFieldKey}
+            addingReply={addingReply}
+            newReplyTitle={newReplyTitle}
+            newReplyContent={newReplyContent}
+            onSetAddingReply={onSetAddingReply}
+            onSetNewReplyTitle={onSetNewReplyTitle}
+            onSetNewReplyContent={onSetNewReplyContent}
+            onClearQuickReplyError={onClearQuickReplyError}
+            onAddQuickReplySubmit={onAddQuickReplySubmit}
+            onDeleteQuickReply={onDeleteQuickReply}
+            onFillReply={onFillReply}
+            onCopyField={onCopyField}
+          />
         )}
 
         <div className="chat-qr-trigger-row">
-          <button
-            ref={qrTriggerRef}
-            type="button"
-            className="chat-qr-trigger-btn"
-            aria-expanded={qrOpen}
-            onClick={() => setQrOpen(prev => !prev)}
-          >
-            <span>快捷话术 (<span className="bot-tabular">{chatPrefs.quickReplies.length}</span>)</span>
-            {qrOpen ? <CaretDown size={11} aria-hidden/> : <CaretUp size={11} aria-hidden/>}
-          </button>
+          <div className="chat-qr-left-actions">
+            <button
+              ref={qrTriggerRef}
+              type="button"
+              className="chat-qr-trigger-btn"
+              aria-expanded={qrOpen}
+              onClick={() => setQrOpen(prev => !prev)}
+            >
+              <span>快捷话术 (<span className="bot-tabular">{chatPrefs.quickReplies.length}</span>)</span>
+              {qrOpen ? <CaretDown size={11} aria-hidden="true"/> : <CaretUp size={11} aria-hidden="true"/>}
+            </button>
+
+            {boundToThread && (
+              <button
+                type="button"
+                className="chat-qr-draft-btn"
+                disabled={Boolean(runningTurn) || !globalBot.activeBot || refreshingBinding}
+                onClick={handleOneClickDraft}
+                title="结合最近聊天与客户资料，一键起草双语回复方案"
+              >
+                起草回复
+              </button>
+            )}
+          </div>
 
           {threadId && (
             <div className="chat-qr-bind-group">
@@ -707,61 +667,56 @@ export function ChatBotTab({
                 data-chat-bind-toggle="true"
                 onClick={() => globalBot.setDetached(baseScopeKey, boundToThread)}
               >
-                {boundToThread ? <LinkSimple size={13} aria-hidden/> : <LinkBreak size={13} aria-hidden/>}
+                {boundToThread ? <LinkSimple size={13} aria-hidden="true"/> : <LinkBreak size={13} aria-hidden="true"/>}
               </button>
             </div>
           )}
         </div>
 
         <div className="chat-rp-dock-composer">
+          {activeQuote && (
+            <div className="chat-rc-quote-bar" role="region" aria-label="引用待改写原句">
+              <div id="chat-bot-quote-ref" className="chat-rc-quote-ref">
+                {quoteSourceTime
+                  ? `引用 ${quoteSourceTime} 的第 ${activeQuote.displayNumber} 句`
+                  : `引用原第 ${activeQuote.displayNumber} 句`}
+                {' · '}
+                {activeQuote.foreignText}
+              </div>
+              <button
+                type="button"
+                className="chat-rc-btn chat-rc-quote-cancel"
+                aria-label="取消引用改写"
+                onClick={handleDismissQuote}
+              >
+                取消
+              </button>
+            </div>
+          )}
+
           <div className="chat-rp-suggest-composer">
             <textarea
+              ref={composerRef}
+              name="chatBotPrompt"
+              autoComplete="off"
               className="chat-rp-intent-input"
               rows={2}
-              value={inputValue}
-              onChange={e => handleComposerChange(e.target.value)}
+              value={chatDraft}
+              onChange={e => globalBot.updateDraft(storageScopeKey, e.target.value)}
               onKeyDown={handleComposerKeyDown}
               placeholder={
-                isEffectiveChatMode
-                  ? (!globalBot.desktopOnline
-                      ? GLOBAL_BOT_OFFLINE_COPY.placeholder
-                      : '向 Bot 提问、查客户历史或下达指令…（Enter 发送）')
-                  : '可选：说意图，回车直接发进流里生成建议…'
+                !globalBot.desktopOnline
+                  ? GLOBAL_BOT_OFFLINE_COPY.placeholder
+                  : activeQuote
+                    ? '输入改写要求，例如：再短一点…'
+                    : '输入问题、吩咐操作，或直接要求起草双语回复…'
               }
-              aria-label={isEffectiveChatMode ? '向 Bot 发送消息' : '回复意图'}
+              aria-label={activeQuote ? '改写要求' : '向 Bot 发送消息'}
+              aria-describedby={activeQuote ? 'chat-bot-quote-ref' : undefined}
             />
 
-            {!isEffectiveChatMode && intentCodePoints > 0 && (
-              <div
-                className={`chat-rp-intent-count${intentOverLimit ? ' is-over' : intentNearLimit ? ' is-near' : ''}`}
-                aria-live={intentOverLimit ? 'polite' : undefined}
-              >
-                {intentOverLimit
-                  ? `${intentCodePoints} / ${MAX_SUGGESTION_INTENT_CODE_POINTS}，已超出上限`
-                  : `${intentCodePoints} / ${MAX_SUGGESTION_INTENT_CODE_POINTS}`}
-              </div>
-            )}
-
             <div className="chat-rp-copilot-bar">
-              <div className="chat-rp-copilot-bar-left">
-                <div className="chat-bot-mode-seg" role="group" aria-label="输入模式">
-                  <button
-                    type="button"
-                    className={`chat-bot-mode-btn${!isEffectiveChatMode ? ' is-active' : ''}`}
-                    disabled={!boundToThread}
-                    onClick={() => setMode('suggest')}
-                  >
-                    回复建议
-                  </button>
-                  <button
-                    type="button"
-                    className={`chat-bot-mode-btn${isEffectiveChatMode ? ' is-active' : ''}`}
-                    onClick={() => setMode('chat')}
-                  >
-                    对话
-                  </button>
-                </div>
-              </div>
+              <div className="chat-rp-copilot-bar-left"/>
 
               <div className="chat-rp-copilot-bar-right">
                 <ProviderModelPicker
@@ -772,7 +727,7 @@ export function ChatBotTab({
                   storedEffort={effectiveModel.storedEffort}
                   thinkingEnabled={effectiveModel.thinkingEnabled}
                   storedThinkingEnabled={effectiveModel.storedThinkingEnabled}
-                  disabled={isGeneratingCurrent}
+                  disabled={Boolean(runningTurn)}
                   placement="up"
                   showEffortInTrigger={false}
                   accountSection={{
@@ -788,7 +743,7 @@ export function ChatBotTab({
                   onChange={(_pref, change) => globalBot.updateModelOverride(storageScopeKey, change)}
                 />
 
-                {isGeneratingCurrent ? (
+                {runningTurn ? (
                   <button
                     type="button"
                     className="chat-rp-send-btn is-stop"
@@ -802,9 +757,9 @@ export function ChatBotTab({
                   <button
                     type="button"
                     className="chat-rp-send-btn"
-                    disabled={isEffectiveChatMode ? (!chatDraft.trim() || !globalBot.activeBot) : !canGenerate}
-                    title={isEffectiveChatMode ? '发送消息（Enter）' : '生成双语回复建议（Enter）'}
-                    aria-label={isEffectiveChatMode ? '发送消息' : '生成回复方案'}
+                    disabled={!chatDraft.trim() || !globalBot.activeBot}
+                    title={activeQuote ? '提交改写（Enter）' : '发送消息（Enter）'}
+                    aria-label={activeQuote ? '提交改写' : '发送消息'}
                     onClick={handlePrimarySubmit}
                   >
                     <ArrowUp size={14} weight="bold" aria-hidden="true"/>

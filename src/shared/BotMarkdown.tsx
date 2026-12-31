@@ -288,7 +288,13 @@ function CodeBlockCard({lang, code}: {lang: string; code: string}) {
   );
 }
 
-export function BotMarkdown({content}: {content: string}) {
+export function BotMarkdown({
+  content,
+  renderCodeBlock,
+}: {
+  content: string;
+  renderCodeBlock?: (block: {lang: string; code: string; index: number}) => ReactNode | null | undefined;
+}) {
   const blocks = parseMarkdownBlocks(content);
   if (blocks.length === 0) return null;
 
@@ -304,8 +310,13 @@ export function BotMarkdown({content}: {content: string}) {
             if (block.level === 3) return <h3 key={key} className="bots-md-h3">{inner}</h3>;
             return <h4 key={key} className="bots-md-h4">{inner}</h4>;
           }
-          case 'code':
+          case 'code': {
+            const custom = renderCodeBlock?.({lang: block.lang, code: block.code, index: idx});
+            if (custom !== undefined && custom !== null) {
+              return <div key={key}>{custom}</div>;
+            }
             return <CodeBlockCard key={key} lang={block.lang} code={block.code}/>;
+          }
           case 'hr':
             return <hr key={key} className="bots-md-hr"/>;
           case 'blockquote':
