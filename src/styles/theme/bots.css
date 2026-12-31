@@ -3535,6 +3535,9 @@ nav.bots-settings-crumb,
 .bots-composer-attachments {
   display: flex;
   flex-wrap: wrap;
+  min-width: 0;
+  max-height: min(30vh, 192px);
+  overflow-y: auto;
   gap: 6px;
   padding-bottom: 8px;
 }
@@ -3543,7 +3546,8 @@ nav.bots-settings-crumb,
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  max-width: min(100%, 220px);
+  min-width: 0;
+  max-width: min(100%, 320px);
   padding: 3px 6px 3px 8px;
   border-radius: var(--r-sm);
   border: 1px solid var(--sep);
@@ -3560,14 +3564,26 @@ nav.bots-settings-crumb,
   flex-shrink: 0;
 }
 
+.bots-att-detail {
+  min-width: 0;
+}
+
+.bots-att-note {
+  display: block;
+  color: var(--ink-2);
+  font-size: var(--fs-12);
+  overflow-wrap: anywhere;
+}
+
 .bots-att-name {
+  display: block;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
 .bots-att-size {
-  font-size: 11px;
+  font-size: var(--fs-12);
   color: var(--muted);
   flex-shrink: 0;
 }
@@ -3576,8 +3592,8 @@ nav.bots-settings-crumb,
   border: 0;
   background: transparent;
   color: var(--muted);
-  width: 18px;
-  height: 18px;
+  width: 24px;
+  height: 24px;
   border-radius: 4px;
   display: inline-grid;
   place-items: center;
@@ -3599,14 +3615,17 @@ nav.bots-settings-crumb,
 
 .bots-msg-att-chip {
   display: inline-flex;
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
   align-items: center;
   gap: 4px;
   padding: 2px 7px;
-  border-radius: 999px;
+  border-radius: var(--r-md);
   border: 1px solid var(--sep);
   background: var(--surface);
   color: var(--ink-2);
-  font-size: 11.5px;
+  font-size: var(--fs-12);
 }
 
 .bots-popover-anchor {

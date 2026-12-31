@@ -8476,3 +8476,514 @@ test('PAUL-34 Digital Employees UI: 1+5 role templates, admin-only advanced draw
   assert.equal(await memberSession.page.locator('[data-open-advanced-drawer="true"]').count(), 0);
   assert.equal(await memberSession.page.getByText('SOUL.md').count(), 0);
 });
+
+test('PAUL-46: chat right panel quick replies support inline edit, Escape layering, fill, and localStorage persistence', async context => {
+  const data = qaWorkspace();
+  const page = await browser.newPage({viewport: {width: 1440, height: 900}});
+  const errors = [];
+  context.after(async () => {
+    await page.close();
+    assert.deepEqual(errors, []);
+  });
+  page.setDefaultTimeout(5000);
+  page.on('pageerror', error => errors.push(error.message));
+  page.on('console', msg => {
+    if (msg.type() === 'error') errors.push(msg.text());
+  });
+
+  await page.addInitScript(
+    ({companyId}) => {
+      localStorage.setItem('trade-kit-current-company', companyId);
+      const status = {
+        platform: 'whatsapp',
+        waState: 'ready',
+        waJid: '8613800008801@s.whatsapp.net',
+        accountStatus: 'active',
+        pendingQueue: 0,
+        pendingMedia: 0,
+        lastSyncAt: null,
+        lastError: '',
+        slot: 'primary',
+        slots: ['primary'],
+      };
+      const activeChat = {
+        platform: 'whatsapp',
+        waJid: '8613800008801@s.whatsapp.net',
+        peerJid: '639175550101@s.whatsapp.net',
+        peerPhone: '+63 917 555 0101',
+        peerName: 'Carlos Cruz',
+        isGroup: false,
+      };
+      window.__fillCalls = [];
+      window.__activeChatListeners = [];
+      window.tradeKitDesktop = {
+        setWhatsAppLayout: async () => {},
+        getStatus: async () => status,
+        refreshSync: async () => status,
+        switchPlatform: async platform => ({...status, platform}),
+        switchSlot: async slot => ({...status, slot}),
+        addSlot: async () => status,
+        fillComposer: async input => {
+          window.__fillCalls.push(input);
+          return {ok: true};
+        },
+        setAutoTranslate: async () => {},
+        onStatus: listener => {
+          queueMicrotask(() => listener(status));
+          return () => {};
+        },
+        onActiveChat: listener => {
+          window.__activeChatListeners.push(listener);
+          setTimeout(() => listener(activeChat), 50);
+          return () => {};
+        },
+      };
+    },
+    {companyId: data.companies[0].id},
+  );
+
+  await page.route('**/*', route => {
+    const request = route.request();
+    const {pathname} = new URL(request.url());
+    if (request.isNavigationRequest()) return route.fulfill({path: 'dist/index.html'});
+    if (pathname.startsWith('/assets/')) return route.fulfill({path: join('dist/assets', basename(pathname))});
+    if (pathname === '/favicon.ico' || pathname === '/favicon.svg') return route.fulfill({status: 204});
+    if (pathname === '/api/session') return route.fulfill({json: {openAccess: false, user: {id: 'qa', role: 'admin', name: '测试员'}}});
+    if (pathname === '/api/bots/me') return route.fulfill({json: {pendingReviewCount: 0, policy: {enabled: false}, activeRun: null, killSwitch: {disabled: false, reason: ''}}});
+    if (pathname === '/api/bots/workspace') return route.fulfill({json: {bots: [{id: '11111111-1111-4111-8111-111111111111', name: 'CRM 助手', description: '', avatar: 'robot', presetKind: 'crm', agent: 'codex', model: 'gpt-5.4', reasoningEffort: 'medium', paused: false, soul: '', memory: '', enabledMcpIds: [], capabilities: {crmSync: true, orderPrefill: true, browserAutomation: true}, createdAt: '2026-12-18T00:00:00Z', updatedAt: '2026-12-18T00:00:00Z'}], chats: [], automations: []}});
+    if (pathname === '/api/bots/chats/by-scope') return route.fulfill({json: {chat: null, messages: []}});
+    if (pathname === '/api/bots/decisions/pending') return route.fulfill({json: {count: 0, decisions: []}});
+    if (pathname === '/api/bots/plans') return route.fulfill({json: {plans: []}});
+    if (pathname === '/api/state' && request.method() === 'GET') return route.fulfill({json: {revision: 1, data}});
+    if (pathname === '/api/members') return route.fulfill({json: {members: [{id: 'qa', name: '测试员', role: 'admin', createdAt: '2026-10-01T00:00:00Z'}]}});
+    if (pathname === '/api/translation-status') return route.fulfill({json: {available: true, budget: null}});
+    if (pathname === '/api/translation-config') return route.fulfill({json: {configured: false, baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1', model: 'qwen3.7-flash'}});
+    if (pathname === '/api/chat/accounts') return route.fulfill({json: {accounts: []}});
+    if (pathname === '/api/chat/threads') return route.fulfill({json: {threads: [], hasMore: false}});
+    return route.fulfill({status: 200, json: {}});
+  });
+
+  await page.goto('https://trade-kit.test/chat?platform=whatsapp');
+  const rightPanel = page.locator('.chat-right-panel');
+  await rightPanel.getByRole('tab', {name: '数字员工'}).click();
+
+  const qrTrigger = rightPanel.getByRole('button', {name: /快捷话术/});
+  await qrTrigger.click();
+  const popover = rightPanel.locator('.chat-qr-popover');
+  await popover.waitFor();
+
+  // 1. Enter edit mode on built-in item, verify unchanged disables 保存, and Escape cancels edit while keeping popover open
+  await popover.getByRole('button', {name: '编辑话术 询盘欢迎'}).click();
+  const editForm = popover.locator('.chat-rp-qr-form.is-inline');
+  await editForm.waitFor();
+  const titleInput = editForm.getByLabel('快捷话术标题');
+  const bodyInput = editForm.getByLabel('快捷话术正文');
+  assert.equal(await titleInput.inputValue(), '询盘欢迎');
+  assert.equal(await editForm.getByRole('button', {name: '保存'}).isDisabled(), true);
+
+  await page.keyboard.press('Escape');
+  await editForm.waitFor({state: 'detached'});
+  assert.equal(await popover.isVisible(), true, 'First Escape must cancel inline edit while keeping quick-reply popover open');
+
+  await page.keyboard.press('Escape');
+  await popover.waitFor({state: 'detached'});
+
+  // 2. Reopen popover, verify mutual exclusion with 新增话术, edit both title and body, and save in place
+  await qrTrigger.click();
+  await popover.waitFor();
+  await popover.getByRole('button', {name: '编辑话术 询盘欢迎'}).click();
+  await editForm.waitFor();
+  const inlineFormStyles = await editForm.evaluate(el => {
+    const cs = getComputedStyle(el);
+    return {borderTopWidth: cs.borderTopWidth, boxShadow: cs.boxShadow};
+  });
+  assert.deepEqual(inlineFormStyles, {borderTopWidth: '0px', boxShadow: 'none'});
+  await popover.getByRole('button', {name: '新增话术'}).click();
+  await editForm.waitFor({state: 'detached'});
+  await popover.getByLabel('标题', {exact: true}).waitFor();
+  await page.keyboard.press('Escape');
+  assert.equal(await popover.getByLabel('标题', {exact: true}).count(), 0, 'Escape must cancel 新增话术 while keeping popover open');
+  assert.equal(await popover.isVisible(), true);
+  await popover.getByRole('button', {name: '新增话术'}).click();
+  await popover.getByLabel('标题', {exact: true}).waitFor();
+  await popover.getByRole('button', {name: '编辑话术 询盘欢迎'}).click();
+  await editForm.waitFor();
+  assert.equal(await popover.getByLabel('标题', {exact: true}).count(), 0, 'Entering inline edit must close 新增话术 form');
+
+  const updatedTitle = '询盘欢迎（2026新版）';
+  const updatedBody = 'Updated greeting: please share product specs, order qty, and destination port.';
+  await titleInput.fill(updatedTitle);
+  await bodyInput.fill(updatedBody);
+  const saveBtn = editForm.getByRole('button', {name: '保存'});
+  assert.equal(await saveBtn.isDisabled(), false);
+  await saveBtn.click();
+  await editForm.waitFor({state: 'detached'});
+
+  const firstItem = popover.locator('.chat-rp-qr-item').first();
+  assert.equal(await firstItem.locator('.chat-rp-qr-title').textContent(), updatedTitle);
+  assert.equal(await firstItem.locator('.chat-rp-qr-preview').textContent(), updatedBody);
+  assert.equal(await popover.locator('.chat-rp-qr-item').count(), 4);
+
+  // 3. Click 填入 on the edited item and verify fillComposer receives the updated body
+  const fillBtn = firstItem.getByRole('button', {name: '填入'});
+  await page.waitForFunction(() => !document.querySelector('.chat-qr-popover .chat-rp-qr-item .chat-rp-mini-btn')?.disabled);
+  await fillBtn.click();
+  await page.waitForFunction(() => window.__fillCalls?.length === 1);
+  const fillCalls = await page.evaluate(() => window.__fillCalls);
+  assert.equal(fillCalls[0].text, updatedBody);
+
+  // 4. Zero horizontal overflow in both document and right panel
+  const overflow = await page.evaluate(() => ({
+    doc: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+    panel: document.querySelector('.chat-right-panel').scrollWidth - document.querySelector('.chat-right-panel').clientWidth,
+    popover: document.querySelector('.chat-qr-popover').scrollWidth - document.querySelector('.chat-qr-popover').clientWidth,
+  }));
+  assert.deepEqual(overflow, {doc: 0, panel: 0, popover: 0});
+
+  // 5. Reload page and verify edited item persists via localStorage
+  await page.reload();
+  await rightPanel.getByRole('tab', {name: '数字员工'}).click();
+  await rightPanel.getByRole('button', {name: /快捷话术/}).click();
+  await popover.waitFor();
+  const persistedFirst = popover.locator('.chat-rp-qr-item').first();
+  assert.equal(await persistedFirst.locator('.chat-rp-qr-title').textContent(), updatedTitle);
+  assert.equal(await persistedFirst.locator('.chat-rp-qr-preview').textContent(), updatedBody);
+});
+
+test('PAUL-45: right-panel Bot suggest keeps running across customer switch & /overview unmount without rollback, and chat mode persists', async context => {
+  const nowIso = new Date().toISOString();
+  const accId = '44444444-4444-4444-8444-444444444441';
+  const threadAId = '55555555-5555-4555-8555-555555555501';
+  const threadBId = '55555555-5555-4555-8555-555555555502';
+  const botId = '77777777-7777-4777-8777-777777777701';
+  const homeChatId = '88888888-8888-4888-8888-888888888801';
+
+  const data = qaWorkspace();
+  data.customers = [
+    {id: 'cust-a', name: 'Alpha Glass Co.', contact: 'An', phone: '+84901000001', email: 'a@alpha.test', address: '', language: 'en', currency: 'USD', note: '', disabled: false},
+    {id: 'cust-b', name: 'Beta Solar Ltd.', contact: 'Binh', phone: '+84901000002', email: 'b@beta.test', address: '', language: 'en', currency: 'USD', note: '', disabled: false},
+  ];
+  const snapshot = makeBrowserCrmSnapshot(data.customers);
+  const threadA = {
+    id: threadAId,
+    waAccountId: accId,
+    accountLabel: '主号',
+    memberId: 'qa',
+    memberName: '测试员',
+    platform: 'whatsapp',
+    peerJid: '84901000001@s.whatsapp.net',
+    peerPhone: '+84 901000001',
+    peerName: 'Alpha Glass Co.',
+    isGroup: false,
+    customerId: 'cust-a',
+    customer: {id: 'cust-a', name: 'Alpha Glass Co.', phone: '+84901000001', contact: 'An'},
+    customerCandidates: [],
+    detectedLang: 'en',
+    lastMsgAt: nowIso,
+    lastDirection: 'in',
+    lastPreview: 'Please quote 500 pcs FOB Shenzhen.',
+    needsReply: true,
+    messageCount: 1,
+  };
+  const threadB = {
+    id: threadBId,
+    waAccountId: accId,
+    accountLabel: '主号',
+    memberId: 'qa',
+    memberName: '测试员',
+    platform: 'whatsapp',
+    peerJid: '84901000002@s.whatsapp.net',
+    peerPhone: '+84 901000002',
+    peerName: 'Beta Solar Ltd.',
+    isGroup: false,
+    customerId: 'cust-b',
+    customer: {id: 'cust-b', name: 'Beta Solar Ltd.', phone: '+84901000002', contact: 'Binh'},
+    customerCandidates: [],
+    detectedLang: 'en',
+    lastMsgAt: new Date(Date.now() - 60_000).toISOString(),
+    lastDirection: 'in',
+    lastPreview: 'Can you send product catalog?',
+    needsReply: true,
+    messageCount: 1,
+  };
+  const mockBot = {
+    id: botId,
+    name: '外贸助理 Bot',
+    description: '',
+    avatar: 'robot',
+    presetKind: 'crm',
+    agent: 'codex',
+    model: 'gpt-5.4',
+    reasoningEffort: 'medium',
+    effort: 'medium',
+    thinkingEnabled: false,
+    permissionMode: 'full-access',
+    autoSyncUnbound: false,
+    lookAround: false,
+    tidyUp: false,
+    notifications: false,
+    paused: false,
+    soul: '',
+    memory: '',
+    enabledMcpIds: [],
+    enabledSkillIds: [],
+    workspacePath: null,
+    capabilities: {browserAutomation: false},
+    coreGrants: {enabled: false, accountIds: [], writeMode: 'propose', allowProposals: false},
+    docRevision: 1,
+    scopeVersion: 1,
+    profileVersion: 1,
+    createdAt: nowIso,
+    updatedAt: nowIso,
+  };
+
+  const suggestionsByThread = {[threadAId]: [], [threadBId]: []};
+  let commitCount = 0;
+  let resolveCommitDone;
+  const commitDonePromise = new Promise(resolve => { resolveCommitDone = resolve; });
+
+  const page = await browser.newPage({viewport: {width: 1440, height: 900}});
+  const errors = [];
+  context.after(async () => {
+    await page.close();
+    assert.deepEqual(errors, []);
+  });
+  page.setDefaultTimeout(6000);
+  page.on('pageerror', err => errors.push(err.message));
+  page.on('console', msg => {
+    if (msg.type() === 'error') errors.push(msg.text());
+  });
+
+  await page.addInitScript(({companyId}) => {
+    localStorage.setItem('trade-kit-current-company', companyId);
+    window.__pendingSuggestRuns = new Map();
+    window.__cancelledSuggestRunIds = [];
+    window.__releaseSuggestRun = runId => {
+      const targetId = runId || [...window.__pendingSuggestRuns.keys()][0];
+      const resolver = window.__pendingSuggestRuns.get(targetId);
+      if (!resolver) return false;
+      window.__pendingSuggestRuns.delete(targetId);
+      resolver({
+        ok: true,
+        runId: targetId,
+        provider: 'codex',
+        model: 'gpt-5.4',
+        latencyMs: 650,
+        rawReply: {suggestions: []},
+      });
+      return true;
+    };
+    window.tradeKitDesktop = {
+      bot: {
+        getStatus: async () => ({
+          available: true,
+          generation: 1,
+          cliState: 'ready',
+          cliPath: 'codex',
+          cliVersion: '1.0.0',
+          loggedIn: true,
+          running: false,
+          deviceBound: true,
+          deviceFingerprintShort: 'dev-p45',
+          defaultEffort: 'medium',
+        }),
+        checkCli: async () => ({cliState: 'ready', loggedIn: true}),
+        setDefaultEffort: async () => ({ok: true}),
+        startSmokeTest: async () => ({ok: true}),
+        cancelRun: async () => ({ok: true}),
+        revokeDevice: async () => ({ok: true}),
+        onStatus: () => () => {},
+        onProgress: () => () => {},
+        getProviderAccounts: async () => ({
+          providers: [
+            {
+              id: 'codex',
+              activeAccountId: 'acc-main',
+              defaultModelId: 'gpt-5.4',
+              models: [{id: 'gpt-5.4', label: 'GPT-5.4', thinkingMode: 'effort', efforts: [{value: 'medium', label: 'Medium'}], defaultEffort: 'medium'}],
+              accounts: [{id: 'acc-main', kind: 'oauth', label: '主账号', email: 'main@vela.test', loggedIn: true, active: true, paused: false}],
+            },
+          ],
+        }),
+        startBotChatTurn: async () => ({ok: true, text: 'ok'}),
+        cancelBotChatTurn: async () => ({ok: true, cancelled: true}),
+        onBotChatEvent: () => () => {},
+        onBotNotificationClick: () => () => {},
+        runChatSuggest: async input => new Promise(resolve => {
+          window.__pendingSuggestRuns.set(input.runId, resolve);
+        }),
+        cancelChatSuggest: async runId => {
+          window.__cancelledSuggestRunIds.push(runId);
+          const resolver = window.__pendingSuggestRuns.get(runId);
+          if (resolver) {
+            window.__pendingSuggestRuns.delete(runId);
+            resolver({ok: false, runId, provider: 'codex', model: 'gpt-5.4', cancelled: true, error: '已取消生成'});
+          }
+          return {ok: true, cancelled: true};
+        },
+        selectProviderAccount: async () => ({ok: true}),
+      },
+    };
+  }, {companyId: data.companies[0].id});
+
+  await page.route('**/*', async route => {
+    const req = route.request();
+    const url = new URL(req.url());
+    const {pathname} = url;
+    if (req.isNavigationRequest()) return route.fulfill({path: 'dist/index.html'});
+    if (pathname.startsWith('/assets/')) return route.fulfill({path: join('dist/assets', basename(pathname))});
+    if (pathname === '/favicon.ico' || pathname === '/favicon.svg') return route.fulfill({status: 204});
+    if (pathname === '/api/session') return route.fulfill({json: {configured: true, openAccess: false, standalone: false, user: {id: 'qa', role: 'admin', name: '测试员'}}});
+    if (pathname === '/api/state' && req.method() === 'GET') return route.fulfill({json: {revision: 1, data}});
+    if (pathname === '/api/crm/snapshot') return route.fulfill({json: snapshot});
+    if (pathname === '/api/overview' || pathname.startsWith('/api/overview/')) return route.fulfill({json: {kpis: [], todos: [], recentOrders: [], pendingDecisions: 0}});
+    if (pathname.endsWith('/timeline')) return route.fulfill({json: {events: [], nextCursor: null}});
+    if (pathname.startsWith('/api/itineraries/customer/')) return route.fulfill({json: {customerId: decodeURIComponent(pathname.split('/').pop() || ''), itineraries: [], minutes: []}});
+    if (pathname.endsWith('/suggestions')) return route.fulfill({json: {customerId: 'cust-a', suggestions: [], latestJob: null, documents: []}});
+    if (pathname === '/api/chat/accounts') return route.fulfill({json: {accounts: [{id: accId, memberId: 'qa', memberName: '测试员', platform: 'whatsapp', waJid: '8613800008801@s.whatsapp.net', displayPhone: '+86 138 0000 8801', label: '主号', status: 'active', lastSyncAt: nowIso, createdAt: nowIso}]}});
+    if (pathname === '/api/chat/threads') return route.fulfill({json: {threads: [threadA, threadB], hasMore: false}});
+    if (pathname === `/api/chat/threads/${threadAId}/messages`) return route.fulfill({json: {thread: threadA, messages: [], hasMore: false}});
+    if (pathname === `/api/chat/threads/${threadBId}/messages`) return route.fulfill({json: {thread: threadB, messages: [], hasMore: false}});
+    if (pathname === `/api/chat/threads/${threadAId}/customer-context`) {
+      return route.fulfill({json: {threadId: threadAId, linkedCustomer: {...data.customers[0], recentOrders: []}, candidates: [], recentSuggestions: suggestionsByThread[threadAId]}});
+    }
+    if (pathname === `/api/chat/threads/${threadBId}/customer-context`) {
+      return route.fulfill({json: {threadId: threadBId, linkedCustomer: {...data.customers[1], recentOrders: []}, candidates: [], recentSuggestions: suggestionsByThread[threadBId]}});
+    }
+    if (pathname === '/api/chat/reminders') return route.fulfill({json: {reminders: []}});
+    if (pathname === '/api/chat/suggest/prepare' && req.method() === 'POST') {
+      const body = JSON.parse(req.postData() || '{}');
+      return route.fulfill({
+        json: {
+          blocked: false,
+          prepared: {
+            threadId: body.threadId,
+            waAccountId: accId,
+            customerId: body.threadId === threadAId ? 'cust-a' : 'cust-b',
+            targetLang: 'en',
+            userIntent: body.userIntent || '',
+            companyId: data.companies[0].id,
+            deepMode: false,
+            forceTakeover: false,
+            triggerMessage: null,
+            systemPrompt: 'sys',
+            userPayload: {},
+            schema: {},
+            prefixMode: 'inline',
+            rulesTruncated: false,
+            shortened: false,
+          },
+        },
+      });
+    }
+    if (pathname === '/api/chat/suggest/commit' && req.method() === 'POST') {
+      const body = JSON.parse(req.postData() || '{}');
+      commitCount += 1;
+      const created = {
+        id: `66666666-6666-4666-8666-66666666670${commitCount}`,
+        threadId: body.threadId,
+        triggerMessageId: null,
+        userIntent: body.userIntent || '',
+        targetLang: 'en',
+        adoptedIndex: null,
+        provider: 'codex',
+        createdAt: new Date(Date.now() + commitCount * 1000).toISOString(),
+        suggestions: [
+          {
+            strategy: 'FOB 报价方案',
+            foreignText: 'FOB Shenzhen USD 12.50/pc for 500 pcs, lead time 10 days.',
+            chineseMeaning: '500 件 FOB 深圳单价 12.5 美元，交期 10 天。',
+          },
+        ],
+      };
+      suggestionsByThread[body.threadId].unshift(created);
+      resolveCommitDone?.();
+      return route.fulfill({json: {suggestion: created}});
+    }
+    if (pathname === '/api/bots/me') {
+      return route.fulfill({json: {pendingReviewCount: 0, policy: {enabled: true, localTime: '21:30', timeZone: 'Asia/Shanghai', attachmentMode: 'off', approvedAccounts: [], version: 1}, ownAccounts: [], activeRun: null, killSwitch: {disabled: false, reason: ''}}});
+    }
+    if (pathname === '/api/bots/workspace') {
+      return route.fulfill({json: {bots: [mockBot], chats: [{id: homeChatId, botId, title: '主聊天', isHome: true, contextScopeKey: null, codexThreadId: null, lastMessagePreview: '', lastMessageAt: nowIso, createdAt: nowIso, updatedAt: nowIso}], automations: []}});
+    }
+    if (pathname === '/api/bots/chats/by-scope') return route.fulfill({json: {chat: null, messages: []}});
+    if (pathname.startsWith('/api/bots/chats/') && pathname.endsWith('/messages')) return route.fulfill({json: {messages: []}});
+    if (pathname === '/api/bots/decisions/pending') return route.fulfill({json: {total: 0, byModule: {}, items: []}});
+    if (pathname === '/api/bots/inbox') return route.fulfill({json: {items: [], unreadCount: 0}});
+    return route.fulfill({json: {}});
+  });
+
+  // 1. Open /chat, select Customer A, switch right panel to 数字员工 tab, send a suggest prompt
+  await page.goto('https://vela.test/chat');
+  const rightPanel = page.locator('.chat-right-panel');
+  await rightPanel.getByRole('tab', {name: '数字员工'}).click();
+  const promptText = '报 500 件 FOB 深圳价格，交期 10 天';
+  const composer = rightPanel.locator('.chat-rp-intent-input');
+  await composer.fill(promptText);
+  await composer.press('Enter');
+
+  // Verify loading bubble + sent prompt appear and textarea is cleared
+  await rightPanel.locator('.chat-bot-turn.is-generating').waitFor();
+  assert.equal(await rightPanel.locator('.chat-bot-turn.is-generating .chat-bot-user-bubble').textContent(), promptText);
+  assert.equal(await composer.inputValue(), '');
+  await page.waitForFunction(() => window.__pendingSuggestRuns.size === 1);
+
+  // 2. While loading, switch to Customer B -> B stays clean and A is NOT cancelled
+  await page.locator('.chat-thread-item', {hasText: 'Beta Solar Ltd.'}).click();
+  await rightPanel.locator('.chat-rp-intent-input').waitFor();
+  assert.equal(await rightPanel.locator('.chat-bot-turn.is-generating').count(), 0);
+  assert.equal(await rightPanel.locator('.chat-rp-intent-input').inputValue(), '');
+  assert.deepEqual(await page.evaluate(() => window.__cancelledSuggestRunIds), []);
+
+  async function goToOverview() {
+    await page.locator('#app-sidebar').getByRole('link', {name: '概览'}).click();
+    await page.waitForURL(u => u.pathname === '/' || u.pathname === '/overview');
+  }
+
+  async function goToChat() {
+    const waLink = page.locator('#app-sidebar a[href^="/chat"]').first();
+    if (!(await waLink.isVisible().catch(() => false))) {
+      await page.locator('#app-sidebar').getByRole('button', {name: '聊天'}).click();
+    }
+    await page.locator('#app-sidebar a[href^="/chat"], .sb-popover a[href^="/chat"]').first().click();
+    await page.waitForURL(u => u.pathname === '/chat');
+  }
+
+  // 3. Navigate away to /overview (ChatPage unmounts) -> still NOT cancelled
+  await goToOverview();
+  assert.deepEqual(await page.evaluate(() => window.__cancelledSuggestRunIds), []);
+
+  // 4. Navigate back to /chat and switch back to Customer A while still generating -> live bubble & prompt intact, NOT rolled back
+  await goToChat();
+  await page.locator('.chat-thread-item', {hasText: 'Alpha Glass Co.'}).click();
+  await rightPanel.getByRole('tab', {name: '数字员工'}).click();
+  await rightPanel.locator('.chat-bot-turn.is-generating').waitFor();
+  assert.equal(await rightPanel.locator('.chat-bot-turn.is-generating .chat-bot-user-bubble').textContent(), promptText);
+  assert.equal(await rightPanel.locator('.chat-rp-intent-input').inputValue(), '');
+
+  // 5. Navigate away to /overview again, finish the suggest run while unmounted -> commits in background -> return to /chat shows completed reply
+  await goToOverview();
+  assert.equal(await page.evaluate(() => window.__releaseSuggestRun()), true);
+  await commitDonePromise;
+  assert.equal(commitCount, 1);
+
+  await goToChat();
+  await rightPanel.getByRole('tab', {name: '数字员工'}).click();
+  await rightPanel.getByText('FOB Shenzhen USD 12.50/pc for 500 pcs, lead time 10 days.').waitFor();
+  assert.equal(await rightPanel.locator('.chat-bot-turn.is-generating').count(), 0);
+  assert.equal(await rightPanel.locator('.chat-rp-intent-input').inputValue(), '');
+
+  // 6. Switch ChatBotTab to 'chat' mode -> navigate to /overview and back + toggle Contact/数字员工 tab -> 'chat' mode persists
+  const chatModeBtn = rightPanel.locator('.chat-bot-mode-btn', {hasText: '对话'});
+  await chatModeBtn.click();
+  assert.ok((await chatModeBtn.getAttribute('class'))?.includes('is-active'));
+
+  await goToOverview();
+  await goToChat();
+  await rightPanel.getByRole('tab', {name: '数字员工'}).click();
+  assert.ok((await rightPanel.locator('.chat-bot-mode-btn', {hasText: '对话'}).getAttribute('class'))?.includes('is-active'));
+
+  await rightPanel.getByRole('tab', {name: '客户'}).click();
+  await rightPanel.getByRole('tab', {name: '数字员工'}).click();
+  assert.ok((await rightPanel.locator('.chat-bot-mode-btn', {hasText: '对话'}).getAttribute('class'))?.includes('is-active'));
+});

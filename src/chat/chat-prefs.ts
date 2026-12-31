@@ -206,6 +206,19 @@ export function addQuickReply(
   return [...list, {id, title, content}];
 }
 
+export function updateQuickReply(
+  list: readonly ChatQuickReply[],
+  id: string,
+  input: {title: string; content: string},
+): ChatQuickReply[] {
+  const title = input.title.trim().slice(0, MAX_QUICK_REPLY_TITLE_LENGTH);
+  const content = input.content.trim().slice(0, MAX_QUICK_REPLY_CONTENT_LENGTH);
+  if (!id || !title || !content) return [...list];
+  const index = list.findIndex(item => item.id === id);
+  if (index < 0) return [...list];
+  return list.map((item, i) => (i === index ? {id: item.id, title, content} : item));
+}
+
 export function removeQuickReply(
   list: readonly ChatQuickReply[],
   id: string,

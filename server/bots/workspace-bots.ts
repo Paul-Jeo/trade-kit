@@ -269,6 +269,7 @@ function attachmentMeta(raw: unknown): BotChatAttachmentMeta[] {
   return raw.map(entry => {
     if (!entry || typeof entry !== "object") bad();
     return { name: cleanText(entry.name, 255, true), mimeType: cleanText(entry.mimeType, 128, true),
+      ...(entry.parseNotice ? {parseNotice: cleanText(entry.parseNotice, 512, true)} : {}),
       size: number(entry.size, 0, Number.MAX_SAFE_INTEGER) };
   });
 }

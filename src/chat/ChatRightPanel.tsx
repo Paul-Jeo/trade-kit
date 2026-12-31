@@ -59,6 +59,7 @@ import {
   formatTranslateDuration,
   formatTranslateSettingsSummary,
   removeQuickReply,
+  updateQuickReply,
   type ChatDefaultSendLang,
   type ChatQuickReply,
   type ChatTranslateTone,
@@ -646,6 +647,28 @@ export function ChatRightPanel({
     setNewReplyContent('');
     setAddingReply(false);
     onNotify({text: '已保存快捷话术', kind: 'success'});
+  }
+
+  function handleUpdateQuickReply(
+    id: string,
+    input: {title: string; content: string},
+  ): boolean {
+    const title = input.title.trim();
+    const content = input.content.trim();
+    if (!title || !content || !chatPrefs.quickReplies.some(item => item.id === id)) {
+      return false;
+    }
+    setQuickReplyError('');
+    const next = updateQuickReply(chatPrefs.quickReplies, id, {title, content});
+    const saved = onUpdateChatPrefs({quickReplies: next}, {requirePersistence: true});
+    if (!saved) {
+      const message = '本地存储写入失败，未能更新话术，请重试。';
+      setQuickReplyError(message);
+      onNotify({text: message, kind: 'error'});
+      return false;
+    }
+    onNotify({text: '已更新快捷话术', kind: 'success'});
+    return true;
   }
 
   function handleDeleteQuickReply(id: string) {
@@ -1558,6 +1581,7 @@ export function ChatRightPanel({
           onSetNewReplyContent={setNewReplyContent}
           onClearQuickReplyError={() => setQuickReplyError('')}
           onAddQuickReplySubmit={handleAddQuickReplySubmit}
+          onUpdateQuickReply={handleUpdateQuickReply}
           onDeleteQuickReply={handleDeleteQuickReply}
           onFillReply={reply => void handleFillReply(reply)}
           onCopyField={(k, t, l) => void handleCopyField(k, t, l)}

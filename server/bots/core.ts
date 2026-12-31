@@ -16,8 +16,6 @@ import { BOT_CHAT_TURN_TIMEOUT_MS, type BotCoreGrants, type BotProfile } from ".
 import type { CrmActionCommand, CrmEvidenceRef } from "../../src/crm-domain.ts";
 import { documentView, orderDocumentTypes } from "../../src/documents.ts";
 import { initialWorkspace, totals, type Quote } from "../../src/domain.ts";
-import { DEFAULT_KB_PRICING_CONFIG, type KbQuoteRow } from "../../src/kb-types.ts";
-import { matchQuoteRows } from "../kb/matcher.ts";
 import { direct, draftContext, platformSql, writeDraft } from "../chat/takeover.ts";
 import { valid } from "../chat/reminders.ts";
 import { readEntities } from "../crm/sidecar.ts";
@@ -448,29 +446,7 @@ async function read(c: PoolClient, a: Actor, grant: Grant, g: BotCoreGrants, acc
   return wrapUntrustedToolResult(rows, { nextCursor, truncated: !!nextCursor || rows.some(r => r.truncated === true) });
 }
 
-export async function kbSearch(c: PoolClient, company: string, kind: string, q: string, limit: number) {
-  const key = [workspaceId, company, q, limit];
-  if (kind === "price") {
-    const hits = await c.query<{ item: KbQuoteRow; config: typeof DEFAULT_KB_PRICING_CONFIG }>(`SELECT
-      r.data || jsonb_build_object('id',r.id) AS item,b.pricing_config AS config FROM kb_quote_rows r
-      JOIN kb_companies b USING(workspace_id,company_id) WHERE r.workspace_id=$1 AND r.company_id=$2
-      AND octet_length(r.data::text)<16384 AND strpos(lower(concat_ws(' ',r.data->>'brand',r.data->>'model',r.data->>'spec')),lower($3))>0
-      ORDER BY r.updated_at DESC,r.id LIMIT 30`, key.slice(0,3));
-    return matchQuoteRows(hits.rows.map(r => r.item), q, { ...DEFAULT_KB_PRICING_CONFIG, ...hits.rows[0]?.config }, limit)
-      .map(({ rowId, brand, model, unit, computedUsd, stockStatus }) => ({ rowId, brand, model, unit, computedUsd, stockStatus }));
-  }
-  const asset = kind === "asset";
-  const table = asset ? "kb_assets" : "kb_entries";
-  const body = asset ? "data->>'useCase'" : "data->>'content'";
-  const condition = asset ? "data->>'sendPolicy'='allow'" :
-    "data->>'status'='active' AND data->>'kind'=$5 AND data->>'sendPolicy' IS DISTINCT FROM 'forbidden'";
-  const result = await c.query(`SELECT id,left(data->>'title',128) AS title,left(${body},900) AS content FROM ${table}
-    WHERE workspace_id=$1 AND company_id=$2 AND ${condition}
-    AND strpos(lower(concat_ws(' ',data->>'title',data->>'topic',data->>'filename',${body})),lower($3))>0
-    AND concat_ws(' ',data->>'title',data->>'topic',${body}) !~* '收款|账户|银行|汇款|底价|成本|公式|加价率|bank|beneficiary|swift|iban|routing|payment account|markup|cost price|https?://|[0-9]{10,}'
-    ORDER BY updated_at DESC,id LIMIT $4`, asset ? key : [...key, kind]);
-  return result.rows;
-}
+export { kbSearch } from "./kb-tools.ts";
 
 function evidence(grant: Grant, refs: unknown) {
   if (refs === undefined) return [];

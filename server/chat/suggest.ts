@@ -12,9 +12,8 @@ import { orderPath, orderRecordView } from "../../src/documents.ts";
 import { money, totals, type Customer, type Data, type Quote } from "../../src/domain.ts";
 import { orderStage } from "../../src/orders/stage.ts";
 import { ApiError } from "../api-error.ts";
-import { matchFactsAndAssets, matchQuoteRows } from "../kb/matcher.ts";
+import { recommendedAssets, searchKb } from "../kb/search.ts";
 import { buildStaticSystemPrefix, filterAllowedAssets, postCheckReplyText, selectDeepCards } from "../kb/skill/index.ts";
-import { loadKb } from "../kb/store.ts";
 import type { User } from "../auth.ts";
 import { store, workspaceId } from "../store.ts";
 import { validateData } from "../validation.ts";
@@ -201,7 +200,7 @@ const lastOutbound = `SELECT COALESCE(NULLIF(btrim(raw_meta->>'senderName'),''),
     sent_at AS "sentAt" FROM chat_messages WHERE workspace_id=$1 AND thread_id=$2 AND wa_account_id=$3
     AND direction='out' AND deleted_at IS NULL ORDER BY sent_at DESC,created_at DESC,id DESC LIMIT 1`;
 
-type Knowledge = Awaited<ReturnType<typeof loadKb>>;
+type Knowledge = Awaited<ReturnType<typeof searchKb>>;
 function collision(kb: Knowledge | undefined, last: Outbound | undefined) {
   const sender = last?.sender?.trim();
   if (!kb || !last || !sender) return;
@@ -215,9 +214,8 @@ function collision(kb: Knowledge | undefined, last: Outbound | undefined) {
 }
 
 async function quoteContext(kb: Knowledge, query: string, inbound: string, userId: string, signal?: AbortSignal) {
-  const match = (s: string) => matchQuoteRows(kb.quotes, s, kb.company.pricingConfig);
-  const matchedQuotes = match(query);
-  if (matchedQuotes.length || !kb.quotes.length || !/\d|price|quote|quotation|how much|\b(?:kw|w|pcs)\b|型号|价格|报价|单价|多少钱/i.test(inbound)) {
+  const matchedQuotes = kb.quotes;
+  if (matchedQuotes.length || !kb.hasQuotes || !/\d|price|quote|quotation|how much|\b(?:kw|w|pcs)\b|型号|价格|报价|单价|多少钱/i.test(inbound)) {
     return { matchedQuotes, toolFallbackUsed: false };
   }
   signal?.throwIfAborted();
@@ -227,7 +225,8 @@ async function quoteContext(kb: Knowledge, query: string, inbound: string, userI
       userPayload: { query: inbound }, signal, userId, singleAttempt: true,
     });
     const keywords = strings(data?.keywords).slice(0, 12).join(" ").slice(0, 800);
-    return { matchedQuotes: match(query + "\n" + keywords), toolFallbackUsed: true };
+    const hits = await searchKb({ companyId: kb.company.companyId, queryText: keywords + "\n" + query }, store.pool, "price");
+    return { matchedQuotes: hits.quotes, toolFallbackUsed: true };
   } catch (error) {
     signal?.throwIfAborted();
     if (!(error instanceof ApiError)) throw error;
@@ -238,7 +237,7 @@ async function quoteContext(kb: Knowledge, query: string, inbound: string, userI
 async function generate(user: User, request: ChatSuggestRequest, messages: Message[], kb: Knowledge | undefined,
   crmStage: string | null, last: Outbound | undefined, payload: object, signal?: AbortSignal) {
   const { deepMode = false, forceTakeover, userIntent = "" } = request;
-  const prefix = kb?.prefix ?? buildStaticSystemPrefix({ entries: [], assets: [] });
+  const prefix = buildStaticSystemPrefix({ entries: kb?.facts ?? [], assets: kb?.assets ?? [] });
   const metadata: ChatSuggestionMetadata = {
     companyId: kb?.company.companyId, kbRevision: kb?.company.revision,
     metrics: { prefixMode: prefix.mode, deepMode, toolFallbackUsed: false },
@@ -248,8 +247,8 @@ async function generate(user: User, request: ChatSuggestRequest, messages: Messa
   const inbound = messages.filter(m => m.direction === "in").at(-1)?.text ?? "";
   const query = [userIntent, inbound].join("\n");
   const context = kb && await quoteContext(kb, query, inbound, user.id, signal);
-  const recalled = kb && prefix.mode === "indexed" ? matchFactsAndAssets(kb.entries, kb.assets, query) : undefined;
-  const offered = recalled?.assets ?? kb?.assets.filter(a => a.sendPolicy !== "forbidden") ?? [];
+  const recalled = prefix.mode === "indexed" ? kb : undefined;
+  const offered = kb?.assets ?? [];
   const deepCards = deepMode ? selectDeepCards({ messages, userIntent, crmStage }).map(({ card }) =>
     ({ id: card.id, title: card.title, body: card.body })) : undefined;
   const matchedFacts = recalled?.facts.map(({ topic, title, content }) => ({ topic, title, content }));
@@ -431,7 +430,8 @@ async function assembleSuggestContext(user: User, request: ChatSuggestRequest, s
     customer: customer ? { language: customer.language, currency: customer.currency } : null,
     recentOrders, glossary: terms,
   };
-  const kb = companyId ? await loadKb(companyId) : undefined;
+  const inbound = messages.filter(m => m.direction === "in").at(-1)?.text ?? "";
+  const kb = companyId ? await searchKb({ companyId, queryText: [userIntent, inbound].join("\n") }) : undefined;
   return { thread, messages, last, crmStage, language, userIntent, companyId, basePayload, kb };
 }
 
@@ -440,7 +440,7 @@ export async function prepareSuggest(user: User, request: ChatSuggestRequest, si
     await assembleSuggestContext(user, request, signal);
   const deepMode = Boolean(request.deepMode);
   const forceTakeover = Boolean(request.forceTakeover);
-  const prefix = kb?.prefix ?? buildStaticSystemPrefix({ entries: [], assets: [] });
+  const prefix = buildStaticSystemPrefix({ entries: kb?.facts ?? [], assets: kb?.assets ?? [] });
   const trigger = messages.at(-1);
   const triggerSnap = trigger ? { id: trigger.id, version: trigger.version, sentAtMs: trigger.sentAt.getTime() } : null;
   const blocked = !forceTakeover && collision(kb, last);
@@ -457,11 +457,8 @@ export async function prepareSuggest(user: User, request: ChatSuggestRequest, si
     }, signal);
     return { blocked: true, suggestion };
   }
-  const inbound = messages.filter(m => m.direction === "in").at(-1)?.text ?? "";
-  const query = [userIntent, inbound].join("\n");
-  // Pure local KB matching — zero dependency on translation API.
-  const matchedQuotes = kb ? matchQuoteRows(kb.quotes, query, kb.company.pricingConfig) : undefined;
-  const recalled = kb && prefix.mode === "indexed" ? matchFactsAndAssets(kb.entries, kb.assets, query) : undefined;
+  const matchedQuotes = kb?.quotes;
+  const recalled = prefix.mode === "indexed" ? kb : undefined;
   const deepCards = deepMode ? selectDeepCards({ messages, userIntent, crmStage }).map(({ card }) =>
     ({ id: card.id, title: card.title, body: card.body })) : undefined;
   const matchedFacts = recalled?.facts.map(({ topic, title, content }) => ({ topic, title, content }));
@@ -519,12 +516,12 @@ export async function commitSuggest(user: User, input: ChatSuggestCommitRequest,
   if (thread.waAccountId !== input.waAccountId || thread.customerId !== input.customerId) {
     throw new ApiError(409, "会话关联已更改，请重新生成");
   }
-  const kb = input.companyId ? await loadKb(input.companyId) : undefined;
+  const reply = input.rawReply as ModelReply;
+  const kb = input.companyId ? await recommendedAssets(input.companyId, strings(reply.recommendedAssetIds)) : undefined;
   if (kb && input.kbRevision !== undefined && kb.company.revision !== input.kbRevision) {
     throw new ApiError(409, "知识库已变化，请重新生成");
   }
-  const offered = kb?.assets.filter(a => a.sendPolicy !== "forbidden") ?? [];
-  const { suggestions, metadata } = finalizeModelReply(input.rawReply as ModelReply, kb, offered, {
+  const { suggestions, metadata } = finalizeModelReply(reply, kb, kb?.assets ?? [], {
     prefixMode: input.prefixMode ?? "inline",
     deepMode: Boolean(input.deepMode),
     rulesTruncated: Boolean(input.rulesTruncated),

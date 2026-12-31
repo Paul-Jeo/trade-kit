@@ -17,7 +17,8 @@ import {
 } from '../bot-types.ts';
 import type {BotChatAttachmentInput, BotProviderSummary} from '../bot-desktop-bridge.ts';
 import {PROVIDER_META} from '../bot-models.ts';
-import {botDesktopClient} from './bot-desktop-client.ts';
+import {botDesktopClient, probeBotDesktopBridge} from './bot-desktop-client.ts';
+import {attachmentMeta, limitBotImages} from '../bot-attachments.ts';
 import {
   BOTS_INVALIDATE_EVENT,
   BOTS_SESSION_RESET_EVENTS,
@@ -402,7 +403,8 @@ export function GlobalBotProvider({
       prompt: string;
       contextSummary?: string;
     }): Promise<BotChatThread | null> => {
-      const attachments = scopedStoreRef.current.attachmentsByScope[attachmentKey] ?? [];
+      const pending = scopedStoreRef.current.attachmentsByScope[attachmentKey] ?? [];
+      const attachments = limitBotImages(pending, !probeBotDesktopBridge());
       const trimmed = prompt.trim() || (attachments.length ? '请查看附件。' : '');
       if (!trimmed || !enabledRef.current) return null;
       const bot = activeBotRef.current;
@@ -463,7 +465,7 @@ export function GlobalBotProvider({
             role: 'user',
             content: trimmed,
             status: 'done',
-            ...(attachments.length > 0 && {attachments: attachments.map(({name, size, mimeType}) => ({name, size, mimeType}))}),
+            ...(attachments.length > 0 && {attachments: attachments.map(attachmentMeta)}),
           });
           if (!shouldPersistScopedTurnReply({turnSessionKey, currentSessionKey: sessionKeyRef.current})) {
             botTurns.finish(turn);
@@ -477,7 +479,7 @@ export function GlobalBotProvider({
           }));
           setScopedStore(prev => {
             const next = prev.draftByScope[storageScopeKey]?.trim() === prompt.trim() ? setScopedDraft(prev, storageScopeKey, '') : prev;
-            return prev.attachmentsByScope[attachmentKey] === attachments ? setScopedAttachments(next, attachmentKey, []) : next;
+            return prev.attachmentsByScope[attachmentKey] === pending ? setScopedAttachments(next, attachmentKey, []) : next;
           });
         } catch (err) {
           botTurns.finish(turn);
@@ -550,7 +552,7 @@ export function GlobalBotProvider({
           if (!result.ok && result.code === 'busy') {
             setScopedStore(prev => {
               const next = prev.draftByScope[storageScopeKey] ? prev : setScopedDraft(prev, storageScopeKey, prompt);
-              return next.attachmentsByScope[attachmentKey]?.length ? next : setScopedAttachments(next, attachmentKey, attachments);
+              return next.attachmentsByScope[attachmentKey]?.length ? next : setScopedAttachments(next, attachmentKey, pending);
             });
             setScopeErrorByKey(prev => ({...prev, [storageScopeKey]: '上一条还在处理，消息已保留。'}));
             return currentChat;

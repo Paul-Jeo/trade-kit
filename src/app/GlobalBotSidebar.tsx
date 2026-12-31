@@ -10,7 +10,6 @@ import {
 import {useLocation, useNavigate} from 'react-router-dom';
 import {
   ArrowUp,
-  Paperclip,
   Play,
   Stop,
 } from '@phosphor-icons/react';
@@ -22,10 +21,9 @@ import {
   LinearGrip6Icon,
   LinearPlusIcon,
 } from '../shared/LinearIcons';
-import {BotAttachments, clipboardFiles, readBrowserFileAttachment} from '../shared/BotAttachments';
+import {BotMessageAttachments, useBotAttachments} from '../shared/BotAttachments';
 import {BotExecutionTraceBar} from '../shared/BotExecutionTraceBar';
 import {BotStarterCards, resolveStarterCards} from '../shared/BotStarterCards';
-import {readableError} from '../shared/ui-errors';
 import {BotMarkdown} from '../shared/BotMarkdown';
 import {BotOrchestrationPanel} from '../shared/BotOrchestrationPanel';
 import {useCompany} from '../shared/current-company';
@@ -153,25 +151,10 @@ export function GlobalBotSidebar({
   const draft = getDraft(storageScopeKey);
   const attachmentKey = JSON.stringify([sessionKey, activeBot?.id, storageScopeKey]);
   const attachments = getAttachments(attachmentKey);
-  const picker = useRef<HTMLInputElement>(null);
-  const [reading, setReading] = useState(false);
+  const files = useBotAttachments(attachmentKey, attachments, items => updateAttachments(attachmentKey, items));
+  const {reading} = files;
   const [notice, setNotice] = useState('');
   useEffect(() => { setNotice(''); }, [attachmentKey, runningTurn?.turnGen, otherRunningCount]);
-  const addImages = async (files: File[]) => {
-    if (!files.length || reading) return;
-    setNotice('');
-    setReading(true);
-    try {
-      if (files.length + attachments.length > 6) throw new Error('每条消息最多添加 6 张图片。');
-      if (files.some(file => !/^image\/(png|jpeg|webp)$/.test(file.type))) throw new Error('请选择 PNG、JPG 或 WebP 图片。');
-      const incoming = await Promise.all(files.map(readBrowserFileAttachment));
-      updateAttachments(attachmentKey, [...attachments, ...incoming]);
-    } catch (err) {
-      setNotice(readableError(err instanceof Error ? err.message : '', '读取图片失败，请重试。'));
-    } finally {
-      setReading(false);
-    }
-  };
   const normalizedScopeKey = activeScopeKey ?? '__home__';
   const scopeError = scopeErrorByKey[normalizedScopeKey] ?? scopeErrorByKey[storageScopeKey] ?? '';
   const isLoadingScope =
@@ -538,7 +521,7 @@ export function GlobalBotSidebar({
                 >
                   {msg.role === 'user' ? (
                     <div className="gbot-msg-user pre-wrap">
-                      {msg.attachments?.map((item, index) => <div key={index}>{item.name}</div>)}
+                      <BotMessageAttachments items={msg.attachments}/>
                       {msg.content}
                     </div>
                   ) : (
@@ -572,13 +555,8 @@ export function GlobalBotSidebar({
 
         <div className="gbot-dock">
           {notice && <div className="gbot-alert" role="status">{notice}</div>}
-          <div className="gbot-composer-box">
-            <input type="file" hidden multiple aria-label="选择图片" accept="image/png,image/jpeg,image/webp" ref={picker}
-              onChange={e => {
-                void addImages(Array.from(e.target.files ?? []));
-                e.target.value = '';
-              }}/>
-            <BotAttachments items={attachments} onChange={items => updateAttachments(attachmentKey, items)}/>
+          <div className="gbot-composer-box" {...files.dropHandlers}>
+            {files.tray}
             <textarea
               ref={composerRef}
               className="gbot-composer-input"
@@ -586,12 +564,7 @@ export function GlobalBotSidebar({
               value={draft}
               onChange={e => updateDraft(storageScopeKey, e.target.value)}
               onKeyDown={handleComposerKeyDown}
-              onPaste={e => {
-                const files = clipboardFiles(e.clipboardData);
-                if (!files.length) return;
-                e.preventDefault();
-                void addImages(files);
-              }}
+              onPaste={files.onPaste}
               placeholder={
                 !desktopOnline
                   ? GLOBAL_BOT_OFFLINE_COPY.placeholder
@@ -601,10 +574,7 @@ export function GlobalBotSidebar({
             />
             <div className="gbot-composer-bar">
               <div className="gbot-composer-bar-left">
-                <button type="button" className="icon-btn" aria-label="添加图片" title="添加图片"
-                  disabled={reading} onClick={() => picker.current?.click()}>
-                  <Paperclip size={14} aria-hidden="true"/>
-                </button>
+                {files.button}
                 <span className="gbot-scope-hint">
                   {detached ? '通用会话' : '上下文已隔离'}
                 </span>

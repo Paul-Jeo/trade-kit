@@ -6,10 +6,7 @@ import {
   useRef,
   useState,
   useSyncExternalStore,
-  type ChangeEvent,
-  type ClipboardEvent as ReactClipboardEvent,
   type CSSProperties,
-  type DragEvent as ReactDragEvent,
   type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent as ReactPointerEvent,
 } from 'react';
@@ -33,7 +30,6 @@ import {
   List,
   MagnifyingGlass,
   NotePencil,
-  Paperclip,
   Pause,
   Play,
   Plus,
@@ -75,7 +71,8 @@ import {
 import {botTurns, buildTurnTrace} from '../shared/bot-turns';
 import {BotExecutionTraceBar} from '../shared/BotExecutionTraceBar';
 import {BotStarterCards, resolveStarterCards} from '../shared/BotStarterCards';
-import {BotAttachments, clipboardFiles, readBrowserFileAttachment} from '../shared/BotAttachments';
+import {attachmentMeta} from '../bot-attachments.ts';
+import {BotMessageAttachments, useBotAttachments} from '../shared/BotAttachments';
 import {
   PERMISSION_MODE_META,
   PROVIDER_META,
@@ -87,7 +84,6 @@ import {
 } from '../bot-models';
 import {useSession} from '../shared/Accounts';
 import {
-  LEGACY_SHELL_UNAVAILABLE_MESSAGE,
   botDesktopClient,
   resolveBotSurfaceMode,
 } from '../shared/bot-desktop-client';
@@ -173,7 +169,6 @@ const RING_RADIUS = (RING_SIZE - RING_STROKE) / 2;
 const RING_CIRCUMFERENCE = 2 * Math.PI * RING_RADIUS;
 const HOVER_OPEN_DELAY_MS = 150;
 const HOVER_CLOSE_DELAY_MS = 100;
-const MAX_CHAT_ATTACHMENTS = 6;
 
 type BotsWorkspaceCache = {
   userKey: string;
@@ -446,7 +441,6 @@ function BotsWorkspace({userKey, isAdmin}: {userKey: string; isAdmin: boolean}) 
   const containerRef = useRef<HTMLDivElement | null>(null);
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const composerRef = useRef<HTMLTextAreaElement | null>(null);
-  const fileInputRef = useRef<HTMLInputElement | null>(null);
   const leftDrawerBtnRef = useRef<HTMLButtonElement | null>(null);
   const rightDrawerBtnRef = useRef<HTMLButtonElement | null>(null);
   const itemsSectionRef = useRef<HTMLElement | null>(null);
@@ -582,9 +576,6 @@ function BotsWorkspace({userKey, isAdmin}: {userKey: string; isAdmin: boolean}) 
   const draftRef = useRef(draft);
   draftRef.current = draft;
   const [attachmentsByChat, setAttachmentsByChat] = useState<Record<string, BotChatAttachmentInput[]>>({});
-  const dragDepth = useRef(0);
-  const [dragging, setDragging] = useState(false);
-  const readingAttachments = useRef(false);
   const sendingRef = useRef(false);
   const botsRef = useRef(bots);
   botsRef.current = bots;
@@ -1399,101 +1390,8 @@ function BotsWorkspace({userKey, isAdmin}: {userKey: string; isAdmin: boolean}) 
     if (activeChat) setAttachmentsByChat(prev => ({...prev, [activeChat.id]: attachments}));
   };
 
-  const addAttachments = async (files?: File[]) => {
-    if (!activeChat || !desktopState.bridgePresent && !files) return;
-    if (readingAttachments.current) {
-      setActionError('正在读取附件，请稍后重试。');
-      return;
-    }
-    readingAttachments.current = true;
-    setActionError('');
-    try {
-      if (files && files.length > MAX_CHAT_ATTACHMENTS) throw new Error('每次最多添加 6 个附件。');
-      const paths: string[] = [];
-      const browserFiles: File[] = [];
-      for (const file of files ?? []) {
-        const path = desktopState.bridgePresent && botDesktopClient.getPathForFile(file);
-        if (path) paths.push(path);
-        else browserFiles.push(file);
-      }
-      const incoming = await Promise.all(browserFiles.map(readBrowserFileAttachment));
-      if (!files || paths.length) {
-        const result = files
-          ? await botDesktopClient.readChatAttachments(paths)
-          : await botDesktopClient.pickChatAttachments();
-        if (!result.ok) {
-          if (!files && result.error === LEGACY_SHELL_UNAVAILABLE_MESSAGE) fileInputRef.current?.click();
-          else setActionError(result.error || '读取附件失败，请重试。');
-          return;
-        }
-        incoming.push(...result.attachments);
-      }
-      const merged = [...pendingAttachments];
-      for (const item of incoming) {
-        if (merged.some(other => item.path && other.path ? item.path === other.path :
-          item.name === other.name && item.size === other.size && item.dataUrl === other.dataUrl &&
-          item.textExcerpt === other.textExcerpt)) continue;
-        merged.push(item);
-      }
-      if (merged.length > MAX_CHAT_ATTACHMENTS) throw new Error('每条消息最多添加 6 个附件，请移除部分附件后重试。');
-      const added = merged.slice(pendingAttachments.length);
-      if (added.length) {
-        setAttachmentsByChat(prev => ({...prev, [activeChat.id]: [...(prev[activeChat.id] ?? []), ...added]}));
-      }
-    } catch (err) {
-      setActionError(err instanceof Error ? err.message : '读取附件失败，请重试。');
-    } finally {
-      readingAttachments.current = false;
-    }
-  };
-
-  const handleAttachClick = () => {
-    if (desktopState.bridgePresent) void addAttachments();
-    else fileInputRef.current?.click();
-  };
-
-  const handleFileInputChange = (e: ChangeEvent<HTMLInputElement>) => {
-    const files = Array.from(e.target.files ?? []);
-    e.target.value = '';
-    if (files.length) void addAttachments(files);
-  };
-
-  const handleComposerPaste = (e: ReactClipboardEvent<HTMLTextAreaElement>) => {
-    const pastedFiles = clipboardFiles(e.clipboardData);
-    if (pastedFiles.length) {
-      e.preventDefault();
-      void addAttachments(pastedFiles);
-    }
-  };
-
-  const captureFileDrag = (event: ReactDragEvent) => {
-    if (!event.dataTransfer.types.includes('Files')) return false;
-    event.preventDefault();
-    event.stopPropagation();
-    return true;
-  };
-
-  const dropHandlers = {
-    onDragEnter(event: ReactDragEvent) {
-      if (!captureFileDrag(event) || !activeChat) return;
-      if (++dragDepth.current === 1) setDragging(true);
-    },
-    onDragOver(event: ReactDragEvent) {
-      if (captureFileDrag(event)) event.dataTransfer.dropEffect = activeChat ? 'copy' : 'none';
-    },
-    onDragLeave(event: ReactDragEvent) {
-      if (!captureFileDrag(event)) return;
-      dragDepth.current = Math.max(0, dragDepth.current - 1);
-      if (!dragDepth.current) setDragging(false);
-    },
-    onDrop(event: ReactDragEvent) {
-      if (!captureFileDrag(event)) return;
-      dragDepth.current = 0;
-      setDragging(false);
-      const files = Array.from(event.dataTransfer.files);
-      if (files.length) void addAttachments(files);
-    },
-  };
+  const files = useBotAttachments(activeChat?.id ?? '', pendingAttachments, setPendingAttachments,
+    !activeChat || Boolean(runningChatId && runningChatId !== activeChat.id));
 
   const runTurnInChat = async (
     bot: BotProfile,
@@ -1573,15 +1471,7 @@ function BotsWorkspace({userKey, isAdmin}: {userKey: string; isAdmin: boolean}) 
             role: 'user',
             content: contentToSave,
             status: 'done',
-            ...(attachments.length > 0
-              ? {
-                  attachments: attachments.map(a => ({
-                    name: a.name,
-                    mimeType: a.mimeType,
-                    size: a.size,
-                  })),
-                }
-              : {}),
+            ...(attachments.length > 0 && {attachments: attachments.map(attachmentMeta)}),
           });
           if (generation !== sessionGeneration) return;
           currentChat = savedUser.chat;
@@ -1824,7 +1714,7 @@ function BotsWorkspace({userKey, isAdmin}: {userKey: string; isAdmin: boolean}) 
   const activeChatQueuedTurns = activeChat ? (queuedTurnsByChat[activeChat.id] ?? []) : [];
 
   const handleSendComposer = async () => {
-    if (readingAttachments.current) {
+    if (files.reading) {
       setActionError('正在读取附件，请稍后发送。');
       return;
     }
@@ -1835,7 +1725,7 @@ function BotsWorkspace({userKey, isAdmin}: {userKey: string; isAdmin: boolean}) 
     }
 
     const rawText = draft;
-    const atts = [...pendingAttachments];
+    const atts = files.prepared;
     const quote = replyingTo;
     const editTarget = editingMsg;
     const text = quote
@@ -1864,12 +1754,12 @@ function BotsWorkspace({userKey, isAdmin}: {userKey: string; isAdmin: boolean}) 
           overrideMessages: rewound.messages,
           resetHistory: true,
           alreadyLocked: true,
-          restoreDraftOnFailure: {rawText, attachments: atts},
+          restoreDraftOnFailure: {rawText, attachments: pendingAttachments},
         });
       } catch (err) {
         sendingRef.current = false;
         setDraft(rawText);
-        if (atts.length > 0) setPendingAttachments(atts);
+        if (atts.length > 0) setPendingAttachments(pendingAttachments);
         setEditingMsg(editTarget);
         setActionError(readableError(err instanceof Error ? err.message : '', '回溯编辑失败，原草稿已保留，请重试。'));
       }
@@ -1905,7 +1795,7 @@ function BotsWorkspace({userKey, isAdmin}: {userKey: string; isAdmin: boolean}) 
     setReplyingTo(null);
     void runTurnInChat(activeBot, activeChat, text, atts, {
       alreadyLocked: true,
-      restoreDraftOnFailure: {rawText, attachments: atts, replyQuote: quote},
+      restoreDraftOnFailure: {rawText, attachments: pendingAttachments, replyQuote: quote},
     });
   };
 
@@ -3063,8 +2953,8 @@ function BotsWorkspace({userKey, isAdmin}: {userKey: string; isAdmin: boolean}) 
         </>
       )}
 
-      <section className="bots-pane bots-pane-center" aria-label="Bot 对话" {...dropHandlers}>
-        {dragging && activeChat && (
+      <section className="bots-pane bots-pane-center" aria-label="Bot 对话" {...files.dropHandlers}>
+        {files.dragging && activeChat && (
           <div className="bots-drop-overlay" role="status">
             <UploadSimple size={28} aria-hidden="true"/>
             <span>松开即可添加到对话，支持图片与文档（最多 6 个）</span>
@@ -3437,16 +3327,7 @@ function BotsWorkspace({userKey, isAdmin}: {userKey: string; isAdmin: boolean}) 
                       </span>
                     )}
                     <div className="bots-msg-bubble">
-                      {msg.attachments && msg.attachments.length > 0 && (
-                        <div className="bots-msg-attachments">
-                          {msg.attachments.map((att, idx) => (
-                            <span key={`${att.name}-${idx}`} className="bots-msg-att-chip">
-                              <Paperclip size={11} aria-hidden="true"/>
-                              <span>{att.name}</span>
-                            </span>
-                          ))}
-                        </div>
-                      )}
+                      <BotMessageAttachments items={msg.attachments}/>
                       {msg.status === 'error' && (
                         <div className="bots-diagnostic-head">
                           <WarningCircle size={13} className="bot-icon-danger" aria-hidden="true"/>
@@ -3559,15 +3440,6 @@ function BotsWorkspace({userKey, isAdmin}: {userKey: string; isAdmin: boolean}) 
 
         {activeBot && activeChat && (
           <div className="bots-composer-area">
-            <input
-              ref={fileInputRef}
-              aria-label="选择附件"
-              type="file"
-              multiple
-              hidden
-              onChange={e => void handleFileInputChange(e)}
-            />
-
             {activeChatQueuedTurns.length > 0 && (
               <div className="bots-queue-strip" role="region" aria-label="待发送队列">
                 <div className="bots-queue-head">
@@ -3615,7 +3487,7 @@ function BotsWorkspace({userKey, isAdmin}: {userKey: string; isAdmin: boolean}) 
               </div>
             )}
 
-            <div className="bots-composer-box" {...dropHandlers}>
+            <div className="bots-composer-box" {...files.dropHandlers}>
               {editingMsg && (
                 <div className="bots-composer-context is-rewind" role="status">
                   <span className="bots-composer-context-lead">
@@ -3654,7 +3526,7 @@ function BotsWorkspace({userKey, isAdmin}: {userKey: string; isAdmin: boolean}) 
                 </div>
               )}
 
-              <BotAttachments items={pendingAttachments} onChange={setPendingAttachments}/>
+              {files.tray}
 
               <textarea
                 ref={composerRef}
@@ -3664,27 +3536,18 @@ function BotsWorkspace({userKey, isAdmin}: {userKey: string; isAdmin: boolean}) 
                 disabled={Boolean(runningChatId && runningChatId !== activeChat.id)}
                 onChange={e => setDraft(e.target.value)}
                 onKeyDown={handleComposerKeyDown}
-                onPaste={handleComposerPaste}
+                onPaste={files.onPaste}
                 placeholder={
                   runningChatId === activeChat.id
                     ? '当前轮正在回复，可继续输入加入待发送队列…'
-                    : '有问题尽管问…（支持粘贴图片或点击 + 添加文件）'
+                    : '有问题尽管问…（可粘贴或拖入附件）'
                 }
                 aria-label={`向 ${activeBot.name} 发送消息`}
               />
 
               <div className="bots-composer-bar">
                 <div className="bots-composer-left">
-                  <button
-                    type="button"
-                    className="bots-composer-icon-btn"
-                    title="添加附件或图片"
-                    aria-label="添加附件或图片"
-                    disabled={Boolean(runningChatId && runningChatId !== activeChat.id)}
-                    onClick={() => void handleAttachClick()}
-                  >
-                    <Plus size={15} aria-hidden="true"/>
-                  </button>
+                  {files.button}
 
                   <div className="bots-popover-anchor" data-composer-popover-anchor="">
                     <button
@@ -3780,7 +3643,7 @@ function BotsWorkspace({userKey, isAdmin}: {userKey: string; isAdmin: boolean}) 
                       className="bots-send-btn"
                       aria-label={runningChatId === activeChat.id ? '加入待发送队列' : '发送消息'}
                       title={runningChatId === activeChat.id ? '加入待发送队列（Enter）' : '发送（Enter）'}
-                      disabled={!hasDraftOrAttachments || Boolean(runningChatId && runningChatId !== activeChat.id)}
+                      disabled={files.reading || !hasDraftOrAttachments || Boolean(runningChatId && runningChatId !== activeChat.id)}
                       onClick={() => void handleSendComposer()}
                     >
                       <ArrowUp size={15} weight="bold" aria-hidden="true"/>
