@@ -1471,11 +1471,17 @@ test("Bots API and CRM on isolated PostgreSQL", async t => {
         for (const sendPolicy of ["allow","forbidden"]) await db.query(`INSERT INTO kb_assets(workspace_id,company_id,id,data)
           VALUES($1,'test-co',$2,$3)`,[workspaceId,randomUUID(),{title:"Widget",sendPolicy,useCase:"catalog",filename:"widget.pdf",cautionNote:""}]);
         const { kbSearch } = await import("./core.ts");
-        assert.equal((await tool(token,"vela_kb_search",{companyId:"test-co",q:"Widget",kind:"asset"})).data.length,2);
+        assert.equal((await tool(token,"vela_kb_search",{companyId:"test-co",q:"Widget",kind:"asset"})).data.length,1);
         assert.equal((await store.transaction(c => kbSearch(c,"test-co","asset","Widget",3))).length,1);
         await db.query(`INSERT INTO kb_entries(workspace_id,company_id,id,data) VALUES($1,'test-co',$2,$3)`,
           [workspaceId,randomUUID(),{title:"Widget",kind:"fact",status:"active",content:"底价公式，银行账户"}]);
         assert.deepEqual(await store.transaction(c => kbSearch(c,"test-co","fact","Widget",3)),[]);
+        for (const content of ["https://example.test/docs/234567890123.pdf", "货号 12345678901234", "SKU 1234567890123456789"]) {
+          await db.query("INSERT INTO kb_entries(workspace_id,company_id,id,data) VALUES($1,'test-co',$2,$3)",
+            [workspaceId,randomUUID(),{title:"Catalog",kind:"fact",status:"active",content}]);
+          const hits = await store.transaction(c => kbSearch(c,"test-co","fact","Catalog",5));
+          assert.ok(hits.some(hit => "content" in hit && hit.content === content));
+        }
         await tool(token,"vela_kb_search",{companyId:"other",q:"Widget",kind:"price"},403);
         await tool(token,"vela_orders_prefill_request",{threadId:tid,companyId:"test-co",reason:"核价"});
         await tool(token,"vela_decision_propose",{topic:"核价",summary:"请确认"});

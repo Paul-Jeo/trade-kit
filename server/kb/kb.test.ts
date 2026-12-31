@@ -11,7 +11,7 @@ import {
   DEFAULT_KB_GUARD_CONFIG, DEFAULT_KB_PRICING_CONFIG as pricing,
   type KbAsset, type KbImportRun, type KbQuoteRow, type KbWorkspaceResponse,
 } from "../../src/kb-types.ts";
-import { buildQuoteSearchAliases, matchFactsAndAssets, matchQuoteRows } from "./matcher.ts";
+import { buildQuoteSearchAliases } from "./matcher.ts";
 import { computeQuotePrice } from "./pricing.ts";
 
 const row: KbQuoteRow = {
@@ -36,16 +36,9 @@ test("prices use decimal half-up, tier quantities, fixed USD, direct FX, and res
   assert.equal(computeQuotePrice({ ...row, costPrice: null }, pricing).computedUsd, null);
 });
 
-test("bilingual aliases, units and indexed assets preserve exact models and exclude forbidden items", () => {
+test("quote indexing includes bilingual aliases, units and exact models", () => {
   const aliases = buildQuoteSearchAliases(row);
   for (const token of ["JA Solar", "bifacial", "590W", "590", "JAM66D45"]) assert.ok(aliases.includes(token));
-  const second = { ...row, id: "q2", model: "SUN-12K", brand: "德业", category: "三相逆变器", spec: "12kW" };
-  assert.equal(matchQuoteRows([second, row], "JA Solar 590W bifacial 800 pcs", pricing)[0].computedUsd, 101);
-  assert.equal(matchQuoteRows([row, second], "Deye 3-phase 12kW", pricing)[0].rowId, "q2");
-  assert.deepEqual(matchQuoteRows([row], "price for 9000 cups?", pricing), []);
-  const asset: KbAsset = { id: "asset", companyId: "c", assetHash: null, filename: "a.jpg", title: "玻璃瓶",
-    relativePath: "a.jpg", useCase: "", sendPolicy: "allow", cautionNote: "", updatedAt: "" };
-  assert.deepEqual(matchFactsAndAssets([], [asset, { ...asset, id: "hidden", sendPolicy: "forbidden" }], "glass bottle").assets, [asset]);
 });
 
 test("knowledge API uses a private cluster, authenticated writes and atomic reviewed imports", async t => {
@@ -102,6 +95,49 @@ test("knowledge API uses a private cluster, authenticated writes and atomic revi
       const denied = await api(path, method, {}, 403, reader);
       assert.equal(denied.error, "仅管理员可修改公司知识库与价格规则");
     }
+    await t.test("PG search ranks multilingual facts, aliases and SKU within a single company", async () => {
+      const companyId = "rank";
+      const target = "?companyId=" + companyId;
+      const search = (queryText: string, tags?: string[]) =>
+        api("recall-test", "POST", { companyId, queryText, tags }, 200, reader);
+      await api("company" + target, "PATCH", { guardConfig: { banTerms: ["渠道专享"] } });
+      const fact = { kind: "fact", topic: "售后", title: "备件", content: "滤芯更换说明。银行账户 6222020022223333，成本 321.65，利润率 27%。",
+        tags: ["维护"], sourceRef: "渠道专享", searchAliases: "渠道专享" };
+      await api("entries" + target, "POST", fact);
+      await api("entries?companyId=foreign", "POST", { ...fact, content: "滤芯更换 foreign" });
+      const { store, workspaceId } = await import("../store.ts");
+      await store.pool.query(`INSERT INTO kb_entries(workspace_id,company_id,id,data)
+        VALUES ($1,$2,gen_random_uuid(),$3)`, [workspaceId, companyId, { ...fact, status: "active", sendPolicy: "forbidden" }]);
+      const hits = await search("滤芯更换");
+      assert.equal(hits.facts.length, 1);
+      assert.match(hits.facts[0].content, /滤芯更换说明/);
+      assert.doesNotMatch(JSON.stringify(hits), /6222020022223333|321\.65|27%|渠道专享|foreign/);
+      assert.deepEqual((await search("滤芯更换", ["其他"])).facts, []);
+      await api("entries" + target, "POST", { kind: "fact", topic: "parts", title: "condenser", content: "kit" });
+      assert.equal((await search("condensar")).facts[0].title, "condenser");
+      await api("entries" + target, "POST", { kind: "fact", topic: "spare", title: "components",
+        content: "Size X available with adapter Q for export." });
+      assert.equal((await search("X Q")).facts[0].title, "components");
+      for (const quote of [row, { ...row, model: "SUN-12K", brand: "德业", category: "三相逆变器", spec: "12kW" }]) {
+        await api("quotes" + target, "POST", quote);
+      }
+      assert.equal((await search("JA Solar 590W bifacial 800 pcs")).quotes[0].computedUsd, 101);
+      assert.equal((await search("Deye 3-phase 12kW")).quotes[0].model, "SUN-12K");
+      assert.equal((await search("SUN-12K")).quotes[0].model, "SUN-12K");
+      assert.deepEqual((await search("price for 9000 cups?")).quotes, []);
+      await store.pool.query(`UPDATE kb_quote_rows SET data=data||$3::jsonb WHERE workspace_id=$1 AND company_id=$2`,
+        [workspaceId, companyId, { sendPolicy: "forbidden" }]);
+      assert.deepEqual((await search("SUN-12K")).quotes, []);
+      for (const sendPolicy of ["allow", "forbidden"]) {
+        await api("assets" + target, "POST", { title: "玻璃瓶", filename: sendPolicy + ".jpg", sendPolicy });
+      }
+      await store.pool.query(`INSERT INTO kb_assets(workspace_id,company_id,id,data)
+        VALUES ($1,$2,gen_random_uuid(),$3)`, [workspaceId, companyId, {
+        title: "玻璃瓶", filename: "old.jpg", status: "deprecated", sendPolicy: "allow",
+      }]);
+      const bottles = await search("glass bottle");
+      assert.deepEqual(bottles.assets.map((a: KbAsset) => a.filename), ["allow.jpg"]);
+    });
     const initial: KbWorkspaceResponse = await api(state);
     assert.deepEqual(initial.company.pricingConfig, pricing);
     assert.deepEqual(initial.company.guardConfig, DEFAULT_KB_GUARD_CONFIG);
@@ -306,4 +342,48 @@ test("B1 regression: server importer aligns forbidden paths with frontend scanne
   assert.equal(compiled.proposedDiff.assets.length, forbiddenSamples.length);
   assert.ok(compiled.proposedDiff.assets.every(a => a.sendPolicy === "forbidden"));
   assert.equal(compiled.conflicts.filter(c => c.kind === "forbidden_asset").length, forbiddenSamples.length);
+});
+
+test("untitled imports split at paragraphs, sentences and Unicode windows, preserving headed sections", async () => {
+  const { compileImport } = await import("./importer.ts");
+  const body = "甲".repeat(1100) + "\n" + "乙".repeat(1050) + "。" + "🙂".repeat(1900) + "尾";
+  const preview = async (textContent: string) => compileImport({ companyId: "test",
+    files: [{ relativePath: "manual.txt", filename: "manual.txt", sizeBytes: Buffer.byteLength(textContent), textContent }] },
+    { entries: [], quotes: [], assets: [] }, new Map(), "user");
+  const { proposedDiff, conflicts } = await preview(body);
+  const entries = proposedDiff.entries.filter(e => e.action !== "deprecate");
+  assert.ok(entries.length > 2);
+  assert.deepEqual(conflicts, []);
+  assert.ok(entries[0].content.endsWith("甲"));
+  assert.ok(entries[1].content.startsWith("甲") && entries[1].content.endsWith("。"));
+  assert.ok(entries.every(e => e.content.length <= 1600 && !/[\ud800-\udfff]/u.test(e.content)));
+  assert.ok(entries.at(-1)!.content.endsWith("尾"));
+  const headed = await preview("## Heading\n" + body);
+  assert.deepEqual(headed.proposedDiff.entries.map(e => "content" in e && e.content), [body]);
+});
+
+test("Office parser rejects empty and corrupt files, skips empty cells and keeps tables in reading order", async () => {
+  const { templatePython } = await import("../templates/engine.ts");
+  const { parseOffice } = await import("./table-parser.ts");
+  const { compileImport } = await import("./importer.ts");
+  const fixture = (code: string) => execFileSync(templatePython, ["-I", "-B", "-c", "import sys\n" + code]);
+  const doc = (code: string) => fixture("from docx import Document\nimport io\nout=io.BytesIO()\nf=Document()\n" + code + "\nf.save(out)\nsys.stdout.buffer.write(out.getvalue())");
+  const pdf = (code: string) => fixture("from reportlab.pdfgen.canvas import Canvas\nc=Canvas(sys.stdout.buffer)\n" + code + "\nc.save()");
+  await assert.rejects(parseOffice(Buffer.alloc(0), ".pdf"), /空/);
+  await assert.rejects(parseOffice(Buffer.from([255, 0, 254]), ".docx"), /损坏/);
+  await assert.rejects(parseOffice(doc("f.add_table(1,2)"), ".docx"), /文字/);
+  await assert.rejects(parseOffice(pdf("c.showPage()"), ".pdf"), /文字/);
+  await assert.rejects(parseOffice(pdf("for i in range(21): c.showPage()"), ".pdf"), /20/);
+  const table = doc("f.add_paragraph('First')\nt=f.add_table(1,2)\nt.cell(0,0).text='A'\nt.cell(0,1).text='B'\nf.add_paragraph('Last')");
+  assert.match((await parseOffice(table, ".docx")).text, /First[\s\S]*A \| B[\s\S]*Last/);
+  const long = doc("for i in range(180): f.add_paragraph(str(i)+' text.'*15)");
+  const pages = pdf("for i in range(50): c.drawString(10,800-i*12,'line %d '%i+'word '*10)");
+  const files = [long, pages, Buffer.from([0xff, 0x80])].map((bytes, i) => {
+    const filename = ["long.docx", "pages.pdf", "bad.txt"][i];
+    return { filename, relativePath: filename, sizeBytes: bytes.length, base64Content: bytes.toString("base64") };
+  });
+  const result = await compileImport({ companyId: "test", files }, { entries: [], quotes: [], assets: [] }, new Map(), "user");
+  for (const file of files.slice(0, 2)) assert.ok(result.proposedDiff.entries.filter(e => e.sourceRef === file.filename).length > 1);
+  assert.ok(result.conflicts.some(c => c.message.includes("12,000")));
+  assert.equal(result.sourceFiles[2].status, "failed");
 });

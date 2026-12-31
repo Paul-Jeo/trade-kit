@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { PoolClient } from "pg";
 import { VELA_CORE_TOOL_BY_NAME } from "../../src/bot-tools.ts";
 import { assetPolicy } from "../kb/importer.ts";
-import { matchQuoteRows } from "../kb/matcher.ts";
+import { searchKb } from "../kb/search.ts";
 import { batchUpsertAssetsTx, bumpTx, editRecordTx, exportKb, loadKb, lockCompanyTx, upsertTx, workspace } from "../kb/store.ts";
 import { ApiError } from "../api-error.ts";
 import { object } from "../crm/validation.ts";
@@ -15,19 +15,19 @@ export async function kbReadTx(c: PoolClient, tool: string, args: Args) {
   const id = String(args.companyId);
   if (tool === "vela_kb_workspace") return workspace(id,c);
   if (tool === "vela_kb_export" && args.format === "markdown") return exportKb(id,c);
-  const {company,entries,quotes,assets} = await loadKb(id,c);
-  if (tool === "vela_kb_export") return {company,entries,quotes,assets};
-  const q = String(args.q).toLowerCase();
-  const matches = (row: object) => Object.values(row).some(v => typeof v === "string" && v.toLowerCase().includes(q));
-  const limit = Number(args.limit ?? 5);
-  if (args.kind === "price") {
-    const computed = matchQuoteRows(quotes,q,company.pricingConfig,limit);
-    const byId = new Map(computed.map(hit => [hit.rowId,hit]));
-    return quotes.filter(row => byId.has(row.id) || matches(row)).slice(0,limit)
-      .map(row => ({...row,...byId.get(row.id),rowId:row.id,pricingConfig:company.pricingConfig}));
+  if (tool === "vela_kb_export") {
+    const { company, entries, quotes, assets } = await loadKb(id,c);
+    return { company, entries, quotes, assets };
   }
-  if (args.kind === "asset") return assets.filter(matches).slice(0,limit);
-  return entries.filter(e => e.kind === args.kind && matches(e)).slice(0,limit);
+  return kbSearch(c, id, String(args.kind), String(args.q), Number(args.limit ?? 5));
+}
+
+export async function kbSearch(c: PoolClient, companyId: string, kind: string, queryText: string, limit: number) {
+  if (kind !== "price" && kind !== "asset" && kind !== "fact") return [];
+  const hits = await searchKb({ companyId, queryText, limit }, c, kind);
+  if (kind === "price") return hits.quotes;
+  if (kind === "asset") return hits.assets;
+  return hits.facts.map(({ id, title, content }) => ({ id, title: title.slice(0, 128), content: content.slice(0, 900) }));
 }
 
 function imported(args: Args): Args[] {
