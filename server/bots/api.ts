@@ -4,7 +4,8 @@ import { ApiError } from "../api-error.ts";
 import { defineApi, jsonReply, readJson } from "../api-plugin.ts";
 import { checkWrite, openAccess, requestUser } from "../auth.ts";
 import { bodyBudget } from "../http/budget.ts";
-import { requestUrl } from "../http/guards.ts";
+import { checkBinaryWrite, requestUrl } from "../http/guards.ts";
+import { parseBotAttachment } from "./attachments.ts";
 import { actor, bad, diagnostic, fields, deviceRequired, forbidden, guard, missing, number, operation, patch, prefillFields, uuid } from "./validation.ts";
 import { core } from "./core.ts";
 import { decisions, resolveDecision } from "./decisions.ts";
@@ -119,11 +120,14 @@ export function createBotsApi(options: ProspectingAutopilotOptions = {}) {
       const limit = number(Number(searchParams.get("limit") ?? BOT_REVIEW_PAGE_LIMIT), 1, BOT_REVIEW_PAGE_LIMIT);
       return reply(200, await transaction(a, c => review(c, a, limit, searchParams.get("cursor"))));
     }
-    checkWrite(req);
+    const parseAttachment = path === "/attachments/parse" && req.method === "POST";
+    if (parseAttachment) checkBinaryWrite(req);
+    else checkWrite(req);
     if (req.headers.origin === undefined || a.device || req.headers["x-bot-device-token"] !== undefined) {
       if (!a.device) deviceRequired();
       if (!corePath) await transaction(a, async c => prove(await policy(c, a, false), a));
     }
+    if (parseAttachment) return reply(200, await parseBotAttachment(req, res));
     const isLargeBody = Boolean(
       run?.[4] === "extract-commit"
       || run?.[2] === "prefill-commit"

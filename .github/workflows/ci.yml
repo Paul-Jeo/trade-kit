@@ -100,6 +100,7 @@ jobs:
           sudo setfacl -m "u:$(id -un):wx" /run/postgresql
           python -m pip install -r server/pdf/requirements.txt
           echo "QUOTE_PYTHON=$(command -v python)" >> "$GITHUB_ENV"
+      - run: python -I -B tests/test_bot_attachment.py
       - run: npm ci
       - run: npm run build
       - run: node --experimental-strip-types --test --test-concurrency=2 "server/*/**/*.test.{ts,mjs}"

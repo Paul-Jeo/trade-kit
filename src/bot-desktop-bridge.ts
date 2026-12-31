@@ -120,6 +120,8 @@ export interface BotChatAttachmentInput {
   path?: string;
   textExcerpt?: string;
   dataUrl?: string;
+  parseNotice?: string;
+  pageImages?: {name: string; mimeType: string; size: number; dataUrl: string}[];
 }
 
 export interface BotTurnTokenUsage {
