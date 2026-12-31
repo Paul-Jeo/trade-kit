@@ -11,7 +11,8 @@
   padding: 28px;
   background: var(--surface);
   border: 1px solid var(--sep);
-  border-radius: var(--r-md);
+  border-radius: 10px;
+  box-shadow: var(--paper-shadow);
   color: var(--ink);
 }
 .auth-panel header {
@@ -118,7 +119,7 @@
   .auth-panel :is(button, input) { transition: none; }
 }
 @media (max-width: 760px) {
-  .auth-panel { padding: 24px 20px; }
+  .auth-panel { padding: 24px 20px; border-radius: 0; box-shadow: none; }
   .auth-panel .form-field input:not([type="checkbox"]):not([type="radio"]),
   .auth-panel .btn,
   .auth-tabs button { min-height: 44px; }

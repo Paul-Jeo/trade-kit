@@ -1,8 +1,76 @@
+/* ===== 资料库 · 产品库 & 术语和译法：--paper-stage 桌布 + 居中轻阴影白纸（零套娃） ===== */
+.workbench-shell .main-shell:has(.library-page),
+.workbench-shell .main-shell:has(.glossary-page) {
+  background: var(--paper-stage);
+}
+.workbench-shell .page.library-page {
+  max-width: 1120px;
+  width: calc(100% - 48px);
+  margin: var(--sp-3) auto var(--sp-4);
+  padding: 24px 28px 28px;
+  background: var(--surface);
+  border: 1px solid var(--sep);
+  border-radius: 10px;
+  box-shadow: var(--paper-shadow);
+}
+.workbench-shell .page.glossary-page {
+  max-width: 1080px;
+  width: calc(100% - 48px);
+  margin: var(--sp-3) auto var(--sp-4);
+  padding: 24px 28px 28px;
+  background: var(--surface);
+  border: 1px solid var(--sep);
+  border-radius: 10px;
+  box-shadow: var(--paper-shadow);
+}
 .library-page { container: library / inline-size; }
 .library-heading-title { display: inline-flex; align-items: center; gap: var(--sp-1); color: var(--ink); }
-.library-page .library-heading { flex-flow: row wrap; align-items: center; gap: var(--sp-1) var(--sp-2); }
-.library-page .library-heading .row-actions { margin-left: auto; }
-.library-page .library-form-head { flex-wrap: wrap; gap: 10px; overflow-wrap: anywhere; }
+.library-page .library-heading,
+.glossary-page .library-heading {
+  flex-flow: row wrap;
+  align-items: center;
+  gap: var(--sp-1) var(--sp-2);
+  margin-bottom: 0;
+  padding-bottom: var(--sp-2);
+  border-bottom: 1px solid var(--sep);
+}
+.library-page .library-heading .row-actions,
+.glossary-page .library-heading .row-actions { margin-left: auto; }
+.library-page .library-layout {
+  grid-template-columns: minmax(240px, 280px) minmax(0, 1fr);
+  gap: 0;
+  align-items: stretch;
+}
+.library-page .library-list {
+  background: transparent;
+  border: 0;
+  border-right: 1px solid var(--sep);
+  border-radius: 0;
+  box-shadow: none;
+  padding: 16px 16px 16px 0;
+}
+.library-page .library-form {
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+}
+.library-page .library-form-head {
+  flex-wrap: wrap;
+  gap: 10px;
+  overflow-wrap: anywhere;
+  padding: 16px 0 14px 24px;
+  border-radius: 0;
+}
+.library-page .library-basics,
+.library-page .library-block {
+  padding: 20px 0 20px 24px;
+}
+.library-page .library-layout:not(:has(.library-list)) .library-form-head,
+.library-page .library-layout:not(:has(.library-list)) .library-basics,
+.library-page .library-layout:not(:has(.library-list)) .library-block {
+  padding-left: 0;
+}
 .library-page .library-form-head .row-actions { flex-wrap: wrap; }
 .glossary-origin-dot { display: inline-flex; align-items: center; gap: 6px; font-size: var(--fs-12); color: var(--ink-2); white-space: nowrap; }
 .glossary-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--muted); flex-shrink: 0; }
@@ -34,9 +102,29 @@
 .estimate-actions [role="status"] { margin-right: auto; overflow-wrap: anywhere; font-size: 13px; }
 @container library (max-width: 900px) {
   .library-page .library-layout { grid-template-columns: minmax(0, 1fr); }
-  .library-page .library-list { position: static; max-height: max(190px, 32dvh); }
-  .library-page .library-form-head { position: static; }
+  .library-page .library-list {
+    position: static;
+    max-height: max(190px, 32dvh);
+    border-right: 0;
+    border-bottom: 1px solid var(--sep);
+    padding: 14px 0 16px;
+  }
+  .library-page .library-form-head { position: static; padding-left: 0; }
+  .library-page .library-basics,
+  .library-page .library-block { padding-left: 0; }
   .library-page .library-basics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 1440px) {
+  .workbench-shell.has-global-bot-open .library-page .library-list {
+    border-right: 0;
+    border-bottom: 1px solid var(--sep);
+    padding: 14px 0 16px;
+  }
+  .workbench-shell.has-global-bot-open .library-page .library-form-head,
+  .workbench-shell.has-global-bot-open .library-page .library-basics,
+  .workbench-shell.has-global-bot-open .library-page .library-block {
+    padding-left: 0;
+  }
 }
 @container library (max-width: 420px) {
   .library-page .library-form-head .row-actions:has(> :nth-child(3)) {
@@ -61,13 +149,13 @@
   overscroll-behavior: contain;
 }
 
-/* 术语库统一卡片面板（顶部筛选条 + 紧贴表头） */
+/* 术语库内容区（直接铺于 .glossary-page 单一纸面内，零套娃外框） */
 .glossary-panel {
   position: relative;
-  background: var(--surface);
-  border: 1px solid var(--sep);
-  border-radius: var(--r-md);
-  box-shadow: var(--shadow-card);
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
   overflow: hidden;
 }
 .glossary-panel .glossary-filters {
@@ -76,7 +164,7 @@
   justify-content: space-between;
   gap: 10px 14px;
   flex-wrap: wrap;
-  padding: 12px 16px;
+  padding: 14px 0;
   margin-bottom: 0;
   border-bottom: 1px solid var(--sep);
 }
@@ -204,6 +292,20 @@
 }
 
 @media (max-width: 760px) {
+  .workbench-shell .main-shell:has(.library-page),
+  .workbench-shell .main-shell:has(.glossary-page) {
+    background: var(--surface);
+  }
+  .workbench-shell .page.library-page,
+  .workbench-shell .page.glossary-page {
+    width: 100%;
+    max-width: none;
+    margin: 0;
+    border: 0;
+    border-radius: 0;
+    box-shadow: none;
+    padding: 16px 14px 28px;
+  }
   .glossary-panel .glossary-filters .library-search {
     width: 100%;
     height: 36px;

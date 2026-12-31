@@ -1,15 +1,12 @@
 import {normalizeChatPlatform, type ChatPlatform} from '../chat-types.ts';
 import {documentSections, orderSection} from '../orders/disclosure.ts';
 import {
-  TRADE_GUIDE_SECTIONS,
   resolveTradeGuideSection,
-  tradeGuidePath,
-  tradeGuideSectionHasArticles,
   type TradeGuideSectionId,
 } from '../trade-guide/manifest.ts';
 
 export type PrimarySection = 'overview' | 'chat' | 'prospecting' | 'customers' | 'orders' | 'bots' | 'library' | 'trade-guide' | 'settings';
-export type ExpandableGroupId = 'chat' | 'customers' | 'orders' | 'library' | 'trade-guide' | 'settings';
+export type ExpandableGroupId = 'chat' | 'customers' | 'orders' | 'library' | 'settings';
 export type NavSectionZone = 'primary' | 'tools';
 export type SettingsSectionId =
   | 'companies'
@@ -40,20 +37,13 @@ export interface SubnavLinkItem {
   label: string;
 }
 
-export interface TradeGuideSubnavItem {
-  id: TradeGuideSectionId;
-  to: string;
-  label: string;
-  hasArticles: boolean;
-}
-
 export const SIDEBAR_WIDTH = 216;
 export const SIDEBAR_COLLAPSED_WIDTH = 54;
 export const POPOVER_VIEWPORT_MARGIN = 12;
 export const SIDEBAR_COLLAPSED_KEY = 'trade-kit-sidebar-collapsed-v1';
 export const SIDEBAR_GROUPS_KEY = 'trade-kit-sidebar-groups-v1';
 
-export const expandableGroupIds: readonly ExpandableGroupId[] = ['chat', 'customers', 'orders', 'library', 'trade-guide', 'settings'];
+export const expandableGroupIds: readonly ExpandableGroupId[] = ['chat', 'customers', 'orders', 'library', 'settings'];
 
 export const chatPlatformItems: readonly ChatPlatformItem[] = [
   {id: 'whatsapp', label: 'WhatsApp'},
@@ -77,13 +67,6 @@ export const librarySubnavItems: readonly SubnavLinkItem[] = [
   {to: '/glossary', label: '术语和译法'},
   {to: '/knowledge', label: '企业知识库'},
 ];
-
-export const tradeGuideSubnavItems: readonly TradeGuideSubnavItem[] = TRADE_GUIDE_SECTIONS.map(section => ({
-  id: section.id,
-  to: tradeGuidePath(section.id),
-  label: section.label,
-  hasArticles: tradeGuideSectionHasArticles(section.id),
-}));
 
 export function visibleLibrarySubnavItems(): SubnavLinkItem[] {
   return [...librarySubnavItems];
@@ -334,6 +317,25 @@ export function clampPopoverLayout({
   const top = Math.min(Math.max(topFloor, Math.round(anchorTop)), maxTop);
   const maxHeight = Math.max(96, safeViewport - top - POPOVER_VIEWPORT_MARGIN);
   return {top, maxHeight};
+}
+
+export function isAutoCollapsedRailRoute(pathname: string): boolean {
+  return activePrimarySection(pathname) === 'trade-guide';
+}
+
+export function effectiveSidebarCollapsed({
+  pathname,
+  userCollapsed,
+  routeOverride = null,
+}: {
+  pathname: string;
+  userCollapsed: boolean;
+  routeOverride?: boolean | null;
+}): boolean {
+  if (isAutoCollapsedRailRoute(pathname)) {
+    return routeOverride ?? true;
+  }
+  return userCollapsed;
 }
 
 export function shellOffsetPx({

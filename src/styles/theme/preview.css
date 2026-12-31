@@ -420,12 +420,12 @@
 .table-footer { border-color: var(--sep); }
 
 /* 登录/选公司全屏页 */
-.account-screen { background: var(--bg); color: var(--ink); }
+.account-screen { background: var(--paper-stage); color: var(--ink); }
 .account-screen .account-card {
   padding: 28px 28px 24px;
   border: 1px solid var(--sep);
-  border-radius: var(--r-lg);
-  box-shadow: var(--shadow-card);
+  border-radius: 10px;
+  box-shadow: var(--paper-shadow);
 }
 .account-screen .account-brand {
   color: var(--ink);

@@ -6,15 +6,18 @@ import {
   DEFAULT_TRADE_GUIDE_SECTION,
   SALES_SOP_ROADMAP_STEPS,
   TRADE_GUIDE_ARTICLES,
+  TRADE_GUIDE_LAST_ARTICLE_KEY,
   TRADE_GUIDE_SECTIONS,
   getAdjacentTradeGuideArticles,
   getArticlesBySection,
   getGroupedTradeGuideArticles,
   getTradeGuideSection,
+  readLastTradeGuideArticle,
   resolveTradeGuideArticle,
   resolveTradeGuideAssetUrlFromMap,
   resolveTradeGuideRoute,
   resolveTradeGuideSection,
+  saveLastTradeGuideArticle,
   tradeGuidePath,
   tradeGuideSectionHasArticles,
   validateTradeGuideManifest,
@@ -506,4 +509,41 @@ test('PAUL-19: 18 whiteboard diagrams are cropped cleanly, sales groups/adjacent
     const route = resolveTradeGuideRoute(sec, slug);
     assert.equal(route.needsRedirect, false, `Internal route ${href} must resolve canonically`);
   }
+});
+
+test('remembered last TradeGuide article restores on bare /trade-guide while preserving explicit deep links', () => {
+  const store = new Map<string, string>();
+  const mockStorage = {
+    getItem: (key: string) => store.get(key) ?? null,
+    setItem: (key: string, value: string) => { store.set(key, value); },
+  };
+
+  assert.equal(readLastTradeGuideArticle(mockStorage), null);
+  saveLastTradeGuideArticle('intro', 'incoterms-guide', mockStorage);
+  assert.equal(store.get(TRADE_GUIDE_LAST_ARTICLE_KEY), 'intro/incoterms-guide');
+  const remembered = readLastTradeGuideArticle(mockStorage);
+  assert.deepEqual(remembered, {section: 'intro', slug: 'incoterms-guide'});
+
+  // Bare /trade-guide restores remembered article
+  const restored = resolveTradeGuideRoute(undefined, undefined, remembered);
+  assert.equal(restored.sectionId, 'intro');
+  assert.equal(restored.article?.slug, 'incoterms-guide');
+  assert.equal(restored.canonicalPath, '/trade-guide/intro/incoterms-guide');
+  assert.equal(restored.needsRedirect, true);
+
+  // Explicit section route ignores remembered article
+  const explicit = resolveTradeGuideRoute('workflow', undefined, remembered);
+  assert.equal(explicit.sectionId, 'workflow');
+  assert.equal(explicit.article?.slug, 'deal-lifecycle');
+  assert.equal(explicit.canonicalPath, '/trade-guide/workflow/deal-lifecycle');
+
+  // Corrupted/invalid storage entries safely return null
+  store.set(TRADE_GUIDE_LAST_ARTICLE_KEY, 'unknown/does-not-exist');
+  assert.equal(readLastTradeGuideArticle(mockStorage), null);
+  const throwingStorage = {
+    getItem: () => { throw new Error('blocked'); },
+    setItem: () => { throw new Error('blocked'); },
+  };
+  assert.equal(readLastTradeGuideArticle(throwingStorage), null);
+  assert.doesNotThrow(() => saveLastTradeGuideArticle('sales', 'chat-sop-overview', throwingStorage));
 });

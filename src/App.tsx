@@ -21,7 +21,13 @@ import {useConfirmDiscard, useHasUnsavedChanges} from './shared/UnsavedChanges';
 import {AppTopbar} from './app/AppTopbar';
 import {GlobalBotSidebar} from './app/GlobalBotSidebar';
 import {OrderSidebar, useMobileMenu} from './app/OrderSidebar';
-import {readSidebarCollapsed, saveSidebarCollapsed, shellOffsetPx} from './app/navigation';
+import {
+  effectiveSidebarCollapsed,
+  isAutoCollapsedRailRoute,
+  readSidebarCollapsed,
+  saveSidebarCollapsed,
+  shellOffsetPx,
+} from './app/navigation';
 import {upgradeCompanyWorkspace} from './companies';
 import {CompanyContext, readCurrentCompany, resolveCurrentCompany, saveCurrentCompany, useCompany} from './shared/current-company';
 import {orderLayoutIn, orderPath} from './documents';
@@ -191,12 +197,28 @@ function WorkspaceApp() {
   }, [toast]);
   const {mobileMenuOpen, setMobileMenuOpen, menuTrigger} = useMobileMenu(picking);
   const mobileBotTrigger = useRef<HTMLButtonElement>(null);
-  const [sidebarCollapsed, setSidebarCollapsed] = useState(readSidebarCollapsed);
-  const toggleSidebar = () => setSidebarCollapsed(prev => {
-    const next = !prev;
-    saveSidebarCollapsed(next);
-    return next;
+  const [userSidebarCollapsed, setUserSidebarCollapsed] = useState(readSidebarCollapsed);
+  const [routeRailOverride, setRouteRailOverride] = useState<boolean | null>(null);
+  const inAutoRailRoute = isAutoCollapsedRailRoute(location.pathname);
+  useEffect(() => {
+    setRouteRailOverride(null);
+  }, [inAutoRailRoute]);
+  const sidebarCollapsed = effectiveSidebarCollapsed({
+    pathname: location.pathname,
+    userCollapsed: userSidebarCollapsed,
+    routeOverride: routeRailOverride,
   });
+  const toggleSidebar = () => {
+    if (inAutoRailRoute) {
+      setRouteRailOverride(prev => !(prev ?? true));
+      return;
+    }
+    setUserSidebarCollapsed(prev => {
+      const next = !prev;
+      saveSidebarCollapsed(next);
+      return next;
+    });
+  };
   const showSidebar = Boolean(company && !(ready && (picking || !company)));
   useRegisterShellSidebar(showSidebar, sidebarCollapsed, toggleSidebar);
 
