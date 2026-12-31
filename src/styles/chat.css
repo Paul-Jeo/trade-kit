@@ -3564,6 +3564,7 @@ a.chat-rp-customer-name:hover {
 }
 
 .chat-rp-qr-title {
+  min-width: 0;
   font-size: 12px;
   font-weight: 600;
   color: var(--ink);
@@ -3594,6 +3595,16 @@ a.chat-rp-customer-name:hover {
   background: var(--brand-soft);
   border-color: var(--brand);
   color: var(--brand);
+}
+
+.chat-rp-qr-edit {
+  width: 24px;
+  height: 24px;
+  color: var(--muted);
+}
+
+.chat-rp-qr-edit:hover {
+  color: var(--ink);
 }
 
 .chat-rp-qr-del {
@@ -3644,6 +3655,11 @@ a.chat-rp-customer-name:hover {
   gap: 8px;
   padding-top: 8px;
   border-top: 1px solid var(--border);
+}
+
+.chat-rp-qr-form.is-inline {
+  padding-top: 0;
+  border-top: 0;
 }
 
 /* 公共右栏区块与表单 */
