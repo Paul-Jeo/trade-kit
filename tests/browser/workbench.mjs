@@ -5930,9 +5930,10 @@ test('UI Distill Plan A: chat 312px stream without dual-Bot binding, Bots Home a
   assert.equal(await rightPanel.locator('.chat-filing-bar.is-filed').count(), 0);
   assert.equal(await rightPanel.getByRole('button', {name: /快捷改绑|快捷更新/}).count(), 0);
 
-  // 2. Switch to Bot tab: verify 312px width, 0 overflow, all 4 removals, AND BLOCKER 6 real DOM Range measurement on GPT-5.4 & Claude Sonnet 4.6
+  // 2. Switch to Bot tab: verify 312px width, 0 overflow, zero adoptedIndex coloring, all 4 removals, AND BLOCKER 6 real DOM Range measurement on GPT-5.4 & Claude Sonnet 4.6
   await rightPanel.getByRole('tab', {name: 'Bot'}).click();
-  await rightPanel.locator('.chat-rp-suggestion-item.is-adopted').waitFor();
+  await rightPanel.locator('.chat-rc-line').first().waitFor();
+  assert.equal(await rightPanel.locator('.chat-rc-line.is-used').count(), 0, 'adoptedIndex must never color cards green');
 
   async function measureModelTriggerFit() {
     return rightPanel.evaluate(el => {
@@ -6004,11 +6005,11 @@ test('UI Distill Plan A: chat 312px stream without dual-Bot binding, Bots Home a
   assert.equal(await citeBtn.getAttribute('aria-expanded'), 'true');
   await rightPanel.getByText('报价底线 · 18W 投光灯').waitFor();
 
-  // BLOCKER 4: Older suggestion card copy updates button to 已复制 AND fires /adopt for sugOldId
-  const olderTurn = rightPanel.locator('.chat-bot-turn', {hasText: 'OLDER_SAMPLE'});
-  await olderTurn.getByRole('button', {name: '复制外文'}).click();
-  await olderTurn.getByRole('button', {name: '已复制'}).waitFor();
-  await olderTurn.getByText('已采用').waitFor();
+  // BLOCKER 4: Older suggestion round is collapsed by default; expanding and copying marks line 已复制 AND fires /adopt for sugOldId
+  const olderTurn = rightPanel.locator(`.chat-bot-turn[data-suggestion-id="${sugOldId}"]`);
+  await olderTurn.locator('.chat-rc-peek').click();
+  await olderTurn.getByRole('button', {name: '复制第 1 句外文'}).click();
+  await olderTurn.locator('.chat-rc-line.is-used .chat-rc-mark', {hasText: '已复制'}).waitFor();
   assert.equal(adoptRequests.some(r => r.suggestionId === sugOldId && r.adoptedIndex === 0), true);
   assert.equal(await page.evaluate(() => window.__copiedTexts.includes('OLDER_SAMPLE')), true);
 
@@ -7730,4 +7731,596 @@ test('PAUL-17 Group B1: Orbit brand logos (#2), Feishu-style CRM Kanban (#4) & C
       `Chat ${vp.width}px must have 0 horizontal overflow`,
     );
   }
+});
+
+test('B1 Chat Bot right-panel: interleaved timeline, per-line deck, strict usage, revision quote & jump-back, 260/312/440/520px, light/dark, failure retry, thread-switch isolation & IME safety', async context => {
+  const botId = '11111111-1111-4111-8111-111111111121';
+  const homeChatId = '22222222-2222-4222-8222-222222222221';
+  const scopedChatAId = '22222222-2222-4222-8222-222222222224';
+  const accId = '33333333-3333-4333-8333-333333333321';
+  const threadAId = '44444444-4444-4444-8444-444444444421';
+  const threadBId = '44444444-4444-4444-8444-444444444422';
+  const sugEarlyId = '55555555-5555-4555-8555-555555555521';
+  const sugLatestId = '55555555-5555-4555-8555-555555555522';
+  const longLineForeign =
+    'Do you have a rough quantity in mind for the first batch of the SAMPLE-INDUSTRIAL-PACKAGING-2026-CUSTOM-XL-REFERENCE model?';
+
+  const data = qaWorkspace();
+  data.customers = [
+    {
+      id: 'cust-b1-a',
+      name: 'Alpha Solar VN',
+      address: 'Ho Chi Minh',
+      contact: 'Minh',
+      phone: '+84 90 111 2222',
+      registration: '',
+      email: 'minh@alpha.vn',
+      note: '',
+      language: 'en',
+      currency: 'USD',
+      disabled: false,
+      version: 1,
+      updated: '2026-12-31T06:00:00Z',
+    },
+    {
+      id: 'cust-b1-b',
+      name: 'Beta Empty Co',
+      address: 'Hanoi',
+      contact: 'Lan',
+      phone: '+84 90 333 4444',
+      registration: '',
+      email: 'lan@beta.vn',
+      note: '',
+      language: 'en',
+      currency: 'USD',
+      disabled: false,
+      version: 1,
+      updated: '2026-12-31T06:00:00Z',
+    },
+  ];
+  const snapshot = makeBrowserCrmSnapshot([
+    {id: 'cust-b1-a', name: 'Alpha Solar VN', stage: 'S2', status: 'open', tier: 'A', owner: '测试员', mustReply: true, tags: []},
+    {id: 'cust-b1-b', name: 'Beta Empty Co', stage: 'S1', status: 'open', tier: 'B', owner: '测试员', mustReply: false, tags: []},
+  ]);
+
+  const threadA = {
+    id: threadAId,
+    waAccountId: accId,
+    memberId: 'qa',
+    memberName: '测试员',
+    platform: 'whatsapp',
+    peerJid: '84901112222@s.whatsapp.net',
+    peerPhone: '+84 90 111 2222',
+    peerName: 'Minh',
+    isGroup: false,
+    customerId: 'cust-b1-a',
+    customer: {id: 'cust-b1-a', name: 'Alpha Solar VN', phone: '+84 90 111 2222', contact: 'Minh'},
+    customerCandidates: [],
+    detectedLang: 'en',
+    lastMessageAt: '2026-12-31T06:15:00Z',
+    lastDirection: 'in',
+    lastPreview: 'Can you quote for first batch?',
+    needsReply: true,
+    messageCount: 2,
+  };
+  const threadB = {
+    id: threadBId,
+    waAccountId: accId,
+    memberId: 'qa',
+    memberName: '测试员',
+    platform: 'whatsapp',
+    peerJid: '84903334444@s.whatsapp.net',
+    peerPhone: '+84 90 333 4444',
+    peerName: 'Lan',
+    isGroup: false,
+    customerId: 'cust-b1-b',
+    customer: {id: 'cust-b1-b', name: 'Beta Empty Co', phone: '+84 90 333 4444', contact: 'Lan'},
+    customerCandidates: [],
+    detectedLang: 'en',
+    lastMessageAt: '2026-12-31T06:10:00Z',
+    lastDirection: 'in',
+    lastPreview: 'Hello',
+    needsReply: false,
+    messageCount: 1,
+  };
+
+  const suggestionsA = [
+    {
+      id: sugLatestId,
+      threadId: threadAId,
+      triggerMessageId: null,
+      userIntent: '那就先问数量，语气轻松点。',
+      targetLang: 'en',
+      adoptedIndex: 0,
+      provider: 'codex',
+      createdAt: '2026-12-31T06:16:00Z',
+      suggestions: [
+        {
+          strategy: '轻松口语',
+          foreignText: `Sure, happy to help with that!\n${longLineForeign}\nA rough estimate is fine for now.`,
+          chineseMeaning: '好的！大概需要多少件？估个数就行。',
+          lines: [
+            {foreignText: 'Sure, happy to help with that!', chineseMeaning: '好的，很乐意帮忙！'},
+            {foreignText: longLineForeign, chineseMeaning: '这款产品的第一批订单，你觉得大概需要多少件？'},
+            {foreignText: 'A rough estimate is fine for now.', chineseMeaning: '现在给个大概数字就行。'},
+          ],
+        },
+      ],
+      metadata: {
+        unverifiedItems: ['请确认首批最小起订量'],
+      },
+    },
+    {
+      id: sugEarlyId,
+      threadId: threadAId,
+      triggerMessageId: null,
+      userIntent: '先问数量和收货城市。',
+      targetLang: 'en',
+      adoptedIndex: null,
+      provider: 'codex',
+      createdAt: '2026-12-31T06:08:00Z',
+      suggestions: [
+        {
+          strategy: '问数量和收货地',
+          foreignText: 'How many units do you have in mind?\nWhich city should we ship to?',
+          chineseMeaning: '你大概需要多少件？货物要发到哪个城市？',
+          lines: [
+            {foreignText: 'How many units do you have in mind?', chineseMeaning: '你大概需要多少件？'},
+            {foreignText: 'Which city should we ship to?', chineseMeaning: '货物要发到哪个城市？'},
+          ],
+        },
+      ],
+      metadata: {},
+    },
+  ];
+  const suggestionsB = [];
+  const botMessagesA = [
+    {
+      id: 'b1-msg-u1',
+      chatId: scopedChatAId,
+      role: 'user',
+      content: '一下问两件事，会不会太急？',
+      status: 'done',
+      createdAt: '2026-12-31T06:12:00Z',
+    },
+    {
+      id: 'b1-msg-a1',
+      chatId: scopedChatAId,
+      role: 'assistant',
+      content: '可以先问数量。等客户确认后，再问收货城市，方便估运费。',
+      status: 'done',
+      createdAt: '2026-12-31T06:12:05Z',
+    },
+  ];
+
+  const prepareCalls = [];
+  const commitCalls = [];
+  let revSeq = 0;
+  let forcePrepare404 = false;
+  let holdPrepareGate = null;
+
+  const page = await browser.newPage({viewport: {width: 1440, height: 900}});
+  const errors = [];
+  context.after(async () => {
+    await page.close();
+    assert.deepEqual(errors, []);
+  });
+  page.setDefaultTimeout(6000);
+  page.on('pageerror', err => errors.push(err.message));
+
+  await page.addInitScript(({companyId}) => {
+    localStorage.setItem('trade-kit-current-company', companyId);
+    window.__b1Copied = [];
+    window.__b1CopyFail = false;
+    window.__b1Filled = [];
+    window.__b1FillFail = false;
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: {
+        writeText: async text => {
+          if (window.__b1CopyFail) throw new Error('clipboard denied');
+          window.__b1Copied.push(text);
+        },
+      },
+    });
+    const status = {
+      platform: 'whatsapp',
+      slot: 'primary',
+      slots: ['primary'],
+      slotsByPlatform: {whatsapp: ['primary']},
+      waState: 'ready',
+      waJid: '8613800008801@s.whatsapp.net',
+      accountName: '主号',
+      accountStatus: 'active',
+      pendingQueue: 0,
+      pendingMedia: 0,
+      unreadCount: 0,
+      lastSyncAt: '2026-12-31T06:15:00Z',
+      lastError: '',
+      liveViews: [{platform: 'whatsapp', slot: 'primary', waState: 'ready', warm: true, active: true, accountName: '主号', unreadCount: 0}],
+    };
+    let activeChatCb = null;
+    window.__emitActiveChat = chat => activeChatCb?.(chat);
+    window.tradeKitDesktop = {
+      setWhatsAppLayout: async () => {},
+      getStatus: async () => status,
+      refreshSync: async () => status,
+      switchPlatform: async () => status,
+      switchSlot: async () => status,
+      addSlot: async () => status,
+      setAutoTranslate: async () => {},
+      fillComposer: async payload => {
+        if (window.__b1FillFail) return {ok: false, reason: '输入框未就绪'};
+        window.__b1Filled.push(payload);
+        return {ok: true};
+      },
+      onStatus: cb => {
+        setTimeout(() => cb(status), 0);
+        return () => {};
+      },
+      onActiveChat: cb => {
+        activeChatCb = cb;
+        setTimeout(() => cb({
+          platform: 'whatsapp',
+          slot: 'primary',
+          waJid: '8613800008801@s.whatsapp.net',
+          peerJid: '84901112222@s.whatsapp.net',
+          peerPhone: '+84 90 111 2222',
+          peerName: 'Minh',
+          isGroup: false,
+          threadId: '44444444-4444-4444-8444-444444444421',
+        }), 10);
+        return () => {};
+      },
+      bot: {
+        getStatus: async () => ({
+          available: true,
+          generation: 1,
+          cliState: 'ready',
+          cliPath: 'codex',
+          cliVersion: '1.0.0',
+          loggedIn: true,
+          running: false,
+          deviceBound: true,
+          deviceFingerprintShort: 'dev-b1',
+          defaultEffort: 'medium',
+        }),
+        checkCli: async () => ({cliState: 'ready', loggedIn: true}),
+        setDefaultEffort: async () => ({ok: true}),
+        startSmokeTest: async () => ({ok: true}),
+        cancelRun: async () => ({ok: true}),
+        revokeDevice: async () => ({ok: true}),
+        onStatus: () => () => {},
+        onProgress: () => () => {},
+        getProviderAccounts: async () => ({
+          providers: [
+            {
+              id: 'codex',
+              activeAccountId: 'acc-main',
+              defaultModelId: 'gpt-5.4',
+              models: [{id: 'gpt-5.4', label: 'GPT-5.4', thinkingMode: 'effort', efforts: [{value: 'medium', label: 'Medium'}], defaultEffort: 'medium'}],
+              accounts: [{id: 'acc-main', kind: 'oauth', label: '主账号', email: 'main@vela.test', loggedIn: true, active: true, paused: false}],
+            },
+          ],
+        }),
+        runChatSuggest: async () => ({
+          ok: true,
+          provider: 'codex',
+          model: 'gpt-5.4',
+          latencyMs: 320,
+          rawReply: {suggestions: [{strategy: '改写', foreignText: 'About how many units?', chineseMeaning: '大概多少件？', lines: [{foreignText: 'About how many units?', chineseMeaning: '大概多少件？'}]}]},
+        }),
+        cancelChatSuggest: async () => ({ok: true}),
+        selectProviderAccount: async () => ({ok: true}),
+      },
+    };
+  }, {companyId: data.companies[0].id});
+
+  await page.route('**/*', async route => {
+    const req = route.request();
+    const {pathname} = new URL(req.url());
+    if (req.isNavigationRequest()) return route.fulfill({path: 'dist/index.html'});
+    if (pathname.startsWith('/assets/')) return route.fulfill({path: join('dist/assets', basename(pathname))});
+    if (pathname === '/favicon.ico' || pathname === '/favicon.svg') return route.fulfill({status: 204});
+    if (pathname === '/api/session') return route.fulfill({json: {configured: true, openAccess: false, standalone: false, user: {id: 'qa', role: 'admin', name: '测试员'}}});
+    if (pathname === '/api/state' && req.method() === 'GET') return route.fulfill({json: {revision: 1, data}});
+    if (pathname === '/api/crm/snapshot') return route.fulfill({json: snapshot});
+    if (pathname.endsWith('/timeline')) return route.fulfill({json: {events: [], nextCursor: null}});
+    if (pathname.startsWith('/api/itineraries/customer/')) return route.fulfill({json: {customerId: decodeURIComponent(pathname.split('/').pop() || ''), itineraries: [], minutes: []}});
+    if (pathname.endsWith('/suggestions')) return route.fulfill({json: {customerId: 'cust-b1-a', suggestions: [], latestJob: null, documents: []}});
+    if (pathname === '/api/chat/accounts') return route.fulfill({json: {accounts: [{id: accId, memberId: 'qa', memberName: '测试员', platform: 'whatsapp', waJid: '8613800008801@s.whatsapp.net', displayPhone: '+86 138 0000 8801', label: '主号', status: 'active', lastSyncAt: '2026-12-31T06:15:00Z', createdAt: '2026-12-31T06:00:00Z'}]}});
+    if (pathname === '/api/chat/threads') return route.fulfill({json: {threads: [threadA, threadB], hasMore: false}});
+    if (pathname === `/api/chat/threads/${threadAId}/messages`) return route.fulfill({json: {thread: threadA, messages: [], hasMore: false}});
+    if (pathname === `/api/chat/threads/${threadBId}/messages`) return route.fulfill({json: {thread: threadB, messages: [], hasMore: false}});
+    if (pathname === `/api/chat/threads/${threadAId}/customer-context`) {
+      return route.fulfill({json: {threadId: threadAId, linkedCustomer: {...data.customers[0], recentOrders: []}, candidates: [], recentSuggestions: suggestionsA}});
+    }
+    if (pathname === `/api/chat/threads/${threadBId}/customer-context`) {
+      return route.fulfill({json: {threadId: threadBId, linkedCustomer: {...data.customers[1], recentOrders: []}, candidates: [], recentSuggestions: suggestionsB}});
+    }
+    if (pathname === '/api/chat/reminders') return route.fulfill({json: {reminders: []}});
+    if (pathname.startsWith('/api/chat/suggestions/') && pathname.endsWith('/adopt') && req.method() === 'POST') {
+      const sid = pathname.split('/')[4];
+      const body = JSON.parse(req.postData() || '{}');
+      const target = suggestionsA.find(s => s.id === sid) ?? suggestionsA[0];
+      return route.fulfill({json: {suggestion: {...target, adoptedIndex: body.adoptedIndex}}});
+    }
+    if (pathname === '/api/chat/suggest/prepare' && req.method() === 'POST') {
+      const body = JSON.parse(req.postData() || '{}');
+      prepareCalls.push(body);
+      if (holdPrepareGate) {
+        const gate = holdPrepareGate;
+        holdPrepareGate = null;
+        gate.started();
+        await gate.promise;
+      }
+      if (forcePrepare404) {
+        return route.fulfill({status: 404, json: {error: '找不到这条会话中的原回复建议'}});
+      }
+      return route.fulfill({
+        json: {
+          blocked: false,
+          prepared: {
+            threadId: body.threadId,
+            ...(body.revisionTarget ? {revisionTarget: body.revisionTarget} : {}),
+            waAccountId: accId,
+            customerId: body.threadId === threadAId ? 'cust-b1-a' : 'cust-b1-b',
+            targetLang: 'en',
+            userIntent: body.userIntent || '',
+            companyId: data.companies[0].id,
+            deepMode: Boolean(body.deepMode),
+            forceTakeover: false,
+            triggerMessage: null,
+            systemPrompt: 'sys',
+            userPayload: {},
+            schema: {},
+            prefixMode: 'inline',
+            rulesTruncated: false,
+            shortened: false,
+          },
+        },
+      });
+    }
+    if (pathname === '/api/chat/suggest/commit' && req.method() === 'POST') {
+      const body = JSON.parse(req.postData() || '{}');
+      commitCalls.push(body);
+      revSeq += 1;
+      const revId = `77777777-7777-4777-8777-77777777777${revSeq}`;
+      const isRev = Boolean(body.revisionTarget);
+      const foreign = revSeq === 1 ? 'About how many units?' : 'Roughly how many?';
+      const chinese = revSeq === 1 ? '大概多少件？' : '大概几件？';
+      const created = {
+        id: revId,
+        threadId: body.threadId,
+        triggerMessageId: null,
+        userIntent: body.userIntent || '',
+        targetLang: 'en',
+        adoptedIndex: null,
+        provider: 'codex',
+        createdAt: `2026-12-31T06:${16 + revSeq}:00Z`,
+        suggestions: [{strategy: '改写', foreignText: foreign, chineseMeaning: chinese, lines: [{foreignText: foreign, chineseMeaning: chinese}]}],
+        metadata: isRev
+          ? {
+              revisionOf: {
+                ...body.revisionTarget,
+                strategy: '轻松口语',
+                foreignText: revSeq === 1 ? longLineForeign : 'About how many units?',
+                chineseMeaning: revSeq === 1 ? '这款产品的第一批订单，你觉得大概需要多少件？' : '大概多少件？',
+              },
+            }
+          : {},
+      };
+      if (body.threadId === threadAId) suggestionsA.unshift(created);
+      return route.fulfill({json: {suggestion: created}});
+    }
+    if (pathname === '/api/bots/me') return route.fulfill({json: {pendingReviewCount: 0, policy: {enabled: false}, ownAccounts: [], activeRun: null, killSwitch: {disabled: false, reason: ''}}});
+    if (pathname === '/api/bots/workspace') {
+      return route.fulfill({
+        json: {
+          bots: [{id: botId, name: 'Bot', description: '', avatar: 'robot', presetKind: 'crm', agent: 'codex', model: 'gpt-5.4', reasoningEffort: 'medium', paused: false, soul: '', memory: '', enabledMcpIds: [], capabilities: {crmSync: true, orderPrefill: true, browserAutomation: true}, createdAt: '2026-12-31T06:00:00Z', updatedAt: '2026-12-31T06:00:00Z'}],
+          chats: [
+            {id: homeChatId, botId, title: '主聊天', isHome: true, contextScopeKey: null, codexThreadId: null, lastMessagePreview: '', lastMessageAt: '2026-12-31T06:00:00Z', createdAt: '2026-12-31T06:00:00Z', updatedAt: '2026-12-31T06:00:00Z'},
+            {id: scopedChatAId, botId, title: '聊天 · Alpha Solar VN', isHome: false, contextScopeKey: `chat:${threadAId}`, codexThreadId: null, lastMessagePreview: '', lastMessageAt: '2026-12-31T06:12:05Z', createdAt: '2026-12-31T06:12:00Z', updatedAt: '2026-12-31T06:12:05Z'},
+          ],
+          automations: [],
+        },
+      });
+    }
+    if (pathname === `/api/bots/chats/${scopedChatAId}/messages`) return route.fulfill({json: {messages: botMessagesA}});
+    if (pathname === `/api/bots/chats/${homeChatId}/messages`) return route.fulfill({json: {messages: []}});
+    if (pathname === '/api/bots/chats/by-scope') return route.fulfill({json: {chat: null, messages: []}});
+    if (pathname === '/api/bots/decisions/pending') return route.fulfill({json: {count: 0, decisions: []}});
+    if (pathname === '/api/bots/plans') return route.fulfill({json: {plans: []}});
+    if (pathname === '/api/bots/crm-updates') return route.fulfill({json: {items: []}});
+    return route.fulfill({status: 200, json: {}});
+  });
+
+  await page.goto('https://trade-kit.test/chat?platform=whatsapp');
+  const rightPanel = page.locator('.chat-right-panel');
+  await rightPanel.getByRole('tab', {name: 'Bot'}).click();
+  await rightPanel.locator('.chat-rc-flow').waitFor();
+
+  // 1. Interleaved timeline order: earlier suggestion (collapsed) -> Bot Q&A -> latest suggestion (expanded)
+  const kinds = await rightPanel.locator('.chat-rc-flow > .chat-rc-exchange').evaluateAll(els =>
+    els.map(el => ({kind: el.getAttribute('data-timeline-kind'), sid: el.getAttribute('data-suggestion-id')})),
+  );
+  assert.deepEqual(kinds, [
+    {kind: 'suggestion', sid: sugEarlyId},
+    {kind: 'bot', sid: null},
+    {kind: 'suggestion', sid: sugLatestId},
+  ]);
+
+  const earlyRound = rightPanel.locator(`[data-suggestion-id="${sugEarlyId}"]`);
+  const latestRound = rightPanel.locator(`[data-suggestion-id="${sugLatestId}"]`);
+  assert.equal(await earlyRound.locator('.chat-rc-peek').getAttribute('aria-expanded'), 'false');
+  assert.equal(await earlyRound.locator('.chat-rc-line').count(), 0);
+
+  // Zero adoptedIndex coloring on latestRound despite server adoptedIndex: 0
+  assert.equal(await latestRound.locator('.chat-rc-line').count(), 1, 'only 1 expanded card in deck');
+  assert.equal(await latestRound.locator('.chat-rc-mini').count(), 2, '2 collapsed summaries');
+  assert.equal(await latestRound.locator('.chat-rc-line.is-used').count(), 0, 'adoptedIndex must never mark green');
+  assert.equal(await latestRound.locator('.chat-rc-progress').textContent(), '已用 0/3');
+
+  // Expand and collapse earlier round
+  await earlyRound.locator('.chat-rc-peek').click();
+  assert.equal(await earlyRound.locator('.chat-rc-line').count(), 1);
+  await earlyRound.locator('.chat-rc-peek').click();
+  assert.equal(await earlyRound.locator('.chat-rc-line').count(), 0);
+
+  // 2. Per-line fill success, failure + retry, flipping never marks green, whole-group copy in 更多 menu
+  await latestRound.locator('.chat-rc-content').click();
+  await latestRound.locator('.chat-rc-line.is-used .chat-rc-mark', {hasText: '已填入'}).waitFor();
+  assert.equal(await latestRound.locator('.chat-rc-progress').textContent(), '已用 1/3');
+  assert.deepEqual(
+    await page.evaluate(() => window.__b1Filled.map(f => f.text)),
+    ['Sure, happy to help with that!'],
+  );
+
+  // Flip to line 2 (long text) -> must NOT mark green
+  await latestRound.getByRole('button', {name: /下一张/}).click();
+  await latestRound.getByText('第 2 张，共 3 张').waitFor();
+  assert.equal(await latestRound.locator('.chat-rc-line.is-used').count(), 0);
+  assert.equal(await latestRound.locator('.chat-rc-progress').textContent(), '已用 1/3');
+
+  // Fail fill on line 2 -> must NOT turn green, shows inline problem + retry
+  await page.evaluate(() => { window.__b1FillFail = true; });
+  await latestRound.getByRole('button', {name: '填入第 2 句外文'}).click();
+  await latestRound.locator('.chat-rc-problem', {hasText: '填入失败，原稿已保留'}).waitFor();
+  assert.equal(await latestRound.locator('.chat-rc-line.is-used').count(), 0);
+  assert.equal(await latestRound.locator('.chat-rc-progress').textContent(), '已用 1/3');
+
+  // Retry succeeds -> turns green & updates count to 2/3
+  await page.evaluate(() => { window.__b1FillFail = false; });
+  await latestRound.locator('.chat-rc-problem').getByRole('button', {name: '重试'}).click();
+  await latestRound.locator('.chat-rc-line.is-used .chat-rc-mark', {hasText: '已填入'}).waitFor();
+  assert.equal(await latestRound.locator('.chat-rc-progress').textContent(), '已用 2/3');
+
+  // 3. Explicit 改这句 quote lock across card flipping + IME Enter guard + submit + jump-back + follow-up 0/0
+  await latestRound.getByRole('button', {name: '改写第 2 句'}).click();
+  const quoteBar = rightPanel.locator('.chat-rc-quote-bar');
+  await quoteBar.waitFor();
+  assert.match(await quoteBar.textContent(), /第 2 句.*SAMPLE-INDUSTRIAL-PACKAGING/);
+
+  // Flip to line 3 -> locked quote must NOT change!
+  await latestRound.getByRole('button', {name: /下一张/}).click();
+  await latestRound.getByText('第 3 张，共 3 张').waitFor();
+  assert.match(await quoteBar.textContent(), /第 2 句.*SAMPLE-INDUSTRIAL-PACKAGING/);
+
+  // Empty revision requirement disables submit button
+  const sendBtn = rightPanel.locator('.chat-rp-send-btn');
+  assert.equal(await sendBtn.isDisabled(), true);
+
+  // IME composing Enter must NOT submit
+  const composer = rightPanel.locator('.chat-rp-intent-input');
+  await composer.fill('再短一点');
+  assert.equal(await sendBtn.isDisabled(), false);
+  await composer.evaluate(el => {
+    const ev = new KeyboardEvent('keydown', {key: 'Enter', bubbles: true, cancelable: true, isComposing: true});
+    Object.defineProperty(ev, 'keyCode', {value: 229});
+    el.dispatchEvent(ev);
+  });
+  assert.equal(prepareCalls.length, 0, 'IME Enter must never submit');
+
+  // Real Enter submits revisionTarget { suggestionId: sugLatestId, optionIndex: 0, lineIndex: 1 }
+  await composer.press('Enter');
+  const revRound1 = rightPanel.locator('[data-timeline-kind="revision"]').first();
+  await revRound1.waitFor();
+  assert.deepEqual(prepareCalls[0].revisionTarget, {suggestionId: sugLatestId, optionIndex: 0, lineIndex: 1});
+  assert.equal(prepareCalls[0].userIntent, '再短一点');
+  assert.deepEqual(commitCalls[0].revisionTarget, {suggestionId: sugLatestId, optionIndex: 0, lineIndex: 1});
+  assert.equal(await revRound1.locator('.chat-rc-line.is-used').count(), 0, 'revision must not inherit old usage');
+  assert.equal(await quoteBar.count(), 0, 'quote bar clears after revision succeeds');
+
+  // Click 返回原版 -> expands original round & flips deck back to line 2
+  await revRound1.getByRole('button', {name: '返回原版'}).click();
+  await latestRound.getByText('第 2 张，共 3 张').waitFor();
+  assert.equal(await latestRound.locator('.chat-rc-line').getAttribute('data-card-key'), `${sugLatestId}:0:1`);
+
+  // Whole-group copy via 更多 menu marks all 3 lines used (已用 3/3)
+  await latestRound.getByRole('button', {name: '轻松口语的整段操作'}).click();
+  await latestRound.getByRole('button', {name: '复制整段外文'}).click();
+  assert.equal(await latestRound.locator('.chat-rc-progress').textContent(), '已用 3/3');
+
+  // Follow-up revision on revision result targets new record at 0/0
+  await revRound1.getByRole('button', {name: '改写第 2 句'}).click();
+  await quoteBar.waitFor();
+  await composer.fill('再精简');
+  await composer.press('Enter');
+  await rightPanel.locator('[data-timeline-kind="revision"]').nth(1).waitFor();
+  const rev1Id = await revRound1.getAttribute('data-suggestion-id');
+  assert.deepEqual(prepareCalls[1].revisionTarget, {suggestionId: rev1Id, optionIndex: 0, lineIndex: 0});
+  assert.deepEqual(commitCalls[1].revisionTarget, {suggestionId: rev1Id, optionIndex: 0, lineIndex: 0});
+
+  // Missing original 404 shows Chinese error and preserves user draft
+  forcePrepare404 = true;
+  await rightPanel.locator('[data-timeline-kind="revision"]').nth(1).getByRole('button', {name: '改写第 2 句'}).click();
+  await composer.fill('保留草稿测试');
+  await composer.press('Enter');
+  await rightPanel.locator('.chat-rp-alert', {hasText: '找不到这条会话中的原回复建议'}).waitFor();
+  assert.equal(await composer.inputValue(), '保留草稿测试');
+  await rightPanel.getByRole('button', {name: '取消引用改写'}).click();
+  await composer.fill('');
+  forcePrepare404 = false;
+
+  // 4. Widths 260 / 312 / 440 / 520px × Light & Dark zero horizontal overflow (including long token)
+  await page.locator('.chat-body').waitFor();
+  for (const width of [260, 312, 440, 520]) {
+    await page.evaluate(w => {
+      document.querySelector('.chat-body')?.style.setProperty('--chat-right-w', `${w}px`);
+    }, width);
+    for (const scheme of ['light', 'dark']) {
+      await page.emulateMedia({colorScheme: scheme});
+      const metrics = await rightPanel.evaluate(el => {
+        const scroll = el.querySelector('.chat-bot-stream');
+        return {
+          width: Math.round(el.getBoundingClientRect().width),
+          panelOverflow: el.scrollWidth - el.clientWidth,
+          scrollOverflow: scroll ? scroll.scrollWidth - scroll.clientWidth : -1,
+          docOverflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+          bg: getComputedStyle(el).backgroundColor,
+        };
+      });
+      assert.ok(Math.abs(metrics.width - width) <= 2, `expected panel width ~${width}px, got ${metrics.width}px`);
+      assert.equal(metrics.panelOverflow, 0, `${width}px (${scheme}) panel horizontal overflow`);
+      assert.equal(metrics.scrollOverflow, 0, `${width}px (${scheme}) stream horizontal overflow`);
+      assert.equal(metrics.docOverflow, 0, `${width}px (${scheme}) document horizontal overflow`);
+    }
+  }
+  await page.emulateMedia({colorScheme: 'light'});
+
+  // 5. Switch to archive (copy-only mode) + thread-switch async response isolation + empty state
+  await page.getByRole('tab', {name: '云端留存'}).click();
+  await page.locator('.chat-thread-item', {hasText: 'Alpha Solar VN'}).click();
+  await rightPanel.locator('.chat-rc-line').first().waitFor();
+  // Copy-only mode has no 填入 button; copy failure must not turn green
+  assert.equal(await rightPanel.getByRole('button', {name: /填入第/}).count(), 0);
+  await page.evaluate(() => {
+    window.__b1CopyFail = true;
+    window.__origExecCommand = document.execCommand;
+    document.execCommand = () => false;
+  });
+  await rightPanel.locator('.chat-rc-content').first().click();
+  await rightPanel.locator('.chat-rc-problem', {hasText: '复制失败，原稿已保留'}).waitFor();
+  assert.equal(await rightPanel.locator('.chat-rc-line.is-used').count(), 0);
+  await page.evaluate(() => {
+    window.__b1CopyFail = false;
+    document.execCommand = window.__origExecCommand;
+  });
+  await rightPanel.locator('.chat-rc-problem').getByRole('button', {name: '重试'}).click();
+  await rightPanel.locator('.chat-rc-line.is-used .chat-rc-mark', {hasText: '已复制'}).waitFor();
+
+  // Start in-flight suggest on Thread A, switch immediately to empty Thread B -> Thread A late response must not leak into Thread B
+  let releaseGate;
+  const gateStarted = new Promise(resolve => {
+    holdPrepareGate = {started: resolve, promise: new Promise(r => { releaseGate = r; })};
+  });
+  await composer.fill('线程A异步隔离测试');
+  await composer.press('Enter');
+  await gateStarted;
+  await page.locator('.chat-thread-item', {hasText: 'Beta Empty Co'}).click();
+  await rightPanel.locator('.gbot-empty').waitFor();
+  releaseGate();
+  await page.waitForTimeout(150);
+  assert.equal(await rightPanel.locator('.chat-rc-line').count(), 0, 'Thread A late response must never leak into Thread B');
+  assert.equal(await rightPanel.locator('.gbot-empty').count(), 1);
 });

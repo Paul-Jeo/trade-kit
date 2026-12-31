@@ -9,6 +9,7 @@ import type {
   ChatSuggestionLine,
   ChatSuggestionOption,
   ChatSuggestionRecord,
+  ChatSuggestionRevisionTarget,
   ChatThread,
 } from '../chat-types.ts';
 import {languageNames, languages} from '../companies.ts';
@@ -20,7 +21,7 @@ import {countCodePoints} from './chat-utils.ts';
 export const MAX_SUGGESTION_INTENT_CODE_POINTS = 1000;
 export const MAX_QUICK_CUSTOMER_NAME_CODE_POINTS = 120;
 export const MAX_QUICK_CUSTOMER_NOTE_LENGTH = 4000;
-export const MAX_RECENT_SUGGESTIONS = 5;
+export const MAX_RECENT_SUGGESTIONS = 20;
 
 export const QUICK_CUSTOMER_LANGUAGE_OPTIONS: ReadonlyArray<{
   code: Language;
@@ -34,6 +35,7 @@ export const QUICK_CUSTOMER_CURRENCY_OPTIONS: ReadonlyArray<{
 
 export interface SuggestionGenerateOptions {
   intentOverride?: string;
+  revisionTarget?: ChatSuggestionRevisionTarget;
   deepMode?: boolean;
   forceTakeover?: boolean;
   provider?: BotProviderId;
@@ -43,7 +45,7 @@ export interface SuggestionGenerateOptions {
   thinkingEnabled?: boolean;
 }
 
-export type SuggestionGeneratingKind = 'standard' | 'deep' | 'takeover';
+export type SuggestionGeneratingKind = 'standard' | 'deep' | 'takeover' | 'revision';
 
 export interface CitationTierPresentation {
   label: string;
@@ -53,8 +55,11 @@ export interface CitationTierPresentation {
 export interface SuggestionDraftState {
   intent: string;
   pendingIntent: string;
+  pendingRevisionTarget: ChatSuggestionRevisionTarget | null;
   failedIntent: string | null;
+  failedRevisionTarget: ChatSuggestionRevisionTarget | null;
   cancelledIntent: string | null;
+  cancelledRevisionTarget: ChatSuggestionRevisionTarget | null;
   version: number;
   generating: boolean;
   generatingKind: SuggestionGeneratingKind | null;
@@ -107,8 +112,11 @@ export interface OrderStagePresentation {
 export const EMPTY_SUGGESTION_DRAFT: Readonly<SuggestionDraftState> = Object.freeze({
   intent: '',
   pendingIntent: '',
+  pendingRevisionTarget: null,
   failedIntent: null,
+  failedRevisionTarget: null,
   cancelledIntent: null,
+  cancelledRevisionTarget: null,
   version: 0,
   generating: false,
   generatingKind: null,
@@ -155,7 +163,7 @@ export function updateSuggestionIntent(
     [threadId]: {
       ...prev,
       intent,
-      ...(keepSeparateError ? {} : {error: '', errorStatus: null, failedIntent: null}),
+      ...(keepSeparateError ? {} : {error: '', errorStatus: null, failedIntent: null, failedRevisionTarget: null}),
     },
   };
 }
@@ -174,7 +182,8 @@ export function restoreSuggestionSnapshot(
       ...prev,
       intent: snapshot,
       cancelledIntent: null,
-      ...(prev.error ? {} : {failedIntent: null}),
+      cancelledRevisionTarget: null,
+      ...(prev.error ? {} : {failedIntent: null, failedRevisionTarget: null}),
     },
   };
 }
@@ -190,6 +199,7 @@ export function dismissSuggestionSnapshot(
     [threadId]: {
       ...prev,
       cancelledIntent: null,
+      cancelledRevisionTarget: null,
     },
   };
 }
@@ -203,13 +213,16 @@ export function startSuggestionGeneration(
   const requestVersion = prev.version + 1;
   const deepMode = Boolean(options.deepMode);
   const forceTakeover = Boolean(options.forceTakeover);
+  const revisionTarget = options.revisionTarget ?? null;
   const hasIntentOverride = options.intentOverride !== undefined;
   const submittedIntent = hasIntentOverride ? options.intentOverride! : prev.intent;
   const generatingKind: SuggestionGeneratingKind = forceTakeover
     ? 'takeover'
-    : deepMode
-      ? 'deep'
-      : 'standard';
+    : revisionTarget
+      ? 'revision'
+      : deepMode
+        ? 'deep'
+        : 'standard';
   return {
     requestVersion,
     store: {
@@ -218,8 +231,11 @@ export function startSuggestionGeneration(
         ...prev,
         intent: hasIntentOverride ? prev.intent : '',
         pendingIntent: submittedIntent,
+        pendingRevisionTarget: revisionTarget,
         failedIntent: null,
+        failedRevisionTarget: null,
         cancelledIntent: null,
+        cancelledRevisionTarget: null,
         version: requestVersion,
         generating: true,
         generatingKind,
@@ -247,7 +263,9 @@ export function cancelSuggestionGeneration(
       ...prev,
       intent: hasNewDraft ? prev.intent : prev.pendingIntent,
       pendingIntent: '',
+      pendingRevisionTarget: null,
       cancelledIntent: hasNewDraft && prev.pendingIntent.trim() ? prev.pendingIntent : null,
+      cancelledRevisionTarget: hasNewDraft && prev.pendingIntent.trim() ? prev.pendingRevisionTarget : null,
       version: prev.version + 1,
       generating: false,
       generatingKind: null,
@@ -271,7 +289,9 @@ export function cancelSuggestionGenerationForVersion(
       ...prev,
       intent: hasNewDraft ? prev.intent : prev.pendingIntent,
       pendingIntent: '',
+      pendingRevisionTarget: null,
       cancelledIntent: hasNewDraft && prev.pendingIntent.trim() ? prev.pendingIntent : null,
+      cancelledRevisionTarget: hasNewDraft && prev.pendingIntent.trim() ? prev.pendingRevisionTarget : null,
       version: prev.version + 1,
       generating: false,
       generatingKind: null,
@@ -304,8 +324,11 @@ export function finishSuggestionGenerationSuccess(
     [threadId]: {
       ...prev,
       pendingIntent: '',
+      pendingRevisionTarget: null,
       failedIntent: null,
+      failedRevisionTarget: null,
       cancelledIntent: null,
+      cancelledRevisionTarget: null,
       generating: false,
       generatingKind: null,
       lastDeepMode: false,
@@ -344,8 +367,11 @@ export function finishSuggestionGenerationError(
       ...prev,
       intent: hasNewDraft ? prev.intent : prev.pendingIntent,
       pendingIntent: '',
+      pendingRevisionTarget: null,
       failedIntent: prev.pendingIntent,
+      failedRevisionTarget: prev.pendingRevisionTarget,
       cancelledIntent: null,
+      cancelledRevisionTarget: null,
       generating: false,
       generatingKind: null,
       activeRequestVersion: null,
@@ -570,6 +596,20 @@ export function shouldApplyCustomerContextResponse({
   return !aborted && requestEpoch === currentEpoch && requestThreadId === currentThreadId;
 }
 
+function retainRecentAndReferencedSuggestions(
+  sorted: readonly ChatSuggestionRecord[],
+): ChatSuggestionRecord[] {
+  const head = sorted.slice(0, MAX_RECENT_SUGGESTIONS);
+  const keptIds = new Set(head.map(item => item.id));
+  const referencedIds = new Set<string>();
+  for (const item of head) {
+    const sourceId = item.metadata?.revisionOf?.suggestionId;
+    if (sourceId && !keptIds.has(sourceId)) referencedIds.add(sourceId);
+  }
+  if (referencedIds.size === 0) return head;
+  return sorted.filter(item => keptIds.has(item.id) || referencedIds.has(item.id));
+}
+
 export function reconcileCustomerContextSnapshot(
   fetched: ChatCustomerContextResponse,
   options: {
@@ -601,15 +641,15 @@ export function reconcileCustomerContextSnapshot(
     }
   }
 
-  const recentSuggestions = [...mergedById.values()]
+  const sorted = [...mergedById.values()]
     .sort((a, b) => {
       const timeCmp = b.record.createdAt.localeCompare(a.record.createdAt);
       if (timeCmp !== 0) return timeCmp;
       if (b.writeVersion !== a.writeVersion) return b.writeVersion - a.writeVersion;
       return b.record.id.localeCompare(a.record.id);
     })
-    .slice(0, MAX_RECENT_SUGGESTIONS)
     .map(entry => entry.record);
+  const recentSuggestions = retainRecentAndReferencedSuggestions(sorted);
 
   return {
     customerStale,
@@ -628,7 +668,7 @@ export function upsertRecentSuggestion(
   if (existingIndex >= 0) {
     return recentSuggestions.map(item => (item.id === record.id ? record : item));
   }
-  return [record, ...recentSuggestions].slice(0, MAX_RECENT_SUGGESTIONS);
+  return retainRecentAndReferencedSuggestions([record, ...recentSuggestions]);
 }
 
 export function applyAdoptedSuggestion(
@@ -826,6 +866,7 @@ export function resolveOptionForeignText(
 export function suggestionGeneratingLabel(
   kind: SuggestionGeneratingKind | null | undefined,
 ): string {
+  if (kind === 'revision') return '改写中…';
   if (kind === 'deep') return '深度分析中…';
   if (kind === 'takeover') return '正在接手起草…';
   return '生成中…';

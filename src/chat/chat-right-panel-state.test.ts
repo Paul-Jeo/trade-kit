@@ -590,13 +590,39 @@ test('adoption syncs recentSuggestions history up to limit', () => {
   list = applyAdoptedSuggestion(list, adoptedFirst);
   assert.equal(list.find(item => item.id === 'sug-1')?.adoptedIndex, 1);
 
-  for (let i = 3; i <= 8; i += 1) {
+  for (let i = 3; i <= MAX_RECENT_SUGGESTIONS + 3; i += 1) {
     list = upsertRecentSuggestion(
       list,
-      makeSuggestion({id: `sug-${i}`, createdAt: `2026-12-17T0${i}:00:00Z`}),
+      makeSuggestion({
+        id: `sug-${i}`,
+        createdAt: `2026-12-17T${String(i).padStart(2, '0')}:00:00Z`,
+      }),
     );
   }
   assert.equal(list.length, MAX_RECENT_SUGGESTIONS);
+
+  // A revision pointing to an older original outside the latest 20 rounds preserves that original.
+  const ancientOriginal = makeSuggestion({
+    id: 'sug-ancient',
+    createdAt: '2026-12-01T00:00:00Z',
+  });
+  const latestRevision = makeSuggestion({
+    id: 'sug-rev-latest',
+    createdAt: '2026-12-31T23:59:59Z',
+    metadata: {
+      revisionOf: {
+        suggestionId: ancientOriginal.id,
+        optionIndex: 0,
+        lineIndex: 0,
+        strategy: '稳健报盘',
+        foreignText: 'Old line',
+        chineseMeaning: '旧句',
+      },
+    },
+  });
+  const withRef = upsertRecentSuggestion([...list, ancientOriginal], latestRevision);
+  assert.equal(withRef.some(item => item.id === ancientOriginal.id), true);
+  assert.equal(withRef.some(item => item.id === latestRevision.id), true);
 });
 
 test('chat-client PR 3 methods handle AbortSignal, write versions, 409 status, and 401 session clear', async () => {
@@ -1197,4 +1223,67 @@ test('KB suggestion metadata helpers format citations, blocked takeover, assets,
   };
   assert.deepEqual(resolveSuggestionLines(legacyOption), []);
   assert.equal(resolveOptionForeignText(legacyOption), 'Hello there.');
+});
+
+test('revisionTarget persists across error/cancel snapshots and forwards through generateChatSuggestions', async () => {
+  const revisionTarget = {suggestionId: '00000000-0000-4000-8000-000000000101', optionIndex: 0, lineIndex: 1};
+  let store: SuggestionDraftStore = {};
+  store = updateSuggestionIntent(store, 'thr-rev', '再短一点');
+
+  const started = startSuggestionGeneration(store, 'thr-rev', {revisionTarget});
+  store = started.store;
+  let draft = getSuggestionDraft(store, 'thr-rev');
+  assert.equal(draft.generatingKind, 'revision');
+  assert.equal(suggestionGeneratingLabel(draft.generatingKind), '改写中…');
+  assert.deepEqual(draft.pendingRevisionTarget, revisionTarget);
+
+  store = finishSuggestionGenerationError(store, {
+    threadId: 'thr-rev',
+    activeThreadId: 'thr-rev',
+    requestVersion: started.requestVersion,
+    error: '找不到这条会话中的原回复建议',
+    errorStatus: 404,
+  });
+  draft = getSuggestionDraft(store, 'thr-rev');
+  assert.equal(draft.intent, '再短一点');
+  assert.equal(draft.failedIntent, '再短一点');
+  assert.deepEqual(draft.failedRevisionTarget, revisionTarget);
+
+  const retry = startSuggestionGeneration(store, 'thr-rev', {
+    intentOverride: draft.failedIntent ?? '',
+    revisionTarget: draft.failedRevisionTarget ?? undefined,
+  });
+  store = finishSuggestionGenerationSuccess(retry.store, {
+    threadId: 'thr-rev',
+    activeThreadId: 'thr-rev',
+    requestVersion: retry.requestVersion,
+    suggestion: makeSuggestion({id: 'sug-rev-ok', threadId: 'thr-rev'}),
+  });
+  draft = getSuggestionDraft(store, 'thr-rev');
+  assert.equal(draft.pendingRevisionTarget, null);
+  assert.equal(draft.failedRevisionTarget, null);
+
+  const originalFetch = globalThis.fetch;
+  const scope = 'rev-user:member';
+  syncChatSessionScope(scope);
+  let capturedBody: Record<string, unknown> | null = null;
+  try {
+    globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+      capturedBody = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+      return new Response(JSON.stringify({suggestion: makeSuggestion({id: 'sug-rev-direct', threadId: 'thr-rev'})}), {
+        status: 200,
+        headers: {'Content-Type': 'application/json'},
+      });
+    }) as typeof fetch;
+
+    await generateChatSuggestions(
+      {threadId: 'thr-rev', userIntent: '再短一点', revisionTarget},
+      {scopeKey: scope},
+    );
+    assert.deepEqual(capturedBody?.['revisionTarget'], revisionTarget);
+    assert.equal(capturedBody?.['userIntent'], '再短一点');
+  } finally {
+    globalThis.fetch = originalFetch;
+    clearChatSessionState();
+  }
 });

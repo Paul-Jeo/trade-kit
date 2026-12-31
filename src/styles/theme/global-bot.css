@@ -690,37 +690,11 @@
   padding: 10px 12px;
 }
 
-.chat-bot-turns {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-  min-width: 0;
-}
-
 .chat-bot-turn {
   display: flex;
   flex-direction: column;
   gap: 6px;
   min-width: 0;
-}
-
-.chat-bot-user-bubble {
-  align-self: flex-end;
-  max-width: 88%;
-  padding: 7px 10px;
-  border-radius: var(--r-md);
-  background: var(--surface-2);
-  color: var(--ink);
-  font-size: 12px;
-  line-height: 1.45;
-  word-break: break-word;
-  overflow-wrap: anywhere;
-}
-
-.chat-bot-user-bubble.is-trigger {
-  background: var(--bg);
-  color: var(--ink-2);
-  border: 1px solid var(--sep);
 }
 
 .chat-bot-gen-block {
@@ -776,18 +750,6 @@
   font-size: 11px;
   color: var(--muted);
   white-space: nowrap;
-}
-
-.chat-bot-messages {
-  margin-top: 10px;
-  padding-top: 10px;
-  border-top: 1px solid var(--sep);
-}
-
-.chat-bot-messages:first-child {
-  margin-top: 0;
-  padding-top: 0;
-  border-top: 0;
 }
 
 .chat-rp-dock {

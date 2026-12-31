@@ -5,14 +5,13 @@ import {
   CaretUp,
   LinkBreak,
   LinkSimple,
-  Plus,
   Stop,
-  Trash,
 } from '@phosphor-icons/react';
 import type {DesktopActiveChat} from '../chat-desktop-bridge';
 import type {
   ChatPlatform,
   ChatSuggestionRecord,
+  ChatSuggestionRevision,
   ChatThread,
 } from '../chat-types';
 import {BotMarkdown} from '../shared/BotMarkdown';
@@ -24,16 +23,25 @@ import {
   pickActiveAccount,
 } from '../shared/ProviderModelPicker';
 import {Btn, isImeComposing} from '../shared/ui';
+import {ChatBotTimeline} from './ChatBotTimeline';
 import {ChatFilingStatusBar} from './ChatFilingStatusBar';
-import {ChatSuggestionResultBlock} from './ChatSuggestionResultBlock';
+import {ChatQuickRepliesPopover} from './ChatQuickRepliesPopover';
 import type {ChatFilingViewModel} from './chat-filing-state';
+import type {ChatQuickReply, ChatWorkbenchPrefs} from './chat-prefs';
 import {
-  MAX_QUICK_REPLIES,
-  MAX_QUICK_REPLY_CONTENT_LENGTH,
-  MAX_QUICK_REPLY_TITLE_LENGTH,
-  type ChatQuickReply,
-  type ChatWorkbenchPrefs,
-} from './chat-prefs';
+  buildBotTimelineItems,
+  buildRevisionQuoteFromCard,
+  formatTimelineClock,
+  lineUsageKey,
+  optionGroupKey,
+  resolveActiveRevisionQuote,
+  resolveLatestSuggestionId,
+  resolveRevisionDisplayNumber,
+  toApiRevisionTarget,
+  type ReplyCardInlineFailure,
+  type RevisionQuoteTarget,
+  type UsedReplyLinesMap,
+} from './chat-reply-cards-state';
 import {
   MAX_SUGGESTION_INTENT_CODE_POINTS,
   suggestionGeneratingLabel,
@@ -68,9 +76,11 @@ export function ChatBotTab({
   canFillQuickReplyTarget,
   usePrimaryGenerateBtn,
   activeFill,
-  copiedKey,
   copiedFieldKey,
-  usedLineKeys,
+  usedLinesByKey,
+  justUsedKey,
+  inlineActionFailure,
+  liveAnnouncement,
   chatPrefs,
   quickReplyError,
   addingReply,
@@ -86,6 +96,7 @@ export function ChatBotTab({
   onCopyField,
   onCopyOption,
   onFillOption,
+  onRetryInlineAction,
   onIntentChange,
   onRestoreSuggestionSnapshot,
   onDismissSuggestionSnapshot,
@@ -113,9 +124,11 @@ export function ChatBotTab({
   canFillQuickReplyTarget: boolean;
   usePrimaryGenerateBtn: boolean;
   activeFill: {kind: 'suggestion' | 'quickReply'; key: string} | null;
-  copiedKey: string;
   copiedFieldKey: string;
-  usedLineKeys: ReadonlySet<string>;
+  usedLinesByKey: UsedReplyLinesMap;
+  justUsedKey: string;
+  inlineActionFailure: ReplyCardInlineFailure | null;
+  liveAnnouncement: string;
   chatPrefs: ChatWorkbenchPrefs;
   quickReplyError: string;
   addingReply: boolean;
@@ -129,8 +142,9 @@ export function ChatBotTab({
   onDeleteQuickReply: (id: string) => void;
   onFillReply: (reply: ChatQuickReply) => void;
   onCopyField: (fieldKey: string, text: string, label: string) => void;
-  onCopyOption: (record: ChatSuggestionRecord, index: number, text: string, lineIdx?: number) => void;
-  onFillOption: (record: ChatSuggestionRecord, index: number, text: string, lineIdx?: number) => void;
+  onCopyOption: (record: ChatSuggestionRecord, index: number, text: string, lineIdx: number | 'all') => void;
+  onFillOption: (record: ChatSuggestionRecord, index: number, text: string, lineIdx: number | 'all') => void;
+  onRetryInlineAction: (failure: ReplyCardInlineFailure) => void;
   onIntentChange: (threadId: string, intent: string) => void;
   onRestoreSuggestionSnapshot: (threadId: string) => void;
   onDismissSuggestionSnapshot: (threadId: string) => void;
@@ -145,16 +159,30 @@ export function ChatBotTab({
   const globalBot = useGlobalBot();
   const [mode, setMode] = useState<ChatBotInputMode>('suggest');
   const [qrOpen, setQrOpen] = useState(false);
+  const [expandedRoundsById, setExpandedRoundsById] = useState<Record<string, boolean>>({});
+  const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({});
+  const [activeDeckByGroup, setActiveDeckByGroup] = useState<Record<string, number>>({});
+  const [openMoreGroupKey, setOpenMoreGroupKey] = useState('');
+  const [revisionQuoteByScope, setRevisionQuoteByScope] = useState<Record<string, RevisionQuoteTarget | null>>({});
+  const [localLiveStatus, setLocalLiveStatus] = useState('');
+
+  const paneRef = useRef<HTMLDivElement | null>(null);
   const qrPopoverRef = useRef<HTMLDivElement | null>(null);
   const qrTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const composerRef = useRef<HTMLTextAreaElement | null>(null);
   const feedEndRef = useRef<HTMLDivElement | null>(null);
+  const pendingFocusRef = useRef<{selector: string; scroll: boolean} | null>(null);
+  const prevLatestSugIdRef = useRef<string | null>(null);
 
   const threadId = thread?.id ?? null;
+  const threadAccountId = thread?.waAccountId ?? '';
   const baseScopeKey = threadId ? `chat:${threadId}` : 'page:chat';
   const detached = globalBot.isDetached(baseScopeKey);
   const boundToThread = Boolean(threadId) && !detached;
   const activeScopeKey = boundToThread ? baseScopeKey : null;
   const storageScopeKey = boundToThread ? baseScopeKey : '__chat_detached__';
+  const isolatedQuoteScopeKey =
+    boundToThread && threadId ? `${globalBot.sessionKey}:${threadAccountId}:${threadId}` : null;
 
   const activeChat = globalBot.resolveChatForScope(activeScopeKey);
   const activeBotMessages = activeChat ? (globalBot.messagesByChat[activeChat.id] ?? []) : [];
@@ -176,9 +204,24 @@ export function ChatBotTab({
     [providerSummary],
   );
 
-  const chronologicalSuggestions = useMemo(
-    () => [...recentSuggestions].reverse(),
-    [recentSuggestions],
+  const suggestionsById = useMemo(() => {
+    const map = new Map<string, ChatSuggestionRecord>();
+    for (const item of recentSuggestions) map.set(item.id, item);
+    return map;
+  }, [recentSuggestions]);
+
+  const timelineItems = useMemo(
+    () => buildBotTimelineItems(boundToThread ? recentSuggestions : [], activeBotMessages),
+    [boundToThread, recentSuggestions, activeBotMessages],
+  );
+  const latestSuggestionId = useMemo(
+    () => resolveLatestSuggestionId(timelineItems),
+    [timelineItems],
+  );
+
+  const activeRevisionQuote = useMemo(
+    () => resolveActiveRevisionQuote(revisionQuoteByScope, isolatedQuoteScopeKey, threadId),
+    [revisionQuoteByScope, isolatedQuoteScopeKey, threadId],
   );
 
   useEffect(() => {
@@ -195,7 +238,70 @@ export function ChatBotTab({
 
   useEffect(() => {
     setQrOpen(false);
-  }, [threadId]);
+    setExpandedRoundsById({});
+    setCollapsedGroups({});
+    setActiveDeckByGroup({});
+    setOpenMoreGroupKey('');
+    setLocalLiveStatus('');
+    prevLatestSugIdRef.current = null;
+  }, [threadId, threadAccountId, globalBot.sessionKey]);
+
+  useEffect(() => {
+    setRevisionQuoteByScope({});
+  }, [globalBot.sessionKey]);
+
+  useEffect(() => {
+    if (!latestSuggestionId) {
+      prevLatestSugIdRef.current = null;
+      return;
+    }
+    const prevLatest = prevLatestSugIdRef.current;
+    prevLatestSugIdRef.current = latestSuggestionId;
+    if (prevLatest && prevLatest !== latestSuggestionId) {
+      const latestRecord = suggestionsById.get(latestSuggestionId);
+      if (latestRecord?.metadata?.revisionOf && isolatedQuoteScopeKey) {
+        const revOf = latestRecord.metadata.revisionOf;
+        setRevisionQuoteByScope(prev => {
+          const cur = prev[isolatedQuoteScopeKey];
+          if (
+            cur &&
+            cur.suggestionId === revOf.suggestionId &&
+            cur.optionIndex === revOf.optionIndex &&
+            cur.lineIndex === (revOf.lineIndex ?? 0)
+          ) {
+            return {...prev, [isolatedQuoteScopeKey]: null};
+          }
+          return prev;
+        });
+        const displayNum = resolveRevisionDisplayNumber(latestRecord, suggestionsById);
+        setLocalLiveStatus(`已改写第 ${displayNum} 句，原句保留。`);
+        pendingFocusRef.current = {
+          selector: `[data-card-key="${lineUsageKey(latestRecord.id, 0, 0)}"]`,
+          scroll: true,
+        };
+      }
+      setExpandedRoundsById(prev => {
+        if (!Object.hasOwn(prev, prevLatest)) return prev;
+        const next = {...prev};
+        delete next[prevLatest];
+        return next;
+      });
+    }
+  }, [latestSuggestionId, suggestionsById, isolatedQuoteScopeKey]);
+
+  useEffect(() => {
+    const task = pendingFocusRef.current;
+    if (!task) return;
+    pendingFocusRef.current = null;
+    const root = paneRef.current;
+    if (!root) return;
+    const el = root.querySelector<HTMLElement>(task.selector);
+    if (!el) return;
+    if (task.scroll) {
+      el.scrollIntoView({block: 'nearest'});
+    }
+    el.focus({preventScroll: true});
+  });
 
   useEffect(() => {
     if (!qrOpen) return;
@@ -216,20 +322,40 @@ export function ChatBotTab({
   }, [qrOpen]);
 
   useEffect(() => {
-    if (
-      chronologicalSuggestions.length > 0 ||
-      suggestionDraft.generating ||
-      activeBotMessages.length > 0 ||
-      runningTurn
-    ) {
+    if (!openMoreGroupKey) return;
+    const onClickOutside = (event: MouseEvent) => {
+      const target = event.target as HTMLElement | null;
+      if (target?.closest(`[data-more-menu="${openMoreGroupKey}"]`)) return;
+      setOpenMoreGroupKey('');
+    };
+    const onFocusIn = (event: FocusEvent) => {
+      const target = event.target as HTMLElement | null;
+      if (target?.closest(`[data-more-menu="${openMoreGroupKey}"]`)) return;
+      setOpenMoreGroupKey('');
+    };
+    const onKeyDown = (event: globalThis.KeyboardEvent) => {
+      if (event.isComposing || event.keyCode === 229) return;
+      if (event.key === 'Escape') {
+        const triggerKey = openMoreGroupKey;
+        setOpenMoreGroupKey('');
+        pendingFocusRef.current = {selector: `[data-more-trigger="${triggerKey}"]`, scroll: false};
+      }
+    };
+    document.addEventListener('click', onClickOutside, true);
+    document.addEventListener('focusin', onFocusIn);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('click', onClickOutside, true);
+      document.removeEventListener('focusin', onFocusIn);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [openMoreGroupKey]);
+
+  useEffect(() => {
+    if (timelineItems.length > 0 || suggestionDraft.generating || runningTurn) {
       feedEndRef.current?.scrollIntoView({block: 'end'});
     }
-  }, [
-    chronologicalSuggestions.length,
-    suggestionDraft.generating,
-    activeBotMessages.length,
-    runningTurn?.streamText,
-  ]);
+  }, [timelineItems.length, suggestionDraft.generating, runningTurn?.streamText]);
 
   const intentCodePoints = countCodePoints(suggestionDraft.intent);
   const intentOverLimit = intentCodePoints > MAX_SUGGESTION_INTENT_CODE_POINTS;
@@ -237,7 +363,12 @@ export function ChatBotTab({
   const bindingBlocked = refreshingBinding || Boolean(bindingRefreshError);
   const canTriggerCardAction =
     Boolean(threadId) && boundToThread && !suggestionDraft.generating && !bindingBlocked;
-  const canGenerate = canTriggerCardAction && !intentOverLimit;
+  const isEffectiveChatMode = mode === 'chat' || !boundToThread;
+  const isRevisionMode = !isEffectiveChatMode && Boolean(activeRevisionQuote);
+  const canGenerate =
+    canTriggerCardAction &&
+    !intentOverLimit &&
+    (!isRevisionMode || Boolean(suggestionDraft.intent.trim()));
 
   function triggerGenerate(extra: SuggestionGenerateOptions = {}) {
     if (!threadId) return;
@@ -249,6 +380,15 @@ export function ChatBotTab({
       thinkingEnabled: effectiveModel.thinkingEnabled,
       ...extra,
     });
+  }
+
+  function triggerSuggestOrRevisionSubmit() {
+    if (!canGenerate) return;
+    if (activeRevisionQuote) {
+      triggerGenerate({revisionTarget: toApiRevisionTarget(activeRevisionQuote)});
+    } else {
+      triggerGenerate();
+    }
   }
 
   function triggerBotChatSend() {
@@ -267,7 +407,6 @@ export function ChatBotTab({
     });
   }
 
-  const isEffectiveChatMode = mode === 'chat' || !boundToThread;
   const isGeneratingCurrent = isEffectiveChatMode ? Boolean(runningTurn) : suggestionDraft.generating;
   const inputValue = isEffectiveChatMode ? chatDraft : suggestionDraft.intent;
   const generatingLabel = suggestionGeneratingLabel(suggestionDraft.generatingKind);
@@ -280,18 +419,36 @@ export function ChatBotTab({
     }
   }
 
+  function cancelActiveRevisionQuote(restoreFocus = false) {
+    if (!isolatedQuoteScopeKey || !activeRevisionQuote) return;
+    const targetCardKey = lineUsageKey(
+      activeRevisionQuote.suggestionId,
+      activeRevisionQuote.optionIndex,
+      activeRevisionQuote.lineIndex,
+    );
+    setRevisionQuoteByScope(prev => ({...prev, [isolatedQuoteScopeKey]: null}));
+    if (restoreFocus) {
+      pendingFocusRef.current = {selector: `[data-quote-trigger="${targetCardKey}"]`, scroll: false};
+    }
+  }
+
   function handleComposerKeyDown(e: KeyboardEvent<HTMLTextAreaElement>) {
     if (isImeComposing(e)) return;
+    if (e.key === 'Escape' && isRevisionMode && !suggestionDraft.generating) {
+      e.preventDefault();
+      cancelActiveRevisionQuote(true);
+      return;
+    }
     if (e.key === 'Enter' && !e.shiftKey && !e.altKey) {
       e.preventDefault();
       if (isEffectiveChatMode) triggerBotChatSend();
-      else if (canGenerate) triggerGenerate();
+      else triggerSuggestOrRevisionSubmit();
     }
   }
 
   function handlePrimarySubmit() {
     if (isEffectiveChatMode) triggerBotChatSend();
-    else if (canGenerate) triggerGenerate();
+    else triggerSuggestOrRevisionSubmit();
   }
 
   function handleCancelCurrent() {
@@ -299,6 +456,59 @@ export function ChatBotTab({
       if (runningTurn) void globalBot.cancelScopedTurn(runningTurn.chatId);
     } else if (threadId) {
       onCancelGenerate(threadId);
+    }
+  }
+
+  function handleQuoteLine(record: ChatSuggestionRecord, optionIndex: number, lineIndex: number) {
+    if (!threadId || !isolatedQuoteScopeKey || suggestionDraft.generating) return;
+    const quote = buildRevisionQuoteFromCard({
+      threadId,
+      record,
+      optionIndex,
+      lineIndex,
+      byId: suggestionsById,
+    });
+    if (!quote) return;
+    setOpenMoreGroupKey('');
+    setMode('suggest');
+    setRevisionQuoteByScope(prev => ({...prev, [isolatedQuoteScopeKey]: quote}));
+    requestAnimationFrame(() => {
+      composerRef.current?.focus();
+    });
+  }
+
+  function handleJumpToRevisionSource(revisionOf: ChatSuggestionRevision) {
+    const sourceRecord = suggestionsById.get(revisionOf.suggestionId);
+    if (!sourceRecord) return;
+    const optIdx = revisionOf.optionIndex;
+    const lnIdx = revisionOf.lineIndex ?? 0;
+    const gKey = optionGroupKey(sourceRecord.id, optIdx);
+    const cardKey = lineUsageKey(sourceRecord.id, optIdx, lnIdx);
+    setOpenMoreGroupKey('');
+    setExpandedRoundsById(prev => ({...prev, [sourceRecord.id]: true}));
+    setCollapsedGroups(prev => ({...prev, [gKey]: false}));
+    setActiveDeckByGroup(prev => ({...prev, [gKey]: lnIdx}));
+    pendingFocusRef.current = {selector: `[data-card-key="${cardKey}"]`, scroll: true};
+  }
+
+  function handleToggleGroup(groupKey: string) {
+    setOpenMoreGroupKey('');
+    setCollapsedGroups(prev => ({...prev, [groupKey]: !prev[groupKey]}));
+  }
+
+  function handleSelectDeckIndex(groupKey: string, nextIndex: number, focusSelector?: string) {
+    setOpenMoreGroupKey('');
+    setActiveDeckByGroup(prev => ({...prev, [groupKey]: nextIndex}));
+    if (focusSelector) {
+      pendingFocusRef.current = {selector: focusSelector, scroll: true};
+    }
+  }
+
+  function handleToggleMoreMenu(groupKey: string) {
+    const next = openMoreGroupKey === groupKey ? '' : groupKey;
+    setOpenMoreGroupKey(next);
+    if (next) {
+      pendingFocusRef.current = {selector: `[data-more-menu="${next}"] .chat-rc-menu-list button`, scroll: false};
     }
   }
 
@@ -335,12 +545,26 @@ export function ChatBotTab({
   );
 
   const hasAnyStreamItems =
-    (boundToThread && (chronologicalSuggestions.length > 0 || suggestionDraft.generating)) ||
-    activeBotMessages.length > 0 ||
+    timelineItems.length > 0 ||
+    (boundToThread && suggestionDraft.generating) ||
     Boolean(runningTurn);
 
+  const botDisplayName = globalBot.activeBot?.name ?? 'Bot';
+
+  function formatQuoteBarSummary(quote: RevisionQuoteTarget): string {
+    const sourceTime = formatTimelineClock(quote.sourceCreatedAt);
+    const prefix = sourceTime
+      ? `引用 ${sourceTime} 的第 ${quote.displayNumber} 句`
+      : `引用原第 ${quote.displayNumber} 句`;
+    return `${prefix} · ${quote.foreignText}`;
+  }
+
   return (
-    <div className="chat-bot-pane" data-chat-scope-key={storageScopeKey}>
+    <div ref={paneRef} className="chat-bot-pane" data-chat-scope-key={storageScopeKey}>
+      <output className="sr-only" role="status" aria-live="polite">
+        {liveAnnouncement || localLiveStatus}
+      </output>
+
       {showBotFilingStrip && filingViewModel && (
         <div className="chat-bot-filing-wrap">
           <ChatFilingStatusBar
@@ -404,6 +628,9 @@ export function ChatBotTab({
                       ...(suggestionDraft.failedIntent !== null
                         ? {intentOverride: suggestionDraft.failedIntent}
                         : {}),
+                      ...(suggestionDraft.failedRevisionTarget
+                        ? {revisionTarget: suggestionDraft.failedRevisionTarget}
+                        : {}),
                       deepMode: suggestionDraft.lastDeepMode || undefined,
                       forceTakeover: suggestionDraft.lastForceTakeover || undefined,
                     })
@@ -429,6 +656,9 @@ export function ChatBotTab({
                   onClick={() =>
                     triggerGenerate({
                       intentOverride: suggestionDraft.cancelledIntent ?? '',
+                      ...(suggestionDraft.cancelledRevisionTarget
+                        ? {revisionTarget: suggestionDraft.cancelledRevisionTarget}
+                        : {}),
                       deepMode: suggestionDraft.lastDeepMode || undefined,
                       forceTakeover: suggestionDraft.lastForceTakeover || undefined,
                     })
@@ -448,42 +678,43 @@ export function ChatBotTab({
             </div>
           )}
 
-          {boundToThread && chronologicalSuggestions.length > 0 && (
-            <div className="chat-bot-turns" aria-live="polite">
-              {chronologicalSuggestions.map(record => {
-                const customIntent = record.userIntent.trim();
-                const userLabel =
-                  customIntent ||
-                  (record.metadata?.metrics?.deepMode ? '深度策略重拟' : '生成双语回复建议');
-                return (
-                  <div key={record.id} className="chat-bot-turn">
-                    <div className={`chat-bot-user-bubble${customIntent ? '' : ' is-trigger'}`}>
-                      {userLabel}
-                    </div>
-                    <ChatSuggestionResultBlock
-                      visibleSuggestion={record}
-                      canGenerate={canTriggerCardAction}
-                      canShowFillAction={canShowFillAction}
-                      canFillQuickReplyTarget={canFillQuickReplyTarget}
-                      usePrimaryGenerateBtn={usePrimaryGenerateBtn}
-                      activeFill={activeFill}
-                      copiedKey={copiedKey}
-                      copiedFieldKey={copiedFieldKey}
-                      usedLineKeys={usedLineKeys}
-                      onTriggerGenerate={triggerGenerate}
-                      onCopyField={onCopyField}
-                      onCopyOption={onCopyOption}
-                      onFillOption={onFillOption}
-                    />
-                  </div>
-                );
-              })}
-            </div>
+          {timelineItems.length > 0 && (
+            <ChatBotTimeline
+              timelineItems={timelineItems}
+              latestSuggestionId={latestSuggestionId}
+              suggestionsById={suggestionsById}
+              botDisplayName={botDisplayName}
+              expandedRoundsById={expandedRoundsById}
+              collapsedGroups={collapsedGroups}
+              activeDeckByGroup={activeDeckByGroup}
+              openMoreGroupKey={openMoreGroupKey}
+              canTriggerCardAction={canTriggerCardAction}
+              isGenerating={suggestionDraft.generating}
+              canShowFillAction={canShowFillAction}
+              canFillQuickReplyTarget={canFillQuickReplyTarget}
+              usePrimaryGenerateBtn={usePrimaryGenerateBtn}
+              activeFill={activeFill}
+              copiedFieldKey={copiedFieldKey}
+              usedLinesByKey={usedLinesByKey}
+              justUsedKey={justUsedKey}
+              inlineActionFailure={inlineActionFailure}
+              onToggleRound={(sid, next) => setExpandedRoundsById(prev => ({...prev, [sid]: next}))}
+              onToggleGroup={handleToggleGroup}
+              onSelectDeckIndex={handleSelectDeckIndex}
+              onToggleMoreMenu={handleToggleMoreMenu}
+              onQuoteLine={handleQuoteLine}
+              onJumpToRevisionSource={handleJumpToRevisionSource}
+              onTriggerGenerate={triggerGenerate}
+              onCopyField={onCopyField}
+              onCopyOption={onCopyOption}
+              onFillOption={onFillOption}
+              onRetryInlineAction={onRetryInlineAction}
+            />
           )}
 
           {boundToThread && suggestionDraft.generating && (
-            <div className="chat-bot-turn is-generating">
-              <div className={`chat-bot-user-bubble${pendingBubbleIsTrigger ? ' is-trigger' : ''}`}>
+            <section className="chat-rc-exchange chat-bot-turn is-generating">
+              <div className={`chat-rc-bubble${pendingBubbleIsTrigger ? ' is-trigger' : ''}`}>
                 {pendingBubbleText}
               </div>
               <div className="chat-bot-gen-block" role="status" aria-live="polite">
@@ -501,39 +732,23 @@ export function ChatBotTab({
                   停止
                 </button>
               </div>
-            </div>
+            </section>
           )}
 
-          {(activeBotMessages.length > 0 || runningTurn) && (
-            <div className="gbot-feed chat-bot-messages">
-              {activeBotMessages.map(msg => (
-                <div
-                  key={msg.id}
-                  className={`gbot-msg is-${msg.role}${msg.status === 'error' ? ' is-error' : ''}`}
-                >
-                  {msg.role === 'user' ? (
-                    <div className="gbot-msg-user pre-wrap">{msg.content}</div>
-                  ) : (
-                    <div className="gbot-msg-assistant">
-                      <div className="gbot-msg-head">
-                        <span>{globalBot.activeBot?.name ?? 'Vela Bot'}</span>
-                        <time className="bot-tabular">{msg.createdAt.slice(11, 16)}</time>
-                      </div>
-                      <BotMarkdown content={msg.content}/>
-                    </div>
-                  )}
+          {runningTurn && (
+            <section className="chat-rc-exchange">
+              <div className="gbot-msg is-assistant is-running" role="status">
+                <div className="chat-rc-who">
+                  <strong>{botDisplayName}</strong>
+                  <span>{runningTurn.status}</span>
                 </div>
-              ))}
-              {runningTurn && (
-                <div className="gbot-msg is-assistant is-running" role="status">
-                  <div className="gbot-msg-head">
-                    <span>{globalBot.activeBot?.name ?? 'Vela Bot'}</span>
-                    <span>{runningTurn.status}</span>
+                {runningTurn.streamText && (
+                  <div className="chat-rc-bot-text">
+                    <BotMarkdown content={runningTurn.streamText}/>
                   </div>
-                  {runningTurn.streamText && <BotMarkdown content={runningTurn.streamText}/>}
-                </div>
-              )}
-            </div>
+                )}
+              </div>
+            </section>
           )}
 
           {!hasAnyStreamItems && (
@@ -557,130 +772,27 @@ export function ChatBotTab({
 
       <div className="chat-rp-dock">
         {qrOpen && (
-          <div
-            ref={qrPopoverRef}
-            className="chat-qr-popover"
-            role="dialog"
-            aria-label="快捷话术"
-          >
-            <div className="chat-qr-popover-head">
-              <strong>快捷话术</strong>
-              <span className="chat-rp-subcount">{chatPrefs.quickReplies.length} 条</span>
-            </div>
-            {quickReplyError && (
-              <div className="chat-rp-alert" role="alert">
-                <span>{quickReplyError}</span>
-              </div>
-            )}
-            <div className="chat-qr-popover-list">
-              {chatPrefs.quickReplies.length === 0 ? (
-                <p className="chat-rp-empty-line">暂无快捷话术</p>
-              ) : (
-                <ul className="chat-rp-qr-list">
-                  {chatPrefs.quickReplies.map(reply => {
-                    const copied = copiedFieldKey === `qr:${reply.id}`;
-                    const filling = activeFill?.kind === 'quickReply' && activeFill.key === reply.id;
-                    return (
-                      <li key={reply.id} className="chat-rp-qr-item">
-                        <div className="chat-rp-qr-top">
-                          <strong className="chat-rp-qr-title" title={reply.title}>{reply.title}</strong>
-                          <div className="chat-rp-qr-actions">
-                            {canShowFillAction && (
-                              <button
-                                type="button"
-                                className="chat-rp-mini-btn"
-                                disabled={Boolean(activeFill) || !canFillQuickReplyTarget}
-                                title={!canFillQuickReplyTarget ? `请先在左侧选择 ${platformLabel} 对话` : undefined}
-                                onClick={() => onFillReply(reply)}
-                              >
-                                {filling ? '填入中…' : '填入'}
-                              </button>
-                            )}
-                            <button
-                              type="button"
-                              className="chat-rp-mini-btn"
-                              onClick={() => onCopyField(`qr:${reply.id}`, reply.content, '话术')}
-                            >
-                              {copied ? '已复制' : '复制'}
-                            </button>
-                            <button
-                              type="button"
-                              className="icon-btn chat-rp-qr-del"
-                              aria-label={`删除话术 ${reply.title}`}
-                              title="删除"
-                              onClick={() => onDeleteQuickReply(reply.id)}
-                            >
-                              <Trash size={13} aria-hidden/>
-                            </button>
-                          </div>
-                        </div>
-                        <p className="chat-rp-qr-preview">{reply.content}</p>
-                      </li>
-                    );
-                  })}
-                </ul>
-              )}
-
-              {addingReply ? (
-                <form className="chat-rp-qr-form" onSubmit={onAddQuickReplySubmit}>
-                  <label className="chat-rp-field">
-                    <span>标题</span>
-                    <input
-                      type="text"
-                      required
-                      maxLength={MAX_QUICK_REPLY_TITLE_LENGTH}
-                      value={newReplyTitle}
-                      onChange={e => onSetNewReplyTitle(e.target.value)}
-                      placeholder="如：确认付款方式"
-                      autoComplete="off"
-                    />
-                  </label>
-                  <label className="chat-rp-field">
-                    <span>内容</span>
-                    <textarea
-                      rows={2}
-                      required
-                      maxLength={MAX_QUICK_REPLY_CONTENT_LENGTH}
-                      value={newReplyContent}
-                      onChange={e => onSetNewReplyContent(e.target.value)}
-                      placeholder="输入常用回复内容…"
-                    />
-                  </label>
-                  <div className="chat-rp-form-actions">
-                    <Btn
-                      quiet
-                      onClick={() => {
-                        onSetAddingReply(false);
-                        onSetNewReplyTitle('');
-                        onSetNewReplyContent('');
-                        onClearQuickReplyError();
-                      }}
-                    >
-                      取消
-                    </Btn>
-                    <Btn
-                      type="submit"
-                      className="chat-rp-outline-btn"
-                      disabled={!newReplyTitle.trim() || !newReplyContent.trim()}
-                    >
-                      保存话术
-                    </Btn>
-                  </div>
-                </form>
-              ) : (
-                chatPrefs.quickReplies.length < MAX_QUICK_REPLIES && (
-                  <button
-                    type="button"
-                    className="chat-rp-add-qr-btn"
-                    onClick={() => onSetAddingReply(true)}
-                  >
-                    <Plus size={13} aria-hidden/>
-                    <span>新增话术</span>
-                  </button>
-                )
-              )}
-            </div>
-          </div>
+          <ChatQuickRepliesPopover
+            popoverRef={qrPopoverRef}
+            platformLabel={platformLabel}
+            quickReplies={chatPrefs.quickReplies}
+            quickReplyError={quickReplyError}
+            canShowFillAction={canShowFillAction}
+            canFillQuickReplyTarget={canFillQuickReplyTarget}
+            activeFill={activeFill}
+            copiedFieldKey={copiedFieldKey}
+            addingReply={addingReply}
+            newReplyTitle={newReplyTitle}
+            newReplyContent={newReplyContent}
+            onSetAddingReply={onSetAddingReply}
+            onSetNewReplyTitle={onSetNewReplyTitle}
+            onSetNewReplyContent={onSetNewReplyContent}
+            onClearQuickReplyError={onClearQuickReplyError}
+            onAddQuickReplySubmit={onAddQuickReplySubmit}
+            onDeleteQuickReply={onDeleteQuickReply}
+            onFillReply={onFillReply}
+            onCopyField={onCopyField}
+          />
         )}
 
         <div className="chat-qr-trigger-row">
@@ -692,7 +804,7 @@ export function ChatBotTab({
             onClick={() => setQrOpen(prev => !prev)}
           >
             <span>快捷话术 (<span className="bot-tabular">{chatPrefs.quickReplies.length}</span>)</span>
-            {qrOpen ? <CaretDown size={11} aria-hidden/> : <CaretUp size={11} aria-hidden/>}
+            {qrOpen ? <CaretDown size={11} aria-hidden="true"/> : <CaretUp size={11} aria-hidden="true"/>}
           </button>
 
           {threadId && (
@@ -707,18 +819,39 @@ export function ChatBotTab({
                 data-chat-bind-toggle="true"
                 onClick={() => globalBot.setDetached(baseScopeKey, boundToThread)}
               >
-                {boundToThread ? <LinkSimple size={13} aria-hidden/> : <LinkBreak size={13} aria-hidden/>}
+                {boundToThread ? <LinkSimple size={13} aria-hidden="true"/> : <LinkBreak size={13} aria-hidden="true"/>}
               </button>
             </div>
           )}
         </div>
 
         <div className="chat-rp-dock-composer">
+          {isRevisionMode && activeRevisionQuote && (
+            <div className="chat-rc-quote-bar" role="region" aria-label="引用改写目标">
+              <div className="chat-rc-quote-ref" id="chat-rc-quote-ref">
+                {formatQuoteBarSummary(activeRevisionQuote)}
+              </div>
+              <button
+                type="button"
+                className="chat-rc-btn chat-rc-quote-cancel"
+                disabled={suggestionDraft.generating}
+                aria-label="取消引用改写"
+                onClick={() => cancelActiveRevisionQuote(true)}
+              >
+                取消
+              </button>
+            </div>
+          )}
+
           <div className="chat-rp-suggest-composer">
             <textarea
+              ref={composerRef}
               className="chat-rp-intent-input"
+              name={isEffectiveChatMode ? 'botPrompt' : isRevisionMode ? 'revisionInstruction' : 'replyIntent'}
+              autoComplete="off"
               rows={2}
               value={inputValue}
+              aria-describedby={isRevisionMode ? 'chat-rc-quote-ref' : undefined}
               onChange={e => handleComposerChange(e.target.value)}
               onKeyDown={handleComposerKeyDown}
               placeholder={
@@ -726,9 +859,17 @@ export function ChatBotTab({
                   ? (!globalBot.desktopOnline
                       ? GLOBAL_BOT_OFFLINE_COPY.placeholder
                       : '向 Bot 提问、查客户历史或下达指令…（Enter 发送）')
-                  : '可选：说意图，回车直接发进流里生成建议…'
+                  : isRevisionMode
+                    ? '输入改写要求，例如：再短一点…（Enter 提交）'
+                    : '可选：说意图，回车直接发进流里生成建议…'
               }
-              aria-label={isEffectiveChatMode ? '向 Bot 发送消息' : '回复意图'}
+              aria-label={
+                isEffectiveChatMode
+                  ? '向 Bot 发送消息'
+                  : isRevisionMode
+                    ? '改写要求'
+                    : '回复意图'
+              }
             />
 
             {!isEffectiveChatMode && intentCodePoints > 0 && (
@@ -803,8 +944,20 @@ export function ChatBotTab({
                     type="button"
                     className="chat-rp-send-btn"
                     disabled={isEffectiveChatMode ? (!chatDraft.trim() || !globalBot.activeBot) : !canGenerate}
-                    title={isEffectiveChatMode ? '发送消息（Enter）' : '生成双语回复建议（Enter）'}
-                    aria-label={isEffectiveChatMode ? '发送消息' : '生成回复方案'}
+                    title={
+                      isEffectiveChatMode
+                        ? '发送消息（Enter）'
+                        : isRevisionMode
+                          ? '提交改写（Enter）'
+                          : '生成双语回复建议（Enter）'
+                    }
+                    aria-label={
+                      isEffectiveChatMode
+                        ? '发送消息'
+                        : isRevisionMode
+                          ? '提交改写'
+                          : '生成回复方案'
+                    }
                     onClick={handlePrimarySubmit}
                   >
                     <ArrowUp size={14} weight="bold" aria-hidden="true"/>

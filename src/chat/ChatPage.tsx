@@ -529,7 +529,7 @@ export function ChatPage() {
   const [rightPaneWidth, setRightPaneWidth] = useState<number>(() => {
     try {
       const saved = Number(window.localStorage.getItem('vela-chat-right-width-v1'));
-      if (Number.isFinite(saved) && saved >= 260 && saved <= 480) return saved;
+      if (Number.isFinite(saved) && saved >= 260 && saved <= 520) return saved;
     } catch {}
     return 312;
   });
@@ -558,7 +558,7 @@ export function ChatPage() {
     const startWidth = rightPaneWidth;
     setResizingRightPane(true);
     const onMove = (moveEvent: PointerEvent) => {
-      const next = Math.max(260, Math.min(480, Math.round(startWidth + (startX - moveEvent.clientX))));
+      const next = Math.max(260, Math.min(520, Math.round(startWidth + (startX - moveEvent.clientX))));
       setRightPaneWidth(next);
     };
     const onUp = () => {
@@ -2759,6 +2759,8 @@ export function ChatPage() {
     if (currentDraft.generating) return;
     const hasIntentOverride = options.intentOverride !== undefined;
     const submittedIntent = hasIntentOverride ? options.intentOverride! : currentDraft.intent;
+    const revisionTarget = options.revisionTarget;
+    if (revisionTarget && !submittedIntent.trim()) return;
     if (countCodePoints(submittedIntent) > MAX_SUGGESTION_INTENT_CODE_POINTS) return;
 
     const epoch = contextEpochRef.current;
@@ -2776,6 +2778,7 @@ export function ChatPage() {
       const started = startSuggestionGeneration(prev, threadId, {
         deepMode,
         forceTakeover,
+        ...(revisionTarget ? {revisionTarget} : {}),
         ...(hasIntentOverride ? {intentOverride: submittedIntent} : {}),
       });
       requestVersion = started.requestVersion;
@@ -2790,6 +2793,7 @@ export function ChatPage() {
       const prep = await prepareChatSuggestions(
         {
           threadId,
+          ...(revisionTarget ? {revisionTarget} : {}),
           userIntent: submittedIntent,
           ...(targetLang ? {targetLang} : {}),
           ...(requestCompanyId ? {companyId: requestCompanyId} : {}),
@@ -2836,6 +2840,7 @@ export function ChatPage() {
         suggestion = await commitChatSuggestions(
           {
             threadId: prep.prepared.threadId,
+            ...(prep.prepared.revisionTarget ? {revisionTarget: prep.prepared.revisionTarget} : {}),
             waAccountId: prep.prepared.waAccountId,
             customerId: prep.prepared.customerId,
             targetLang: prep.prepared.targetLang,

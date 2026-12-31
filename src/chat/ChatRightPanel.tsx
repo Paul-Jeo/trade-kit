@@ -65,6 +65,15 @@ import {
   type ChatWorkbenchPrefs,
 } from './chat-prefs';
 import {
+  lineUsageKey,
+  markLinesUsed,
+  optionGroupKey,
+  resolveDisplayLines,
+  wholeGroupActionKey,
+  type ReplyCardInlineFailure,
+  type UsedReplyLinesMap,
+} from './chat-reply-cards-state';
+import {
   MAX_QUICK_CUSTOMER_NAME_CODE_POINTS,
   MAX_QUICK_CUSTOMER_NOTE_LENGTH,
   QUICK_CUSTOMER_CURRENCY_OPTIONS,
@@ -258,9 +267,11 @@ export function ChatRightPanel({
     orders: false,
     settings: false,
   });
-  const [copiedKey, setCopiedKey] = useState('');
   const [copiedFieldKey, setCopiedFieldKey] = useState('');
-  const [usedLineKeys, setUsedLineKeys] = useState<ReadonlySet<string>>(() => new Set());
+  const [usedLinesByKey, setUsedLinesByKey] = useState<UsedReplyLinesMap>({});
+  const [justUsedKey, setJustUsedKey] = useState('');
+  const [inlineActionFailure, setInlineActionFailure] = useState<ReplyCardInlineFailure | null>(null);
+  const [liveAnnouncement, setLiveAnnouncement] = useState('');
   const [activeFill, setActiveFill] = useState<{
     kind: 'suggestion' | 'quickReply';
     key: string;
@@ -278,7 +289,7 @@ export function ChatRightPanel({
   const fillTaskIdRef = useRef(0);
   const activeFillRef = useRef<{kind: 'suggestion' | 'quickReply'; key: string} | null>(null);
   const fieldCopySeqRef = useRef(0);
-  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const justUsedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const fieldCopyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const noteRef = useRef<HTMLParagraphElement | null>(null);
 
@@ -350,9 +361,9 @@ export function ChatRightPanel({
       fillTaskIdRef.current += 1;
       activeFillRef.current = null;
       fieldCopySeqRef.current += 1;
-      if (copyTimerRef.current) {
-        clearTimeout(copyTimerRef.current);
-        copyTimerRef.current = null;
+      if (justUsedTimerRef.current) {
+        clearTimeout(justUsedTimerRef.current);
+        justUsedTimerRef.current = null;
       }
       if (fieldCopyTimerRef.current) {
         clearTimeout(fieldCopyTimerRef.current);
@@ -363,20 +374,22 @@ export function ChatRightPanel({
 
   useEffect(() => {
     opSeqRef.current += 1;
-    setCopiedKey('');
-    setUsedLineKeys(new Set());
+    setUsedLinesByKey({});
+    setJustUsedKey('');
+    setInlineActionFailure(null);
+    setLiveAnnouncement('');
     setCopiedFieldKey(prev => (prev.startsWith('asset:') ? '' : prev));
-    if (copyTimerRef.current) {
-      clearTimeout(copyTimerRef.current);
-      copyTimerRef.current = null;
+    if (justUsedTimerRef.current) {
+      clearTimeout(justUsedTimerRef.current);
+      justUsedTimerRef.current = null;
     }
-  }, [threadId, liveActiveKey]);
+  }, [threadId, thread?.waAccountId, accountWaJid, liveActiveKey, globalBot.sessionKey]);
 
   useEffect(() => {
     fillTaskIdRef.current += 1;
     activeFillRef.current = null;
     setActiveFill(null);
-  }, [threadId, liveActiveKey]);
+  }, [threadId, thread?.waAccountId, accountWaJid, liveActiveKey, globalBot.sessionKey]);
 
   useEffect(() => {
     fieldCopySeqRef.current += 1;
@@ -490,18 +503,57 @@ export function ChatRightPanel({
     onNotify({text: `已复制${label}`, kind: 'success'});
   }
 
+  function scheduleJustUsed(key: string, seq: number) {
+    if (justUsedTimerRef.current) {
+      clearTimeout(justUsedTimerRef.current);
+      justUsedTimerRef.current = null;
+    }
+    setJustUsedKey(key);
+    justUsedTimerRef.current = setTimeout(() => {
+      justUsedTimerRef.current = null;
+      if (mountedRef.current && opSeqRef.current === seq) {
+        setJustUsedKey('');
+      }
+    }, 320);
+  }
+
+  function clearMatchingInlineFailure(recordId: string, optionIndex: number, lineIdx: number | 'all') {
+    const groupPrefix = `${optionGroupKey(recordId, optionIndex)}:`;
+    const targetKey =
+      lineIdx === 'all'
+        ? wholeGroupActionKey(recordId, optionIndex)
+        : lineUsageKey(recordId, optionIndex, lineIdx);
+    setInlineActionFailure(prev => {
+      if (!prev) return null;
+      if (lineIdx === 'all' && prev.key.startsWith(groupPrefix)) return null;
+      if (prev.key === targetKey) return null;
+      return prev;
+    });
+  }
+
+  function resolveAffectedLineIndices(
+    record: ChatSuggestionRecord,
+    optionIndex: number,
+    lineIdx: number | 'all',
+  ): number[] {
+    const lines = resolveDisplayLines(record.suggestions[optionIndex]);
+    if (lineIdx === 'all') {
+      return lines.map((_, idx) => idx);
+    }
+    return lineIdx >= 0 && lineIdx < Math.max(1, lines.length) ? [lineIdx] : [];
+  }
+
   async function handleCopyOption(
     record: ChatSuggestionRecord,
     index: number,
     text: string,
-    lineIdx?: number,
+    lineIdx: number | 'all',
   ) {
-    if (!threadId) return;
-    if (copyTimerRef.current) {
-      clearTimeout(copyTimerRef.current);
-      copyTimerRef.current = null;
-    }
-    setCopiedKey('');
+    if (!threadId || !text.trim()) return;
+    const actionKey =
+      lineIdx === 'all'
+        ? wholeGroupActionKey(record.id, index)
+        : lineUsageKey(record.id, index, lineIdx);
     const token: SuggestionActionToken = {
       threadId,
       suggestionId: record.id,
@@ -512,25 +564,37 @@ export function ChatRightPanel({
     const ok = await copyTextToClipboard(text);
     if (!isCurrent()) return;
     if (!ok) {
-      onNotify({text: '复制失败，请手动选中复制。', kind: 'error'});
+      setInlineActionFailure({
+        key: actionKey,
+        action: 'copy',
+        message: '复制失败，原稿已保留',
+        suggestionId: record.id,
+        optionIndex: index,
+        lineIdx,
+        text,
+      });
+      onNotify({text: '复制失败，请重试或手动选中复制。', kind: 'error'});
       return;
     }
-    const key = lineIdx !== undefined ? `${record.id}:${index}:line:${lineIdx}` : `${record.id}:${index}`;
-    setCopiedKey(key);
-    if (lineIdx !== undefined) {
-      setUsedLineKeys(prev => {
-        const next = new Set(prev);
-        next.add(key);
-        return next;
-      });
-    }
-    copyTimerRef.current = setTimeout(() => {
-      copyTimerRef.current = null;
-      if (mountedRef.current && opSeqRef.current === token.opSeq) {
-        setCopiedKey('');
-      }
-    }, 1800);
-    onNotify({text: lineIdx !== undefined ? `已复制第 ${lineIdx + 1} 句` : '已复制外语建议', kind: 'success'});
+    const lineIndices = resolveAffectedLineIndices(record, index, lineIdx);
+    setUsedLinesByKey(prev =>
+      markLinesUsed(prev, {
+        suggestionId: record.id,
+        optionIndex: index,
+        lineIndices,
+        action: 'copy',
+      }),
+    );
+    clearMatchingInlineFailure(record.id, index, lineIdx);
+    scheduleJustUsed(actionKey, token.opSeq);
+    const strategy = record.suggestions[index]?.strategy || '回复建议';
+    setLiveAnnouncement(
+      `${strategy} · ${lineIdx === 'all' ? '整段' : `第 ${lineIdx + 1} 句`}已复制，尚未发送。`,
+    );
+    onNotify({
+      text: lineIdx === 'all' ? '已复制整段外文' : `已复制第 ${lineIdx + 1} 句`,
+      kind: 'success',
+    });
     onAdoptSuggestion(record.id, index, isCurrent);
   }
 
@@ -538,16 +602,28 @@ export function ChatRightPanel({
     record: ChatSuggestionRecord,
     index: number,
     text: string,
-    lineIdx?: number,
+    lineIdx: number | 'all',
   ) {
-    if (!canShowFillAction || !thread || activeFillRef.current) return;
+    if (!canShowFillAction || !thread || activeFillRef.current || !text.trim()) return;
     const peerJid = thread.peerJid.trim();
+    const actionKey =
+      lineIdx === 'all'
+        ? wholeGroupActionKey(record.id, index)
+        : lineUsageKey(record.id, index, lineIdx);
     if (!peerJid) {
+      setInlineActionFailure({
+        key: actionKey,
+        action: 'fill',
+        message: '填入失败，原稿已保留',
+        suggestionId: record.id,
+        optionIndex: index,
+        lineIdx,
+        text,
+      });
       onNotify({text: `请确认当前 ${platformLabel} 会话`, kind: 'error'});
       return;
     }
-    const key = lineIdx !== undefined ? `${record.id}:${index}:line:${lineIdx}` : `${record.id}:${index}`;
-    const fillTaskId = beginFillLock('suggestion', key);
+    const fillTaskId = beginFillLock('suggestion', actionKey);
     if (fillTaskId === null) return;
     const token: SuggestionActionToken = {
       threadId: thread.id,
@@ -574,31 +650,70 @@ export function ChatRightPanel({
           : null;
       if (result === null || !mountedRef.current || fillTaskIdRef.current !== fillTaskId) return;
       const outcome = evaluateFillComposerResult(result);
+      if (!isCurrent()) return;
       if (!outcome.ok) {
+        setInlineActionFailure({
+          key: actionKey,
+          action: 'fill',
+          message: '填入失败，原稿已保留',
+          suggestionId: record.id,
+          optionIndex: index,
+          lineIdx,
+          text,
+        });
         onNotify(outcome.toast);
         return;
       }
-      if (!isCurrent()) return;
-      if (lineIdx !== undefined) {
-        setUsedLineKeys(prev => {
-          const next = new Set(prev);
-          next.add(key);
-          return next;
-        });
-      }
+      const lineIndices = resolveAffectedLineIndices(record, index, lineIdx);
+      setUsedLinesByKey(prev =>
+        markLinesUsed(prev, {
+          suggestionId: record.id,
+          optionIndex: index,
+          lineIndices,
+          action: 'fill',
+        }),
+      );
+      clearMatchingInlineFailure(record.id, index, lineIdx);
+      scheduleJustUsed(actionKey, token.opSeq);
+      const strategy = record.suggestions[index]?.strategy || '回复建议';
+      setLiveAnnouncement(
+        `${strategy} · ${lineIdx === 'all' ? '整段' : `第 ${lineIdx + 1} 句`}已填入，尚未发送。`,
+      );
       onNotify(
-        lineIdx !== undefined
-          ? {text: `已将第 ${lineIdx + 1} 句填入发送框`, kind: 'success'}
-          : outcome.toast,
+        lineIdx === 'all'
+          ? {text: '已将整段填入发送框', kind: 'success'}
+          : {text: `已将第 ${lineIdx + 1} 句填入发送框`, kind: 'success'},
       );
       if (outcome.shouldAdopt) {
         onAdoptSuggestion(record.id, index, isCurrent);
       }
     } catch {
       if (!mountedRef.current || fillTaskIdRef.current !== fillTaskId || !isCurrent()) return;
-      onNotify({text: '未能填入发送框，请改用复制。', kind: 'error'});
+      setInlineActionFailure({
+        key: actionKey,
+        action: 'fill',
+        message: '填入失败，原稿已保留',
+        suggestionId: record.id,
+        optionIndex: index,
+        lineIdx,
+        text,
+      });
+      onNotify({text: '未能填入发送框，请重试或改用复制。', kind: 'error'});
     } finally {
       releaseFillLock(fillTaskId);
+    }
+  }
+
+  function handleRetryInlineAction(failure: ReplyCardInlineFailure) {
+    const record = recentSuggestions.find(item => item.id === failure.suggestionId);
+    if (!record) {
+      setInlineActionFailure(null);
+      return;
+    }
+    if (failure.action === 'fill') {
+      void handleFillOption(record, failure.optionIndex, failure.text, failure.lineIdx);
+    } else {
+      void handleCopyOption(record, failure.optionIndex, failure.text, failure.lineIdx);
     }
   }
 
@@ -1545,9 +1660,11 @@ export function ChatRightPanel({
           canFillQuickReplyTarget={canFillQuickReplyTarget}
           usePrimaryGenerateBtn={usePrimaryGenerateBtn}
           activeFill={activeFill}
-          copiedKey={copiedKey}
           copiedFieldKey={copiedFieldKey}
-          usedLineKeys={usedLineKeys}
+          usedLinesByKey={usedLinesByKey}
+          justUsedKey={justUsedKey}
+          inlineActionFailure={inlineActionFailure}
+          liveAnnouncement={liveAnnouncement}
           chatPrefs={chatPrefs}
           quickReplyError={quickReplyError}
           addingReply={addingReply}
@@ -1563,6 +1680,7 @@ export function ChatRightPanel({
           onCopyField={(k, t, l) => void handleCopyField(k, t, l)}
           onCopyOption={(r, i, t, li) => void handleCopyOption(r, i, t, li)}
           onFillOption={(r, i, t, li) => void handleFillOption(r, i, t, li)}
+          onRetryInlineAction={handleRetryInlineAction}
           onIntentChange={onIntentChange}
           onRestoreSuggestionSnapshot={onRestoreSuggestionSnapshot}
           onDismissSuggestionSnapshot={onDismissSuggestionSnapshot}
