@@ -8317,6 +8317,9 @@ test('PAUL-34 Digital Employees UI: 1+5 role templates, admin-only advanced draw
       if (pathname === '/api/session') return route.fulfill({json: {configured: true, openAccess: false, standalone: false, user: {id: 'qa', role, name: '测试员'}}});
       if (pathname === '/api/state' && req.method() === 'GET') return route.fulfill({json: {revision: 1, data}});
       if (pathname === '/api/crm/snapshot') return route.fulfill({json: makeBrowserCrmSnapshot([])});
+      if (pathname === '/api/overview/priority-queue') {
+        return route.fulfill({json: {dayKey: '2026-12-30', companyId: data.companies[0].id, counts: {all: 0, reply: 0, followup: 0, stalled_opportunity: 0, repurchase: 0, pending_draft: 0}, items: []}});
+      }
       if (pathname === '/api/bots/me') return route.fulfill({json: {pendingReviewCount: 0, policy: {enabled: false}, activeRun: null, killSwitch: {disabled: false, reason: ''}}});
       if (pathname === '/api/bots/workspace') return route.fulfill({json: {bots, chats, automations: []}});
       if (pathname === '/api/bots/profiles' && req.method() === 'POST') {
@@ -9267,14 +9270,14 @@ test('Overview AI priority action queue renders layered categories, attachment h
   // Verify 0 horizontal overflow at 1280px WITH 312px Global Bot sidebar open, and at 390px mobile
   await page.emulateMedia({colorScheme: 'light'});
   await page.setViewportSize({width: 1280, height: 800});
-  await page.getByRole('button', {name: '展开 Bot 侧栏'}).click();
+  await page.locator('[data-shell-right-toggle]').first().click();
   await page.locator('.app-shell.has-global-bot-open').waitFor();
   assert.equal(
     await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth),
     0,
     '1280px + 312px Bot sidebar must have 0 horizontal overflow',
   );
-  await page.getByRole('button', {name: '收起 Bot 侧栏'}).first().click();
+  await page.locator('[data-shell-right-toggle]').first().click();
 
   await page.setViewportSize({width: 390, height: 844});
   assert.equal(
