@@ -43,22 +43,33 @@ export type DocEntry = { number: string; date: string; validUntil?: string; term
 export type SellerKey = 'dongming' | 'huawang';
 export type Language = 'zh' | 'vi' | 'en' | 'es' | 'de' | 'fr';
 export const dongmingLanguages: readonly Language[] = ['zh', 'vi'];
-export type CompanyDefaults = { quotationTerms: string[]; incoterm: string; payment: string; leadTime: string };
+export type CompanyDefaults = { quotationTerms: string[]; incoterm: string; payment: string; leadTime: string; paymentMethods?: string; declaration?: string };
 // A seller company kept in the workspace. The two original sellers keep their old codes as ids.
 // Profiles are never deleted, only disabled; orders keep a snapshot of the profile they used.
 export type CompanyProfile = { banks?: BankAccount[]; defaultTemplateId?: string; id: string; name: string; address: string; nameEn: string; addressEn: string; nameVi: string; addressVi: string;
   contact: string; phone: string; zalo: string; whatsapp?: string; email: string; registration: string; bank: BankInfo; partner: string; partnerAddress: string;
   defaults: CompanyDefaults; logo: string; seal?: string; layout: 'formal' | 'dongming'; accent: string; language: Language; disabled: boolean };
-export type BankInfo = { beneficiary: string; account: string; bank: string; swift: string; bankAddress: string };
+export type BankInfo = { beneficiary: string; account: string; bank: string; swift: string; bankAddress: string; beneficiaryAddress?: string };
 export type BankAccount = BankInfo & { id: string; name: string; disabled: boolean };
 export type SellerProfile = { name: string; address: string; contact: string; phone: string; email: string; registration: string; bank: BankInfo };
 // A contract default is a Chinese value with its confirmed Vietnamese text.
 export type FixedText = { zh: string; vi: string };
 export type ContractDefaults = { place: FixedText; latePolicy: FixedText; law: FixedText; forum: FixedText; prepayment: string; inspectionDays: string };
 export type TemplateColumn = { key: string; label: string; visible: boolean };
-export type DocTemplate = { title: string; columns: TemplateColumn[]; terms: string[] };
+export type DocTemplate = { title: string; columns: TemplateColumn[]; terms: string[]; declaration?: string };
 export type TemplateLabels = Record<string, Partial<Record<Exclude<Language, 'zh'>, { text: string; manual: boolean }>>>;
 export type TemplateFieldMapping = { originalText: string; placeholder: string; label: string; location?: string };
+export type TemplateDensity = 'compact' | 'standard' | 'comfortable';
+export type TemplateThemeConfig = {
+  accent?: string;
+  density?: TemplateDensity;
+  fontSize?: 'compact' | 'standard' | 'large';
+  showLogo?: boolean;
+  showSeal?: boolean;
+  showBank?: boolean;
+  showDeclaration?: boolean;
+  highlightWarningTerms?: boolean;
+};
 export type CustomTemplateConfig = {
   engine: 'html' | 'xlsx';
   sourceKind: 'builtin' | 'imported-xlsx' | 'imported-docx' | 'imported-pdf' | 'imported-image';
@@ -71,6 +82,8 @@ export type CustomTemplateConfig = {
   fieldMappings?: TemplateFieldMapping[];
   builtinId?: string;
   bilingualLabels?: boolean;
+  showBankOnQuotation?: boolean;
+  staticLabels?: Record<string, string>;
 };
 export type CompanyTemplate = {
   id: string; companyId: string; name: string; revision: number; disabled: boolean;
@@ -79,6 +92,7 @@ export type CompanyTemplate = {
   trade: Omit<CompanyDefaults, 'quotationTerms'>; contract: ContractDefaults;
   docs: Record<DocType, DocTemplate> & {quotation: DocTemplate & {layout?: 'paramSheet'}}; labels: TemplateLabels;
   customTemplate?: CustomTemplateConfig;
+  themeConfig?: TemplateThemeConfig;
 };
 export type DocumentSettings = { layout?: 'formal' | 'dongming'; accent?: string; seller: SellerKey; profiles: Record<SellerKey, SellerProfile>; partner?: { name: string; address: string }; contract?: ContractDefaults };
 export const CRM_TIERS = ['A', 'B', 'C', 'D'] as const;
@@ -131,11 +145,11 @@ export type CrmFollowupLog = {
   detail: string;
   owner: string;
 };
-export type CustomerFields = {name: string; address: string; contact: string; phone: string; registration: string};
+export type CustomerFields = {name: string; address: string; contact: string; phone: string; registration: string; email?: string};
 export type Customer = CustomerFields & {id: string; email: string; note: string; language?: Language; currency?: string; disabled: boolean; version: number; updated: string; crm?: CustomerCrm};
 // An order holds every field. A document view keeps the ones it prints.
-export type TradeDocument = { customerPick?: {customerId: string; version: number; fields: CustomerFields}; language?: Language; templates?: Partial<Record<DocType, CompanyTemplate>>; title?: string; packingColumns?: TemplateColumn[]; label?: string; copiedFrom?: {id: string; number: string}; docs?: Record<DocType, DocEntry>; refs?: { pi: string; sc: string; ci: string }; seller: string; sellerRegistration: string; buyerAddress: string; buyerRegistration: string;
-  bank?: BankInfo; validUntil?: string; incoterm?: string; payment?: string; leadTime?: string; showImages?: boolean;
+export type TradeDocument = { customerPick?: {customerId: string; version: number; fields: CustomerFields}; language?: Language; templates?: Partial<Record<DocType, CompanyTemplate>>; title?: string; packingColumns?: TemplateColumn[]; label?: string; copiedFrom?: {id: string; number: string}; docs?: Record<DocType, DocEntry>; refs?: { pi: string; sc: string; ci: string }; seller: string; sellerRegistration: string; buyerAddress: string; buyerRegistration: string; buyerEmail?: string;
+  bank?: BankInfo; validUntil?: string; incoterm?: string; payment?: string; paymentMethods?: string; leadTime?: string; declaration?: string; showImages?: boolean;
   stage?: OrderStage; stamp?: boolean;
   reference?: string; transport?: string; loadingPlace?: string; destination?: string; vehicle?: string; shipDate?: string; origin?: string; marks?: string;
   place?: string; prepayment?: string; balance?: string; inspectionDays?: string; latePolicy?: string; law?: string; forum?: string; supplement?: string; knownVi?: FixedText[] };
@@ -152,8 +166,43 @@ export const today = (now = new Date(), timeZone?: string) => new Intl.DateTimeF
 export const company: Company = {
   name: '', address: '', contact: '', phone: '', zalo: '', email: '', partner: '', partnerAddress: '',
 };
-export const currencyNames: Record<string, string> = { USD: '美元 USD', CNY: '人民币 CNY', VND: '越南盾 VND', EUR: '欧元 EUR' };
-export const digits = (currency: string) => currency === 'VND' ? 0 : 2;
+export type CurrencyMeta = {
+  code: string;
+  name: string;
+  symbol: string;
+  decimals: number;
+  wordsName: string;
+};
+export const CURRENCY_CATALOG: readonly CurrencyMeta[] = [
+  { code: 'USD', name: '美元 USD', symbol: '$', decimals: 2, wordsName: 'US DOLLARS' },
+  { code: 'EUR', name: '欧元 EUR', symbol: '€', decimals: 2, wordsName: 'EUROS' },
+  { code: 'GBP', name: '英镑 GBP', symbol: '£', decimals: 2, wordsName: 'BRITISH POUNDS' },
+  { code: 'CNY', name: '人民币 CNY', symbol: '¥', decimals: 2, wordsName: 'CHINESE YUAN' },
+  { code: 'JPY', name: '日元 JPY', symbol: '¥', decimals: 0, wordsName: 'JAPANESE YEN' },
+  { code: 'VND', name: '越南盾 VND', symbol: '₫', decimals: 0, wordsName: 'VIETNAMESE DONG' },
+  { code: 'AED', name: '阿联酋迪拉姆 AED', symbol: 'AED ', decimals: 2, wordsName: 'UAE DIRHAMS' },
+  { code: 'SAR', name: '沙特里亚尔 SAR', symbol: 'SAR ', decimals: 2, wordsName: 'SAUDI RIYALS' },
+  { code: 'BRL', name: '巴西雷亚尔 BRL', symbol: 'R$', decimals: 2, wordsName: 'BRAZILIAN REAIS' },
+  { code: 'MXN', name: '墨西哥比索 MXN', symbol: 'MX$', decimals: 2, wordsName: 'MEXICAN PESOS' },
+  { code: 'AUD', name: '澳元 AUD', symbol: 'A$', decimals: 2, wordsName: 'AUSTRALIAN DOLLARS' },
+  { code: 'CAD', name: '加元 CAD', symbol: 'C$', decimals: 2, wordsName: 'CANADIAN DOLLARS' },
+  { code: 'THB', name: '泰铢 THB', symbol: '฿', decimals: 2, wordsName: 'THAI BAHT' },
+];
+const currencyByCode = new Map(CURRENCY_CATALOG.map(entry => [entry.code, entry]));
+export const currencyInfo = (currency: string): CurrencyMeta | undefined =>
+  currencyByCode.get(currency.trim().toUpperCase());
+export const currencySymbol = (currency: string): string =>
+  currencyInfo(currency)?.symbol ?? `${currency.trim().toUpperCase()} `;
+export const currencyNames: Record<string, string> = Object.fromEntries(
+  CURRENCY_CATALOG.map(entry => [entry.code, entry.name]),
+);
+export const CUSTOMER_CURRENCIES = [
+  'USD', 'EUR', 'GBP', 'CNY', 'JPY', 'VND', 'AED', 'SAR', 'BRL', 'MXN', 'AUD', 'CAD', 'THB',
+] as const;
+export type CustomerCurrency = (typeof CUSTOMER_CURRENCIES)[number];
+export const isCustomerCurrency = (value: unknown): value is CustomerCurrency =>
+  typeof value === 'string' && (CUSTOMER_CURRENCIES as readonly string[]).includes(value);
+export const digits = (currency: string) => currencyInfo(currency)?.decimals ?? (currency === 'VND' || currency === 'JPY' ? 0 : 2);
 export function decimal(value: string, positive = false) {
   if (!/^\d+(\.\d+)?$/.test(value)) return null;
   const n = new Decimal(value);

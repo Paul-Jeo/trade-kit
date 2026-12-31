@@ -7,9 +7,13 @@ import {confirmedTagsByCustomer, customerPickerRow} from '../shared/crm-view-mod
 import {useStore} from '../shared/store-context';
 import {Badge, Btn, Modal} from '../shared/ui';
 
-const fieldNames: Record<CustomerField, string> = {name: '买方名称', address: '地址', contact: '联系人', phone: '电话', registration: '税号 / 注册号'};
-const orderFields = (q: Quote): CustomerFields => ({name: q.customer, address: q.doc?.buyerAddress ?? '', contact: q.customerContact, phone: q.phone, registration: q.doc?.buyerRegistration ?? ''});
-const shown = (value: string) => value.trim() || '（空）';
+const fieldNames: Record<CustomerField, string> = {name: '买方名称', address: '地址', contact: '联系人', phone: '电话', registration: '税号 / 注册号', email: '邮箱'};
+const orderFields = (q: Quote): CustomerFields => ({
+  name: q.customer, address: q.doc?.buyerAddress ?? '', contact: q.customerContact, phone: q.phone,
+  registration: q.doc?.buyerRegistration ?? '',
+  ...(q.doc?.buyerEmail !== undefined ? {email: q.doc.buyerEmail} : {}),
+});
+const shown = (value?: string) => value?.trim() || '（空）';
 
 // The customer link above the buyer fields: pick, save as, write back, change or unlink.
 export function OrderCustomerBar({q, edit}: {q: Quote; edit: (fn: (x: Quote) => void) => void}) {
@@ -34,7 +38,7 @@ export function OrderCustomerBar({q, edit}: {q: Quote; edit: (fn: (x: Quote) => 
   }
   function saveNew() {
     const fields = orderFields(q);
-    const made = create({...fields, name: fields.name.trim(), email: '', note: '', currency: q.currency,
+    const made = create({...fields, name: fields.name.trim(), email: fields.email?.trim() ?? '', note: '', currency: q.currency,
       ...(q.doc?.language ? {language: q.doc.language} : {})});
     setData(d => ({...d, customers: [made, ...(d.customers ?? [])]}));
     edit(x => { x.doc!.customerPick = {customerId: made.id, version: made.version, fields: {...fields, name: made.name}}; });
@@ -112,7 +116,7 @@ function CustomerPicker({q, customers, onClose, onPick}: {q: Quote; customers: C
 function CustomerWriteBack({q, customer, onClose, onSave}: {q: Quote; customer: Customer; onClose: () => void; onSave: (fields: CustomerField[], overwrite: CustomerField[]) => void}) {
   const pick = q.doc!.customerPick!;
   const current = orderFields(q);
-  const changes = changedFields(q).map(field => ({field, conflict: customer.version > pick.version && customer[field] !== pick.fields[field]}));
+  const changes = changedFields(q).map(field => ({field, conflict: customer.version > pick.version && (customer[field] ?? '') !== (pick.fields[field] ?? '')}));
   const [picked, setPicked] = useState<CustomerField[]>(() => changes.filter(c => !c.conflict).map(c => c.field));
   const toggle = (f: CustomerField) => setPicked(x => x.includes(f) ? x.filter(y => y !== f) : [...x, f]);
   return <Modal title="存回客户资料" subtitle={`把这张订单里改过的买方信息写回“${customer.name}”。没勾的保持客户资料原样。`} onClose={onClose} wide>

@@ -94,7 +94,7 @@ export function CompanyEditor({initial, onSave, onCancel, title}: {initial: Comp
             <div className="form-grid two">
               <Input className="span-2" label="账号名称" required value={bank.name} onChange={v => edit(p => { p.banks![index].name = v; })}/>
               {bankPairs.map(([key, label]) => (
-                <Input key={key} label={label} value={bank[key]} onChange={v => edit(p => { p.banks![index][key] = v; })}/>
+                <Input key={key} label={label} value={bank[key] ?? ''} onChange={v => edit(p => { p.banks![index][key] = v; })}/>
               ))}
               <Input className="span-2" label="银行地址" value={bank.bankAddress} onChange={v => edit(p => { p.banks![index].bankAddress = v; })}/>
             </div>

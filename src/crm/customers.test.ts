@@ -20,14 +20,15 @@ test('picking copies only the buyer fields and defaults and keeps an independent
   const buyer = customer();
   const {order: picked, currencyKept} = pickIntoOrder(source, buyer);
   assert.equal(currencyKept, false);
-  assert.deepEqual([picked.customer, picked.doc!.buyerAddress, picked.customerContact, picked.phone, picked.doc!.buyerRegistration],
-    [buyer.name, buyer.address, buyer.contact, buyer.phone, buyer.registration]);
+  assert.deepEqual([picked.customer, picked.doc!.buyerAddress, picked.customerContact, picked.phone, picked.doc!.buyerRegistration, picked.doc!.buyerEmail],
+    [buyer.name, buyer.address, buyer.contact, buyer.phone, buyer.registration, buyer.email]);
   assert.equal(picked.currency, 'EUR');
   assert.equal(picked.doc!.language, 'es');
   assert.deepEqual(picked.doc!.customerPick, {customerId: buyer.id, version: 1,
-    fields: {name: buyer.name, address: buyer.address, contact: buyer.contact, phone: buyer.phone, registration: buyer.registration}});
-  assert.ok(!JSON.stringify(picked).includes(buyer.email) && !JSON.stringify(picked).includes(buyer.note));
+    fields: {name: buyer.name, address: buyer.address, contact: buyer.contact, phone: buyer.phone, registration: buyer.registration, email: buyer.email}});
+  assert.ok(!JSON.stringify(picked).includes(buyer.note));
   assert.equal(source.doc!.customerPick, undefined);
+  assert.equal(pickIntoOrder(picked, update(buyer, {language: undefined, email: ''})).order.doc!.buyerEmail, undefined);
   assert.equal(pickIntoOrder(picked, update(buyer, {language: undefined})).order.doc!.language, undefined);
 });
 

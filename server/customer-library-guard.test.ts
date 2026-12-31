@@ -30,14 +30,17 @@ test('workspace validation accepts customer data and rejects malformed customers
   assert.equal(validateData(workspace), workspace);
   assert.throws(() => validateData({...workspace, customers: [customer, customer]}), /重复/);
   for (const patch of [{name: '　 '}, {address: '字'.repeat(30001)}, {language: 'it'},
-    {currency: 'GBP'}, {currency: 'toString'}, {disabled: 'false'}, {version: 0}]) {
+    {currency: 'KWD'}, {currency: 'toString'}, {disabled: 'false'}, {version: 0}]) {
     assert.throws(() => validateData({...workspace, customers: [{...customer, ...patch}]}), {status: 400});
   }
   const checkDoc = (patch: Record<string, unknown>) =>
     validateData({...workspace, quotes: [{...order, doc: {...order.doc, ...patch}}]});
   const pick = order.doc!.customerPick!;
+  // Legacy 5-key customerPick.fields (without email) and 6-key fields (with optional email) both validate.
+  assert.doesNotThrow(() => checkDoc({customerPick: {...pick, fields: {name: customer.name, address: customer.address, contact: customer.contact, phone: customer.phone, registration: customer.registration}}}));
+  assert.doesNotThrow(() => checkDoc({customerPick: {...pick, fields: {...pick.fields, email: 'buyer@example.com'}}}));
   for (const customerPick of [null, {...pick, customerId: ''}, {...pick, version: 0},
-    {...pick, fields: {...pick.fields, email: 'private'}}, {...pick, fields: {...pick.fields, phone: undefined}}]) {
+    {...pick, fields: {...pick.fields, note: 'private'}}, {...pick, fields: {...pick.fields, email: 123}}, {...pick, fields: {...pick.fields, phone: undefined}}]) {
     assert.throws(() => checkDoc({customerPick}), {status: 400});
   }
   assert.throws(() => checkDoc({language: 'it'}), {status: 400});
