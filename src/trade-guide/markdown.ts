@@ -9,7 +9,8 @@ export type InlineNode =
 
 export interface MarkdownTocItem {
   id: string;
-  level: 2 | 3;
+  level: 2 | 3 | 4;
+  number: string;
   text: string;
 }
 
@@ -23,7 +24,7 @@ export interface MarkdownScriptBlock {
 }
 
 export type MarkdownBlock =
-  | {type: 'heading'; level: 1 | 2 | 3 | 4; id: string; text: string; children: InlineNode[]}
+  | {type: 'heading'; level: 1 | 2 | 3 | 4; id: string; number: string; text: string; children: InlineNode[]}
   | {type: 'paragraph'; children: InlineNode[]}
   | {type: 'list'; ordered: boolean; items: InlineNode[][]}
   | {type: 'callout'; tone: 'info' | 'warn'; title: string; paragraphs: InlineNode[][]}
@@ -275,6 +276,8 @@ function isBlockStarter(line: string, nextLine: string | undefined): boolean {
   return false;
 }
 
+const HEADING_MARKER = /^(?:[①-⑳]|[（(]\d+[）)]|[一二三四五六七八九十百]+、|\d+、|\d+(?:\.\d+)*\.\s+|\d+(?:\.\d+)+\s+)\s*/;
+
 export function parseTradeGuideMarkdown(rawMarkdown: string): ParsedMarkdownDoc {
   const normalized = String(rawMarkdown ?? '').replace(/\r\n/g, '\n');
   const lines = normalized.split('\n');
@@ -283,6 +286,7 @@ export function parseTradeGuideMarkdown(rawMarkdown: string): ParsedMarkdownDoc 
   const scripts: MarkdownScriptBlock[] = [];
   const plainParts: string[] = [];
   const assignedAnchors = new Set<string>();
+  const counters = [0, 0, 0];
 
   let i = 0;
   while (i < lines.length) {
@@ -340,12 +344,20 @@ export function parseTradeGuideMarkdown(rawMarkdown: string): ParsedMarkdownDoc 
     if (headingMatch) {
       const level = headingMatch[1].length as 1 | 2 | 3 | 4;
       const children = parseInlineMarkdown(headingMatch[2]);
-      const text = inlineToPlainText(children).trim();
-      const id = createAnchorId(text, assignedAnchors);
-      blocks.push({type: 'heading', level, id, text, children});
-      if (level === 2 || level === 3) {
-        toc.push({id, level, text});
+      const id = createAnchorId(inlineToPlainText(children).trim(), assignedAnchors);
+      let number = '';
+      if (level !== 1) {
+        const depth = level - 2;
+        for (let parent = 0; parent < depth; parent++) counters[parent] ||= 1;
+        counters[depth]++;
+        counters.fill(0, depth + 1);
+        number = counters.slice(0, depth + 1).join('.');
+        const first = children[0];
+        if (first?.type === 'text') first.text = first.text.replace(HEADING_MARKER, '');
       }
+      const text = inlineToPlainText(children).trim();
+      blocks.push({type: 'heading', level, id, number, text, children});
+      if (level !== 1) toc.push({id, level, number, text});
       plainParts.push(text);
       i++;
       continue;

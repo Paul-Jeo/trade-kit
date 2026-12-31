@@ -100,11 +100,11 @@ function TocLinkList({
         <li key={item.id}>
           <button
             type="button"
-            className={`tg-toc-link${item.level === 3 ? ' is-h3' : ''}${activeId === item.id ? ' is-active' : ''}`}
+            className={`tg-toc-link is-h${item.level}${activeId === item.id ? ' is-active' : ''}`}
             aria-current={activeId === item.id ? 'location' : undefined}
             onClick={() => onSelect(item.id)}
           >
-            {item.text}
+            <span className="tg-heading-num">{item.number}</span> {item.text}
           </button>
         </li>
       ))}
@@ -790,7 +790,7 @@ export function TradeGuidePage() {
                 {parsedDoc.toc.map(item => (
                   <span
                     key={item.id}
-                    className={`tg-tick${item.level === 3 ? ' is-h3' : ' is-h2'}${activeTocId === item.id ? ' is-active' : ''}`}
+                    className={`tg-tick is-h${item.level}${activeTocId === item.id ? ' is-active' : ''}`}
                   />
                 ))}
               </button>
