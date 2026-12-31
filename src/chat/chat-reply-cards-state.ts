@@ -6,7 +6,12 @@ import type {
   ChatSuggestionRevision,
   ChatSuggestionRevisionTarget,
 } from '../chat-types.ts';
-import {resolveSuggestionLines} from './chat-right-panel-state.ts';
+import {
+  resolveSuggestionLines,
+  type RevisionQuoteTarget,
+} from './chat-right-panel-state.ts';
+
+export type {RevisionQuoteTarget} from './chat-right-panel-state.ts';
 
 export type ReplyCardUseAction = 'fill' | 'copy';
 export type UsedReplyLinesMap = Readonly<Record<string, ReplyCardUseAction>>;
@@ -19,19 +24,6 @@ export interface ReplyCardInlineFailure {
   optionIndex: number;
   lineIdx: number | 'all';
   text: string;
-}
-
-export interface RevisionQuoteTarget {
-  threadId: string;
-  suggestionId: string;
-  optionIndex: number;
-  lineIndex: number;
-  isMultiLine: boolean;
-  displayNumber: number;
-  strategy: string;
-  foreignText: string;
-  chineseMeaning: string;
-  sourceCreatedAt: string;
 }
 
 export type BotTimelineItem =
@@ -157,12 +149,13 @@ export function resolveRevisionDisplayNumber(
 
 export function buildRevisionQuoteFromCard(params: {
   threadId: string;
+  waAccountId?: string;
   record: ChatSuggestionRecord;
   optionIndex: number;
   lineIndex: number;
   byId: ReadonlyMap<string, ChatSuggestionRecord>;
 }): RevisionQuoteTarget | null {
-  const {threadId, record, optionIndex, lineIndex, byId} = params;
+  const {threadId, waAccountId = '', record, optionIndex, lineIndex, byId} = params;
   const option = record.suggestions[optionIndex];
   if (!option) return null;
   const lines = resolveDisplayLines(option);
@@ -174,6 +167,7 @@ export function buildRevisionQuoteFromCard(params: {
     : lineIndex + 1;
   return {
     threadId,
+    waAccountId,
     suggestionId: record.id,
     optionIndex: isRevisionRecord ? 0 : optionIndex,
     lineIndex: isRevisionRecord ? 0 : lineIndex,
@@ -186,14 +180,15 @@ export function buildRevisionQuoteFromCard(params: {
   };
 }
 
-export function resolveActiveRevisionQuote(
-  quoteByScope: Readonly<Record<string, RevisionQuoteTarget | null | undefined>>,
-  scopeKey: string | null,
+export function resolveBoundRevisionQuote(
+  quote: RevisionQuoteTarget | null | undefined,
+  boundToThread: boolean,
   threadId: string | null,
+  waAccountId: string,
 ): RevisionQuoteTarget | null {
-  if (!scopeKey || !threadId) return null;
-  const quote = quoteByScope[scopeKey] ?? null;
-  if (!quote || quote.threadId !== threadId) return null;
+  if (!boundToThread || !threadId || !quote) return null;
+  if (quote.threadId !== threadId) return null;
+  if (quote.waAccountId && waAccountId && quote.waAccountId !== waAccountId) return null;
   return quote;
 }
 

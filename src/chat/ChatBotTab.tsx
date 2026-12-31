@@ -34,7 +34,7 @@ import {
   formatTimelineClock,
   lineUsageKey,
   optionGroupKey,
-  resolveActiveRevisionQuote,
+  resolveBoundRevisionQuote,
   resolveLatestSuggestionId,
   resolveRevisionDisplayNumber,
   toApiRevisionTarget,
@@ -44,6 +44,7 @@ import {
 } from './chat-reply-cards-state';
 import {
   MAX_SUGGESTION_INTENT_CODE_POINTS,
+  isSameRevisionQuote,
   suggestionGeneratingLabel,
   type SuggestionDraftState,
   type SuggestionGenerateOptions,
@@ -98,6 +99,7 @@ export function ChatBotTab({
   onFillOption,
   onRetryInlineAction,
   onIntentChange,
+  onRevisionQuoteChange,
   onRestoreSuggestionSnapshot,
   onDismissSuggestionSnapshot,
   onGenerateSuggestions,
@@ -146,6 +148,7 @@ export function ChatBotTab({
   onFillOption: (record: ChatSuggestionRecord, index: number, text: string, lineIdx: number | 'all') => void;
   onRetryInlineAction: (failure: ReplyCardInlineFailure) => void;
   onIntentChange: (threadId: string, intent: string) => void;
+  onRevisionQuoteChange: (threadId: string, quote: RevisionQuoteTarget | null) => void;
   onRestoreSuggestionSnapshot: (threadId: string) => void;
   onDismissSuggestionSnapshot: (threadId: string) => void;
   onGenerateSuggestions: (
@@ -163,7 +166,6 @@ export function ChatBotTab({
   const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({});
   const [activeDeckByGroup, setActiveDeckByGroup] = useState<Record<string, number>>({});
   const [openMoreGroupKey, setOpenMoreGroupKey] = useState('');
-  const [revisionQuoteByScope, setRevisionQuoteByScope] = useState<Record<string, RevisionQuoteTarget | null>>({});
   const [localLiveStatus, setLocalLiveStatus] = useState('');
 
   const paneRef = useRef<HTMLDivElement | null>(null);
@@ -181,8 +183,6 @@ export function ChatBotTab({
   const boundToThread = Boolean(threadId) && !detached;
   const activeScopeKey = boundToThread ? baseScopeKey : null;
   const storageScopeKey = boundToThread ? baseScopeKey : '__chat_detached__';
-  const isolatedQuoteScopeKey =
-    boundToThread && threadId ? `${globalBot.sessionKey}:${threadAccountId}:${threadId}` : null;
 
   const activeChat = globalBot.resolveChatForScope(activeScopeKey);
   const activeBotMessages = activeChat ? (globalBot.messagesByChat[activeChat.id] ?? []) : [];
@@ -220,8 +220,14 @@ export function ChatBotTab({
   );
 
   const activeRevisionQuote = useMemo(
-    () => resolveActiveRevisionQuote(revisionQuoteByScope, isolatedQuoteScopeKey, threadId),
-    [revisionQuoteByScope, isolatedQuoteScopeKey, threadId],
+    () =>
+      resolveBoundRevisionQuote(
+        suggestionDraft.revisionQuote,
+        boundToThread,
+        threadId,
+        threadAccountId,
+      ),
+    [suggestionDraft.revisionQuote, boundToThread, threadId, threadAccountId],
   );
 
   useEffect(() => {
@@ -247,10 +253,6 @@ export function ChatBotTab({
   }, [threadId, threadAccountId, globalBot.sessionKey]);
 
   useEffect(() => {
-    setRevisionQuoteByScope({});
-  }, [globalBot.sessionKey]);
-
-  useEffect(() => {
     if (!latestSuggestionId) {
       prevLatestSugIdRef.current = null;
       return;
@@ -259,20 +261,7 @@ export function ChatBotTab({
     prevLatestSugIdRef.current = latestSuggestionId;
     if (prevLatest && prevLatest !== latestSuggestionId) {
       const latestRecord = suggestionsById.get(latestSuggestionId);
-      if (latestRecord?.metadata?.revisionOf && isolatedQuoteScopeKey) {
-        const revOf = latestRecord.metadata.revisionOf;
-        setRevisionQuoteByScope(prev => {
-          const cur = prev[isolatedQuoteScopeKey];
-          if (
-            cur &&
-            cur.suggestionId === revOf.suggestionId &&
-            cur.optionIndex === revOf.optionIndex &&
-            cur.lineIndex === (revOf.lineIndex ?? 0)
-          ) {
-            return {...prev, [isolatedQuoteScopeKey]: null};
-          }
-          return prev;
-        });
+      if (latestRecord?.metadata?.revisionOf) {
         const displayNum = resolveRevisionDisplayNumber(latestRecord, suggestionsById);
         setLocalLiveStatus(`已改写第 ${displayNum} 句，原句保留。`);
         pendingFocusRef.current = {
@@ -287,7 +276,7 @@ export function ChatBotTab({
         return next;
       });
     }
-  }, [latestSuggestionId, suggestionsById, isolatedQuoteScopeKey]);
+  }, [latestSuggestionId, suggestionsById]);
 
   useEffect(() => {
     const task = pendingFocusRef.current;
@@ -385,7 +374,10 @@ export function ChatBotTab({
   function triggerSuggestOrRevisionSubmit() {
     if (!canGenerate) return;
     if (activeRevisionQuote) {
-      triggerGenerate({revisionTarget: toApiRevisionTarget(activeRevisionQuote)});
+      triggerGenerate({
+        revisionQuote: activeRevisionQuote,
+        revisionTarget: toApiRevisionTarget(activeRevisionQuote),
+      });
     } else {
       triggerGenerate();
     }
@@ -420,13 +412,13 @@ export function ChatBotTab({
   }
 
   function cancelActiveRevisionQuote(restoreFocus = false) {
-    if (!isolatedQuoteScopeKey || !activeRevisionQuote) return;
+    if (!threadId || !activeRevisionQuote) return;
     const targetCardKey = lineUsageKey(
       activeRevisionQuote.suggestionId,
       activeRevisionQuote.optionIndex,
       activeRevisionQuote.lineIndex,
     );
-    setRevisionQuoteByScope(prev => ({...prev, [isolatedQuoteScopeKey]: null}));
+    onRevisionQuoteChange(threadId, null);
     if (restoreFocus) {
       pendingFocusRef.current = {selector: `[data-quote-trigger="${targetCardKey}"]`, scroll: false};
     }
@@ -460,9 +452,10 @@ export function ChatBotTab({
   }
 
   function handleQuoteLine(record: ChatSuggestionRecord, optionIndex: number, lineIndex: number) {
-    if (!threadId || !isolatedQuoteScopeKey || suggestionDraft.generating) return;
+    if (!threadId || !boundToThread || suggestionDraft.generating) return;
     const quote = buildRevisionQuoteFromCard({
       threadId,
+      waAccountId: threadAccountId,
       record,
       optionIndex,
       lineIndex,
@@ -471,7 +464,7 @@ export function ChatBotTab({
     if (!quote) return;
     setOpenMoreGroupKey('');
     setMode('suggest');
-    setRevisionQuoteByScope(prev => ({...prev, [isolatedQuoteScopeKey]: quote}));
+    onRevisionQuoteChange(threadId, quote);
     requestAnimationFrame(() => {
       composerRef.current?.focus();
     });
@@ -535,7 +528,8 @@ export function ChatBotTab({
   const hasFailedSnapshot = Boolean(
     suggestionDraft.failedIntent !== null &&
     suggestionDraft.failedIntent.trim() &&
-    suggestionDraft.intent !== suggestionDraft.failedIntent,
+    (suggestionDraft.intent !== suggestionDraft.failedIntent ||
+      !isSameRevisionQuote(activeRevisionQuote, suggestionDraft.failedRevisionQuote)),
   );
   const hasCancelledSnapshot = Boolean(
     !suggestionDraft.generating &&
@@ -628,6 +622,9 @@ export function ChatBotTab({
                       ...(suggestionDraft.failedIntent !== null
                         ? {intentOverride: suggestionDraft.failedIntent}
                         : {}),
+                      ...(suggestionDraft.failedRevisionQuote
+                        ? {revisionQuote: suggestionDraft.failedRevisionQuote}
+                        : {}),
                       ...(suggestionDraft.failedRevisionTarget
                         ? {revisionTarget: suggestionDraft.failedRevisionTarget}
                         : {}),
@@ -656,6 +653,9 @@ export function ChatBotTab({
                   onClick={() =>
                     triggerGenerate({
                       intentOverride: suggestionDraft.cancelledIntent ?? '',
+                      ...(suggestionDraft.cancelledRevisionQuote
+                        ? {revisionQuote: suggestionDraft.cancelledRevisionQuote}
+                        : {}),
                       ...(suggestionDraft.cancelledRevisionTarget
                         ? {revisionTarget: suggestionDraft.cancelledRevisionTarget}
                         : {}),

@@ -8532,6 +8532,14 @@ test('B1 Chat Bot right-panel: interleaved timeline, per-line deck, strict usage
   });
   assert.equal(prepareCalls.length, 0, 'IME Enter must never submit');
 
+  // R1 BLOCKER 1: switching to 客户信息 (unmounting ChatBotTab) and back preserves locked revision quote & typed instruction
+  await rightPanel.getByRole('tab', {name: '客户信息'}).click();
+  await rightPanel.getByRole('link', {name: 'Alpha Solar VN'}).waitFor();
+  await rightPanel.getByRole('tab', {name: 'Bot'}).click();
+  await quoteBar.waitFor();
+  assert.match(await quoteBar.textContent(), /第 2 句.*SAMPLE-INDUSTRIAL-PACKAGING/);
+  assert.equal(await composer.inputValue(), '再短一点');
+
   // Real Enter submits revisionTarget { suggestionId: sugLatestId, optionIndex: 0, lineIndex: 1 }
   await composer.press('Enter');
   const revRound1 = rightPanel.locator('[data-timeline-kind="revision"]').first();
@@ -8573,12 +8581,13 @@ test('B1 Chat Bot right-panel: interleaved timeline, per-line deck, strict usage
   await composer.fill('');
   forcePrepare404 = false;
 
-  // 4. Widths 260 / 312 / 440 / 520px × Light & Dark zero horizontal overflow (including long token)
+  // 4. Widths 260 / 312 / 440 / 520px × Light & Dark zero horizontal overflow (including long token) + real theme switch
   await page.locator('.chat-body').waitFor();
   for (const width of [260, 312, 440, 520]) {
     await page.evaluate(w => {
       document.querySelector('.chat-body')?.style.setProperty('--chat-right-w', `${w}px`);
     }, width);
+    const bgByScheme = {};
     for (const scheme of ['light', 'dark']) {
       await page.emulateMedia({colorScheme: scheme});
       const metrics = await rightPanel.evaluate(el => {
@@ -8595,7 +8604,9 @@ test('B1 Chat Bot right-panel: interleaved timeline, per-line deck, strict usage
       assert.equal(metrics.panelOverflow, 0, `${width}px (${scheme}) panel horizontal overflow`);
       assert.equal(metrics.scrollOverflow, 0, `${width}px (${scheme}) stream horizontal overflow`);
       assert.equal(metrics.docOverflow, 0, `${width}px (${scheme}) document horizontal overflow`);
+      bgByScheme[scheme] = metrics.bg;
     }
+    assert.notEqual(bgByScheme.light, bgByScheme.dark, `${width}px light and dark background must differ`);
   }
   await page.emulateMedia({colorScheme: 'light'});
 
@@ -8620,18 +8631,27 @@ test('B1 Chat Bot right-panel: interleaved timeline, per-line deck, strict usage
   await rightPanel.locator('.chat-rc-problem').getByRole('button', {name: '重试'}).click();
   await rightPanel.locator('.chat-rc-line.is-used .chat-rc-mark', {hasText: '已复制'}).waitFor();
 
-  // Start in-flight suggest on Thread A, switch immediately to empty Thread B -> Thread A late response must not leak into Thread B
+  // Start in-flight suggest on Thread A, switch immediately to empty Thread B -> Thread A late response must not leak into Thread B or pollute Thread B draft
   let releaseGate;
   const gateStarted = new Promise(resolve => {
     holdPrepareGate = {started: resolve, promise: new Promise(r => { releaseGate = r; })};
   });
+  const commitCountBeforeSwitch = commitCalls.length;
+  const latePrepareSettled = page.waitForResponse(
+    res => res.url().includes('/api/chat/suggest/prepare'),
+  ).catch(() => null);
   await composer.fill('线程A异步隔离测试');
   await composer.press('Enter');
   await gateStarted;
   await page.locator('.chat-thread-item', {hasText: 'Beta Empty Co'}).click();
   await rightPanel.locator('.gbot-empty').waitFor();
+  await composer.fill('线程B独立草稿');
   releaseGate();
-  await page.waitForTimeout(150);
+  await latePrepareSettled;
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  assert.equal(commitCalls.length, commitCountBeforeSwitch, 'aborted Thread A request must never commit');
   assert.equal(await rightPanel.locator('.chat-rc-line').count(), 0, 'Thread A late response must never leak into Thread B');
+  assert.equal(await rightPanel.locator('.chat-rc-quote-bar').count(), 0, 'Thread A quote must never leak into Thread B');
   assert.equal(await rightPanel.locator('.gbot-empty').count(), 1);
+  assert.equal(await composer.inputValue(), '线程B独立草稿', 'Thread B draft must stay untouched after Thread A settles');
 });

@@ -11,7 +11,7 @@ import {
   isSuggestionRoundExpanded,
   lineUsageKey,
   markLinesUsed,
-  resolveActiveRevisionQuote,
+  resolveBoundRevisionQuote,
   resolveDisplayLines,
   resolveLatestSuggestionId,
   resolveRevisionDisplayNumber,
@@ -172,6 +172,7 @@ test('revision quote binds explicit coordinates, chains follow-up revisions as 0
   // Multi-line quote binds explicit optionIndex=0, lineIndex=1 and displayNumber=2.
   const quoteOrig = buildRevisionQuoteFromCard({
     threadId: 'thr-a',
+    waAccountId: 'acc-1',
     record: original,
     optionIndex: 0,
     lineIndex: 1,
@@ -189,6 +190,7 @@ test('revision quote binds explicit coordinates, chains follow-up revisions as 0
   assert.equal(resolveRevisionDisplayNumber(rev1, byId), 2);
   const quoteFollowup = buildRevisionQuoteFromCard({
     threadId: 'thr-a',
+    waAccountId: 'acc-1',
     record: rev1,
     optionIndex: 0,
     lineIndex: 0,
@@ -202,10 +204,9 @@ test('revision quote binds explicit coordinates, chains follow-up revisions as 0
   });
   assert.equal(quoteFollowup.displayNumber, 2);
 
-  // Scope & thread isolation: a quote stored for thr-a never leaks into thr-b or detached scope.
-  const quotes = {'sess1:acc1:thr-a': quoteOrig};
-  assert.equal(resolveActiveRevisionQuote(quotes, 'sess1:acc1:thr-a', 'thr-a')?.suggestionId, 'sug-orig');
-  assert.equal(resolveActiveRevisionQuote(quotes, 'sess1:acc1:thr-a', 'thr-b'), null);
-  assert.equal(resolveActiveRevisionQuote(quotes, 'sess1:acc1:thr-b', 'thr-b'), null);
-  assert.equal(resolveActiveRevisionQuote(quotes, null, 'thr-a'), null);
+  // Scope, account, detach & thread isolation: a quote stored for thr-a/acc-1 never leaks into thr-b, acc-2, or detached mode.
+  assert.equal(resolveBoundRevisionQuote(quoteOrig, true, 'thr-a', 'acc-1')?.suggestionId, 'sug-orig');
+  assert.equal(resolveBoundRevisionQuote(quoteOrig, true, 'thr-b', 'acc-1'), null);
+  assert.equal(resolveBoundRevisionQuote(quoteOrig, true, 'thr-a', 'acc-2'), null);
+  assert.equal(resolveBoundRevisionQuote(quoteOrig, false, 'thr-a', 'acc-1'), null);
 });

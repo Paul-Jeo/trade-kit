@@ -71,6 +71,7 @@ import {
   resolveDisplayLines,
   wholeGroupActionKey,
   type ReplyCardInlineFailure,
+  type RevisionQuoteTarget,
   type UsedReplyLinesMap,
 } from './chat-reply-cards-state';
 import {
@@ -176,6 +177,7 @@ export function ChatRightPanel({
   onQuickCustomerChange,
   onSubmitQuickCustomer,
   onIntentChange,
+  onRevisionQuoteChange,
   onRestoreSuggestionSnapshot,
   onDismissSuggestionSnapshot,
   onGenerateSuggestions,
@@ -243,6 +245,7 @@ export function ChatRightPanel({
   onQuickCustomerChange: (threadId: string, patch: QuickCustomerFieldPatch, defaultPhone: string) => void;
   onSubmitQuickCustomer: (threadId: string) => void;
   onIntentChange: (threadId: string, intent: string) => void;
+  onRevisionQuoteChange: (threadId: string, quote: RevisionQuoteTarget | null) => void;
   onRestoreSuggestionSnapshot: (threadId: string) => void;
   onDismissSuggestionSnapshot: (threadId: string) => void;
   onGenerateSuggestions: (
@@ -1682,6 +1685,7 @@ export function ChatRightPanel({
           onFillOption={(r, i, t, li) => void handleFillOption(r, i, t, li)}
           onRetryInlineAction={handleRetryInlineAction}
           onIntentChange={onIntentChange}
+          onRevisionQuoteChange={onRevisionQuoteChange}
           onRestoreSuggestionSnapshot={onRestoreSuggestionSnapshot}
           onDismissSuggestionSnapshot={onDismissSuggestionSnapshot}
           onGenerateSuggestions={onGenerateSuggestions}

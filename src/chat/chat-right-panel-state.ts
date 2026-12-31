@@ -33,8 +33,23 @@ export const QUICK_CUSTOMER_CURRENCY_OPTIONS: ReadonlyArray<{
   label: string;
 }> = Object.entries(currencyNames).map(([code, label]) => ({code, label}));
 
+export interface RevisionQuoteTarget {
+  threadId: string;
+  waAccountId: string;
+  suggestionId: string;
+  optionIndex: number;
+  lineIndex: number;
+  isMultiLine: boolean;
+  displayNumber: number;
+  strategy: string;
+  foreignText: string;
+  chineseMeaning: string;
+  sourceCreatedAt: string;
+}
+
 export interface SuggestionGenerateOptions {
   intentOverride?: string;
+  revisionQuote?: RevisionQuoteTarget | null;
   revisionTarget?: ChatSuggestionRevisionTarget;
   deepMode?: boolean;
   forceTakeover?: boolean;
@@ -54,11 +69,15 @@ export interface CitationTierPresentation {
 
 export interface SuggestionDraftState {
   intent: string;
+  revisionQuote: RevisionQuoteTarget | null;
   pendingIntent: string;
+  pendingRevisionQuote: RevisionQuoteTarget | null;
   pendingRevisionTarget: ChatSuggestionRevisionTarget | null;
   failedIntent: string | null;
+  failedRevisionQuote: RevisionQuoteTarget | null;
   failedRevisionTarget: ChatSuggestionRevisionTarget | null;
   cancelledIntent: string | null;
+  cancelledRevisionQuote: RevisionQuoteTarget | null;
   cancelledRevisionTarget: ChatSuggestionRevisionTarget | null;
   version: number;
   generating: boolean;
@@ -111,11 +130,15 @@ export interface OrderStagePresentation {
 
 export const EMPTY_SUGGESTION_DRAFT: Readonly<SuggestionDraftState> = Object.freeze({
   intent: '',
+  revisionQuote: null,
   pendingIntent: '',
+  pendingRevisionQuote: null,
   pendingRevisionTarget: null,
   failedIntent: null,
+  failedRevisionQuote: null,
   failedRevisionTarget: null,
   cancelledIntent: null,
+  cancelledRevisionQuote: null,
   cancelledRevisionTarget: null,
   version: 0,
   generating: false,
@@ -149,6 +172,35 @@ export function getSuggestionDraft(
   return store[threadId] ?? EMPTY_SUGGESTION_DRAFT;
 }
 
+export function isSameRevisionQuote(
+  a: Pick<RevisionQuoteTarget, 'suggestionId' | 'optionIndex' | 'lineIndex'> | null | undefined,
+  b: Pick<RevisionQuoteTarget, 'suggestionId' | 'optionIndex' | 'lineIndex'> | null | undefined,
+): boolean {
+  if (!a && !b) return true;
+  if (!a || !b) return false;
+  return (
+    a.suggestionId === b.suggestionId &&
+    a.optionIndex === b.optionIndex &&
+    a.lineIndex === b.lineIndex
+  );
+}
+
+export function updateSuggestionRevisionQuote(
+  store: SuggestionDraftStore,
+  threadId: string,
+  revisionQuote: RevisionQuoteTarget | null,
+): SuggestionDraftStore {
+  const prev = store[threadId] ?? EMPTY_SUGGESTION_DRAFT;
+  if (prev.revisionQuote === revisionQuote) return store;
+  return {
+    ...store,
+    [threadId]: {
+      ...prev,
+      revisionQuote,
+    },
+  };
+}
+
 export function updateSuggestionIntent(
   store: SuggestionDraftStore,
   threadId: string,
@@ -156,14 +208,27 @@ export function updateSuggestionIntent(
 ): SuggestionDraftStore {
   const prev = store[threadId] ?? EMPTY_SUGGESTION_DRAFT;
   // Keep a separate failed-request snapshot intact while the user edits another unsent draft.
-  const keepSeparateError = Boolean(prev.error && prev.failedIntent !== null && prev.intent !== prev.failedIntent);
+  const keepSeparateError = Boolean(
+    prev.error &&
+      prev.failedIntent !== null &&
+      (prev.intent !== prev.failedIntent ||
+        !isSameRevisionQuote(prev.revisionQuote, prev.failedRevisionQuote)),
+  );
   if (prev.intent === intent && (!prev.error || keepSeparateError)) return store;
   return {
     ...store,
     [threadId]: {
       ...prev,
       intent,
-      ...(keepSeparateError ? {} : {error: '', errorStatus: null, failedIntent: null, failedRevisionTarget: null}),
+      ...(keepSeparateError
+        ? {}
+        : {
+            error: '',
+            errorStatus: null,
+            failedIntent: null,
+            failedRevisionQuote: null,
+            failedRevisionTarget: null,
+          }),
     },
   };
 }
@@ -174,16 +239,26 @@ export function restoreSuggestionSnapshot(
 ): SuggestionDraftStore {
   const prev = store[threadId];
   if (!prev) return store;
-  const snapshot = prev.failedIntent ?? prev.cancelledIntent;
+  const fromFailed = prev.failedIntent !== null;
+  const snapshot = fromFailed ? prev.failedIntent : prev.cancelledIntent;
   if (snapshot === null) return store;
+  const snapshotQuote = fromFailed ? prev.failedRevisionQuote : prev.cancelledRevisionQuote;
   return {
     ...store,
     [threadId]: {
       ...prev,
       intent: snapshot,
+      revisionQuote: snapshotQuote,
       cancelledIntent: null,
+      cancelledRevisionQuote: null,
       cancelledRevisionTarget: null,
-      ...(prev.error ? {} : {failedIntent: null, failedRevisionTarget: null}),
+      ...(prev.error
+        ? {}
+        : {
+            failedIntent: null,
+            failedRevisionQuote: null,
+            failedRevisionTarget: null,
+          }),
     },
   };
 }
@@ -199,6 +274,7 @@ export function dismissSuggestionSnapshot(
     [threadId]: {
       ...prev,
       cancelledIntent: null,
+      cancelledRevisionQuote: null,
       cancelledRevisionTarget: null,
     },
   };
@@ -213,8 +289,19 @@ export function startSuggestionGeneration(
   const requestVersion = prev.version + 1;
   const deepMode = Boolean(options.deepMode);
   const forceTakeover = Boolean(options.forceTakeover);
-  const revisionTarget = options.revisionTarget ?? null;
   const hasIntentOverride = options.intentOverride !== undefined;
+  const submittedQuote = hasIntentOverride
+    ? (options.revisionQuote ?? null)
+    : (options.revisionQuote !== undefined ? options.revisionQuote : prev.revisionQuote);
+  const revisionTarget =
+    options.revisionTarget ??
+    (submittedQuote
+      ? {
+          suggestionId: submittedQuote.suggestionId,
+          optionIndex: submittedQuote.optionIndex,
+          lineIndex: submittedQuote.lineIndex,
+        }
+      : null);
   const submittedIntent = hasIntentOverride ? options.intentOverride! : prev.intent;
   const generatingKind: SuggestionGeneratingKind = forceTakeover
     ? 'takeover'
@@ -230,11 +317,15 @@ export function startSuggestionGeneration(
       [threadId]: {
         ...prev,
         intent: hasIntentOverride ? prev.intent : '',
+        revisionQuote: hasIntentOverride ? prev.revisionQuote : null,
         pendingIntent: submittedIntent,
+        pendingRevisionQuote: submittedQuote,
         pendingRevisionTarget: revisionTarget,
         failedIntent: null,
+        failedRevisionQuote: null,
         failedRevisionTarget: null,
         cancelledIntent: null,
+        cancelledRevisionQuote: null,
         cancelledRevisionTarget: null,
         version: requestVersion,
         generating: true,
@@ -257,15 +348,19 @@ export function cancelSuggestionGeneration(
   const prev = store[threadId];
   if (!prev || (!prev.generating && prev.activeRequestVersion === null)) return store;
   const hasNewDraft = Boolean(prev.intent.trim());
+  const keepCancelled = hasNewDraft && Boolean(prev.pendingIntent.trim());
   return {
     ...store,
     [threadId]: {
       ...prev,
       intent: hasNewDraft ? prev.intent : prev.pendingIntent,
+      revisionQuote: hasNewDraft ? prev.revisionQuote : prev.pendingRevisionQuote,
       pendingIntent: '',
+      pendingRevisionQuote: null,
       pendingRevisionTarget: null,
-      cancelledIntent: hasNewDraft && prev.pendingIntent.trim() ? prev.pendingIntent : null,
-      cancelledRevisionTarget: hasNewDraft && prev.pendingIntent.trim() ? prev.pendingRevisionTarget : null,
+      cancelledIntent: keepCancelled ? prev.pendingIntent : null,
+      cancelledRevisionQuote: keepCancelled ? prev.pendingRevisionQuote : null,
+      cancelledRevisionTarget: keepCancelled ? prev.pendingRevisionTarget : null,
       version: prev.version + 1,
       generating: false,
       generatingKind: null,
@@ -283,15 +378,19 @@ export function cancelSuggestionGenerationForVersion(
   const prev = store[threadId];
   if (!prev || prev.activeRequestVersion !== requestVersion) return store;
   const hasNewDraft = Boolean(prev.intent.trim());
+  const keepCancelled = hasNewDraft && Boolean(prev.pendingIntent.trim());
   return {
     ...store,
     [threadId]: {
       ...prev,
       intent: hasNewDraft ? prev.intent : prev.pendingIntent,
+      revisionQuote: hasNewDraft ? prev.revisionQuote : prev.pendingRevisionQuote,
       pendingIntent: '',
+      pendingRevisionQuote: null,
       pendingRevisionTarget: null,
-      cancelledIntent: hasNewDraft && prev.pendingIntent.trim() ? prev.pendingIntent : null,
-      cancelledRevisionTarget: hasNewDraft && prev.pendingIntent.trim() ? prev.pendingRevisionTarget : null,
+      cancelledIntent: keepCancelled ? prev.pendingIntent : null,
+      cancelledRevisionQuote: keepCancelled ? prev.pendingRevisionQuote : null,
+      cancelledRevisionTarget: keepCancelled ? prev.pendingRevisionTarget : null,
       version: prev.version + 1,
       generating: false,
       generatingKind: null,
@@ -319,15 +418,22 @@ export function finishSuggestionGenerationSuccess(
   ) {
     return store;
   }
+  const clearMatchingQuote =
+    prev.pendingRevisionQuote !== null &&
+    isSameRevisionQuote(prev.revisionQuote, prev.pendingRevisionQuote);
   return {
     ...store,
     [threadId]: {
       ...prev,
+      revisionQuote: clearMatchingQuote ? null : prev.revisionQuote,
       pendingIntent: '',
+      pendingRevisionQuote: null,
       pendingRevisionTarget: null,
       failedIntent: null,
+      failedRevisionQuote: null,
       failedRevisionTarget: null,
       cancelledIntent: null,
+      cancelledRevisionQuote: null,
       cancelledRevisionTarget: null,
       generating: false,
       generatingKind: null,
@@ -366,11 +472,15 @@ export function finishSuggestionGenerationError(
     [threadId]: {
       ...prev,
       intent: hasNewDraft ? prev.intent : prev.pendingIntent,
+      revisionQuote: hasNewDraft ? prev.revisionQuote : prev.pendingRevisionQuote,
       pendingIntent: '',
+      pendingRevisionQuote: null,
       pendingRevisionTarget: null,
       failedIntent: prev.pendingIntent,
+      failedRevisionQuote: prev.pendingRevisionQuote,
       failedRevisionTarget: prev.pendingRevisionTarget,
       cancelledIntent: null,
+      cancelledRevisionQuote: null,
       cancelledRevisionTarget: null,
       generating: false,
       generatingKind: null,

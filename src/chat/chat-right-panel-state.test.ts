@@ -67,10 +67,12 @@ import {
   suggestionGeneratingLabel,
   updateQuickCustomerFields,
   updateSuggestionIntent,
+  updateSuggestionRevisionQuote,
   upsertRecentSuggestion,
   type ContactCopyToken,
   type QuickCustomerDraftStore,
   type QuickCustomerFieldPatch,
+  type RevisionQuoteTarget,
   type SuggestionActionToken,
   type SuggestionDraftStore,
 } from './chat-right-panel-state.ts';
@@ -1286,4 +1288,91 @@ test('revisionTarget persists across error/cancel snapshots and forwards through
     globalThis.fetch = originalFetch;
     clearChatSessionState();
   }
+});
+
+test('R1 BLOCKER 2: restoreSuggestionSnapshot atomically restores both text and revisionQuote (and clears active quote for normal snapshots)', () => {
+  const quoteA: RevisionQuoteTarget = {
+    threadId: 'thr-r1',
+    waAccountId: 'acc-1',
+    suggestionId: 'sug-a',
+    optionIndex: 0,
+    lineIndex: 1,
+    isMultiLine: true,
+    displayNumber: 2,
+    strategy: '轻松口语',
+    foreignText: 'Line A foreign',
+    chineseMeaning: '原句 A',
+    sourceCreatedAt: '2026-12-31T06:16:00Z',
+  };
+  const quoteB: RevisionQuoteTarget = {
+    threadId: 'thr-r1',
+    waAccountId: 'acc-1',
+    suggestionId: 'sug-b',
+    optionIndex: 0,
+    lineIndex: 0,
+    isMultiLine: true,
+    displayNumber: 1,
+    strategy: '直接报盘',
+    foreignText: 'Line B foreign',
+    chineseMeaning: '原句 B',
+    sourceCreatedAt: '2026-12-31T06:17:00Z',
+  };
+
+  // Case 1: Revision A fails while user types a new draft -> user clicks B -> restore brings back BOTH text and quote A.
+  let store: SuggestionDraftStore = {};
+  store = updateSuggestionRevisionQuote(store, 'thr-r1', quoteA);
+  store = updateSuggestionIntent(store, 'thr-r1', '把 A 改更礼貌');
+  const reqA = startSuggestionGeneration(store, 'thr-r1');
+  store = reqA.store;
+  assert.equal(getSuggestionDraft(store, 'thr-r1').intent, '');
+  assert.equal(getSuggestionDraft(store, 'thr-r1').revisionQuote, null);
+  assert.deepEqual(getSuggestionDraft(store, 'thr-r1').pendingRevisionQuote, quoteA);
+
+  store = updateSuggestionIntent(store, 'thr-r1', '期间输入的新草稿');
+  store = finishSuggestionGenerationError(store, {
+    threadId: 'thr-r1',
+    activeThreadId: 'thr-r1',
+    requestVersion: reqA.requestVersion,
+    error: '改写失败，请重试。',
+    errorStatus: 500,
+  });
+  store = updateSuggestionRevisionQuote(store, 'thr-r1', quoteB);
+  assert.deepEqual(getSuggestionDraft(store, 'thr-r1').revisionQuote, quoteB);
+
+  store = restoreSuggestionSnapshot(store, 'thr-r1');
+  let draft = getSuggestionDraft(store, 'thr-r1');
+  assert.equal(draft.intent, '把 A 改更礼貌');
+  assert.deepEqual(draft.revisionQuote, quoteA);
+
+  // Case 2: Revision A is cancelled while user types a new draft -> user clicks B -> restore brings back BOTH text and quote A.
+  const reqCancelA = startSuggestionGeneration(store, 'thr-r1');
+  store = updateSuggestionIntent(reqCancelA.store, 'thr-r1', '停止前的临时草稿');
+  store = cancelSuggestionGeneration(store, 'thr-r1');
+  store = updateSuggestionRevisionQuote(store, 'thr-r1', quoteB);
+  assert.deepEqual(getSuggestionDraft(store, 'thr-r1').revisionQuote, quoteB);
+
+  store = restoreSuggestionSnapshot(store, 'thr-r1');
+  draft = getSuggestionDraft(store, 'thr-r1');
+  assert.equal(draft.intent, '把 A 改更礼貌');
+  assert.deepEqual(draft.revisionQuote, quoteA);
+
+  // Case 3: Normal (non-revision) request fails -> user clicks B -> restore brings back normal text AND clears active quote B.
+  let normalStore: SuggestionDraftStore = {};
+  normalStore = updateSuggestionIntent(normalStore, 'thr-r1', '普通回复意图');
+  const reqNormal = startSuggestionGeneration(normalStore, 'thr-r1');
+  normalStore = updateSuggestionIntent(reqNormal.store, 'thr-r1', '另一条草稿');
+  normalStore = finishSuggestionGenerationError(normalStore, {
+    threadId: 'thr-r1',
+    activeThreadId: 'thr-r1',
+    requestVersion: reqNormal.requestVersion,
+    error: '生成失败',
+    errorStatus: 500,
+  });
+  normalStore = updateSuggestionRevisionQuote(normalStore, 'thr-r1', quoteB);
+  assert.deepEqual(getSuggestionDraft(normalStore, 'thr-r1').revisionQuote, quoteB);
+
+  normalStore = restoreSuggestionSnapshot(normalStore, 'thr-r1');
+  const normalDraft = getSuggestionDraft(normalStore, 'thr-r1');
+  assert.equal(normalDraft.intent, '普通回复意图');
+  assert.equal(normalDraft.revisionQuote, null);
 });

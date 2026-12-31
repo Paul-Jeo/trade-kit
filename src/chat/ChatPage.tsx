@@ -146,7 +146,7 @@ import {
   startQuickCustomerSubmit,
   startSuggestionGeneration,
   updateQuickCustomerFields,
-  updateSuggestionIntent,
+  updateSuggestionIntent, updateSuggestionRevisionQuote,
   upsertRecentSuggestion,
   type QuickCustomerDraftStore,
   type QuickCustomerFieldPatch,
@@ -2759,7 +2759,8 @@ export function ChatPage() {
     if (currentDraft.generating) return;
     const hasIntentOverride = options.intentOverride !== undefined;
     const submittedIntent = hasIntentOverride ? options.intentOverride! : currentDraft.intent;
-    const revisionTarget = options.revisionTarget;
+    const revisionQuote = hasIntentOverride ? (options.revisionQuote ?? null) : (options.revisionQuote ?? currentDraft.revisionQuote);
+    const revisionTarget = options.revisionTarget ?? (revisionQuote ? {suggestionId: revisionQuote.suggestionId, optionIndex: revisionQuote.optionIndex, lineIndex: revisionQuote.lineIndex} : undefined);
     if (revisionTarget && !submittedIntent.trim()) return;
     if (countCodePoints(submittedIntent) > MAX_SUGGESTION_INTENT_CODE_POINTS) return;
 
@@ -2778,7 +2779,7 @@ export function ChatPage() {
       const started = startSuggestionGeneration(prev, threadId, {
         deepMode,
         forceTakeover,
-        ...(revisionTarget ? {revisionTarget} : {}),
+        ...(revisionQuote ? {revisionQuote} : {}), ...(revisionTarget ? {revisionTarget} : {}),
         ...(hasIntentOverride ? {intentOverride: submittedIntent} : {}),
       });
       requestVersion = started.requestVersion;
@@ -4129,6 +4130,7 @@ export function ChatPage() {
               onQuickCustomerChange={handleQuickCustomerChange}
               onSubmitQuickCustomer={targetThreadId => void handleSubmitQuickCustomer(targetThreadId)}
               onIntentChange={handleSuggestionIntentChange}
+              onRevisionQuoteChange={(tid, quote) => commitSuggestionDraftStore(prev => updateSuggestionRevisionQuote(prev, tid, quote))}
               onRestoreSuggestionSnapshot={handleRestoreSuggestionSnapshot}
               onDismissSuggestionSnapshot={handleDismissSuggestionSnapshot}
               onGenerateSuggestions={(targetThreadId, lang, options) =>
