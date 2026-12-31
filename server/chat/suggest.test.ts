@@ -6,7 +6,7 @@ import { createServer, type Server } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import type { ChatOrderSummary, ChatThread } from "../../src/chat-types.ts";
+import type { ChatOrderSummary, ChatSuggestionRecord, ChatThread } from "../../src/chat-types.ts";
 import { upgradeCompanyWorkspace } from "../../src/companies.ts";
 import { create, pickIntoOrder } from "../../src/customers.ts";
 import { createOrder, documentView, orderProduct } from "../../src/documents.ts";
@@ -279,6 +279,8 @@ test("chat customer context and suggestions use an isolated database and offline
       assert.doesNotMatch(prompt.system, /injection|ignore instructions/);
       assert.doesNotMatch(prompt.user, /撤回内容|secret|test@example|123456|cut/);
       const payload = JSON.parse(prompt.user);
+      assert.equal(payload.revisionOf, undefined);
+      assert.equal(suggestion.metadata.revisionOf, undefined);
       assert.equal(payload.userIntent, userIntent);
       assert.deepEqual(payload.customer, { language: "vi", currency: "USD" });
       assert.doesNotMatch(prompt.user, /note-injection|Sam|Buyer/);
@@ -458,7 +460,7 @@ test("chat customer context and suggestions use an isolated database and offline
       }
     });
 
-    await t.test("30 suggestions per minute per user, history limited to five and no document budget", async () => {
+    await t.test("30 suggestions per minute per user, 20 recent rounds and no document budget", async () => {
       const ids: string[] = [];
       for (let i = 0; i < 30; i++) {
         const { suggestion } = await chat("suggest", admin, { threadId, userIntent: String(i) });
@@ -466,9 +468,108 @@ test("chat customer context and suggestions use an isolated database and offline
       }
       await chat("suggest", admin, { threadId }, 429);
       const { recentSuggestions } = await chat(context(threadId), a);
-      assert.deepEqual(recentSuggestions.map((item: { id: string }) => item.id), ids.slice(-5).reverse());
+      assert.deepEqual(recentSuggestions.map((item: { id: string }) => item.id), ids.slice(-20).reverse());
       await chat("suggest", a, { threadId });
       assert.equal((await store.pool.query("SELECT * FROM translation_budgets")).rowCount, 0);
+    });
+
+    await t.test("direct and desktop revisions quote only the selected line beyond recent history and retain both versions", async () => {
+      const { cookie, id } = await login("revision", admin, "admin");
+      await store.pool.query(`WITH bot AS (
+        INSERT INTO bot_profiles(id,workspace_id,owner_member_id,name) VALUES(gen_random_uuid(),$1,$2,'Private') RETURNING id
+      ), discussion AS (
+        INSERT INTO bot_chats(id,workspace_id,owner_member_id,bot_id,title)
+        SELECT gen_random_uuid(),$1,$2,id,'Private' FROM bot RETURNING id,bot_id
+      ) INSERT INTO bot_chat_messages(id,workspace_id,owner_member_id,bot_id,chat_id,role,content)
+        SELECT gen_random_uuid(),$1,$2,bot_id,id,'user','private-bot-note' FROM discussion`, [workspaceId, id]);
+      const line = { foreignText: "Would you like a small sample first?", chineseMeaning: "是否先拿个小样？" };
+      const original = [options[0], { ...options[1], lines: [{ ...line, foreignText: "unselected-line" }, line] }];
+      const source = (await store.pool.query(`INSERT INTO chat_ai_suggestions
+        (id,workspace_id,thread_id,wa_account_id,member_id,suggestions,adopted_index,created_at)
+        VALUES(gen_random_uuid(),$1,$2,$3,$4,$5,1,now()-interval '1 day') RETURNING id`,
+        [workspaceId, threadId, account.id, id, JSON.stringify(original)])).rows[0];
+      const history = async (): Promise<ChatSuggestionRecord[]> => (await chat(context(threadId), cookie)).recentSuggestions;
+      assert.ok(!(await history()).some(row => row.id === source.id));
+      const revisionTarget = { suggestionId: source.id, optionIndex: 1, lineIndex: 1 };
+      const revisionOf = { ...revisionTarget, strategy: options[1].strategy, ...line };
+      const request = { threadId, revisionTarget, userIntent: "再短一点", targetLang: "en" };
+      await chat("suggest/prepare", cookie, { ...request, revisionTarget: { suggestionId: source.id, optionIndex: 1 } }, 400);
+      await chat("suggest/prepare", cookie, { ...request, revisionTarget: { ...revisionTarget, lineIndex: 2 } }, 400);
+      const revised = { strategy: "简短询问", foreignText: "Want a sample?", chineseMeaning: "要样品吗？" };
+      const rawReply = { suggestions: [revised], revisionOf: { foreignText: "forged" } };
+      const { prepared } = await chat("suggest/prepare", cookie, request);
+      assert.deepEqual(prepared.revisionTarget, revisionTarget);
+      assert.deepEqual(prepared.userPayload.revisionOf, revisionOf);
+      assert.equal(prepared.userPayload.userIntent, request.userIntent);
+      assert.match(prepared.systemPrompt, /revisionOf.*userIntent/);
+      assert.doesNotMatch(JSON.stringify(prepared), /private-bot-note|unselected-line|Which size/);
+      assert.equal(prepared.schema.properties.suggestions.maxItems, 1);
+      const { suggestion: desktop } = await chat("suggest/commit", cookie, {
+        threadId, waAccountId: account.id, customerId: prepared.customerId, triggerMessage: prepared.triggerMessage,
+        userIntent: prepared.userIntent, targetLang: prepared.targetLang, revisionTarget: prepared.revisionTarget,
+        provider: "codex", rawReply,
+      });
+      answer = rawReply;
+      try {
+        const { suggestion: direct } = await chat("suggest", cookie, request);
+        const prompt = prompts.at(-1)!;
+        assert.deepEqual(JSON.parse(prompt.user), prepared.userPayload);
+        assert.equal(prompt.system, prepared.systemPrompt);
+        assert.notEqual(direct.id, desktop.id);
+        const rows = await history();
+        for (const record of [desktop, direct]) {
+          assert.notEqual(record.id, source.id);
+          assert.equal(record.adoptedIndex, null);
+          assert.deepEqual(record.suggestions, [revised]);
+          assert.deepEqual(record.metadata.revisionOf, revisionOf);
+          assert.deepEqual(rows.find(row => row.id === record.id), record);
+        }
+        const old = rows.find(row => row.id === source.id);
+        assert.deepEqual(old?.suggestions, original);
+        assert.equal(old?.adoptedIndex, 1);
+        assert.equal(old?.metadata?.revisionOf, undefined);
+        const next = { suggestionId: desktop.id, optionIndex: 0, lineIndex: 0 };
+        const followup = await chat("suggest/prepare", cookie, { ...request, revisionTarget: next, userIntent: "更委婉" });
+        assert.deepEqual(followup.prepared.userPayload.revisionOf, { ...next, ...revised });
+      } finally {
+        answer = { suggestions: options };
+      }
+    });
+
+    await t.test("reject invalid or out-of-scope references before generation and recheck on desktop commit", async () => {
+      const { cookie } = await login("revision-check", admin, "admin");
+      const { account: second } = await chat("accounts/register", b, { waJid: "second@wa" });
+      await chat("accounts/" + second.id + "/status", admin, { status: "active" });
+      await chat("sync", b, { waAccountId: second.id, threads: [{ peerJid }] });
+      const { thread: separate } = await chat("threads/lookup?accountId=" + second.id + "&peerJid=" + peerJid, b);
+      const seedSuggestion = async (workspace: string, id: string) => (await store.pool.query(`
+        INSERT INTO chat_ai_suggestions(id,workspace_id,thread_id,wa_account_id,member_id,suggestions)
+        SELECT gen_random_uuid(),$1,id,wa_account_id,$3,$4 FROM chat_threads WHERE id=$2 RETURNING id`,
+        [workspace, id, aId, JSON.stringify(options)])).rows[0].id;
+      const target = { suggestionId: await seedSuggestion(workspaceId, threadId), optionIndex: 0 };
+      const input = { threadId, userIntent: "口语一点" };
+      const { prepared } = await chat("suggest/prepare", cookie, { ...input, revisionTarget: target });
+      assert.equal(prepared.userPayload.revisionOf.foreignText, options[0].foreignText);
+      const commit = { ...input, waAccountId: account.id, customerId: prepared.customerId, targetLang: prepared.targetLang,
+        triggerMessage: prepared.triggerMessage, provider: "codex", rawReply: { suggestions: [options[1]] } };
+      const outside = [threadId, await seedSuggestion("another-workspace", threadId), await seedSuggestion(workspaceId, other.id),
+        await seedSuggestion(workspaceId, separate.id)];
+      const before = await count();
+      const calls = prompts.length;
+      for (const path of ["suggest", "suggest/prepare", "suggest/commit"]) {
+        const body = path === "suggest/commit" ? commit : input;
+        await chat(path, cookie, { ...body, revisionTarget: target, userIntent: " " }, 400);
+        for (const revisionTarget of [null, { ...target, suggestionId: "bad" }, { ...target, optionIndex: -1 },
+          { ...target, lineIndex: 0.5 }, { ...target, foreignText: "forged" }, { ...target, optionIndex: 2 },
+          { ...target, lineIndex: 1 }]) {
+          await chat(path, cookie, { ...body, revisionTarget }, 400);
+        }
+        for (const suggestionId of outside) {
+          await chat(path, cookie, { ...body, revisionTarget: { ...target, suggestionId } }, 404);
+        }
+      }
+      assert.equal(prompts.length, calls);
+      assert.equal(await count(), before);
     });
 
     await t.test("AI header inference sees at most ten rows and cannot supply prices", async () => {

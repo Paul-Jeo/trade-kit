@@ -707,6 +707,7 @@ export function generateChatSuggestions(
   const companyId = input.companyId?.trim();
   const body: ChatSuggestRequest = {
     threadId: input.threadId,
+    ...(input.revisionTarget ? {revisionTarget: input.revisionTarget} : {}),
     ...(input.userIntent !== undefined && input.userIntent.trim() ? {userIntent: input.userIntent} : {}),
     ...(input.targetLang !== undefined ? {targetLang: input.targetLang} : {}),
     ...(companyId ? {companyId} : {}),

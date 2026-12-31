@@ -276,6 +276,13 @@ export type ChatCustomerContextResponse = {
 };
 
 export type ChatSuggestionLine = { foreignText: string; chineseMeaning: string };
+export type ChatSuggestionRevisionTarget = {
+  suggestionId: string;
+  optionIndex: number;
+  /** Zero-based. Only single-line options may omit it. */
+  lineIndex?: number;
+};
+export type ChatSuggestionRevision = ChatSuggestionRevisionTarget & ChatSuggestionLine & { strategy: string };
 export type ChatSuggestionOption = {
   strategy: string;
   foreignText: string;
@@ -309,6 +316,7 @@ export type ChatSuggestionMetrics = {
   model?: string;
 };
 export type ChatSuggestionMetadata = {
+  revisionOf?: ChatSuggestionRevision;
   companyId?: string;
   kbRevision?: number;
   cardId?: string;
@@ -336,6 +344,7 @@ export type ChatSuggestionRecord = {
 
 export type ChatSuggestRequest = {
   threadId: string;
+  revisionTarget?: ChatSuggestionRevisionTarget;
   userIntent?: string;
   targetLang?: string;
   companyId?: string;
@@ -344,6 +353,7 @@ export type ChatSuggestRequest = {
 };
 export type ChatSuggestPreparedContext = {
   threadId: string;
+  revisionTarget?: ChatSuggestionRevisionTarget;
   waAccountId: string;
   customerId: string | null;
   targetLang: string;
@@ -367,6 +377,7 @@ export type ChatSuggestPrepareResponse =
   | { blocked: false; prepared: ChatSuggestPreparedContext };
 export type ChatSuggestCommitRequest = {
   threadId: string;
+  revisionTarget?: ChatSuggestionRevisionTarget;
   waAccountId: string;
   customerId: string | null;
   targetLang: string;

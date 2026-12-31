@@ -78,21 +78,32 @@ function quickCustomerInput(data: Record<string, unknown>) {
     language: optional(data.language), currency: optional(data.currency), note: optional(data.note, 4000) };
 }
 
+function suggestionIntent(data: Record<string, unknown>) {
+  const userIntent = data.userIntent === undefined ? "" : text(data.userIntent, 16 * 1024);
+  if ([...userIntent].length > 1000) throw new ApiError(400, "回复意图最多 1000 个字");
+  const target = data.revisionTarget;
+  if (target === undefined) return { userIntent };
+  if (!record(target) || Object.keys(target).some(k => !["suggestionId", "optionIndex", "lineIndex"].includes(k))) invalid();
+  if (!userIntent.trim()) throw new ApiError(400, "请填写改写要求");
+  return { userIntent, revisionTarget: {
+    suggestionId: uuid(target.suggestionId), optionIndex: integer(target.optionIndex),
+    lineIndex: target.lineIndex === undefined ? undefined : integer(target.lineIndex),
+  } };
+}
+
 function suggestionInput(data: Record<string, unknown>) {
-  if (Object.keys(data).some(k => !["threadId", "userIntent", "targetLang", "companyId", "deepMode", "forceTakeover"].includes(k))) invalid();
+  if (Object.keys(data).some(k => !["threadId", "userIntent", "revisionTarget", "targetLang", "companyId", "deepMode", "forceTakeover"].includes(k))) invalid();
   const { deepMode, forceTakeover } = data;
   if (deepMode !== undefined && typeof deepMode !== "boolean") invalid();
   if (forceTakeover !== undefined && typeof forceTakeover !== "boolean") invalid();
   const companyId = data.companyId === undefined ? undefined : text(data.companyId, 128).trim() || invalid();
-  const userIntent = data.userIntent === undefined ? "" : text(data.userIntent, 16 * 1024);
-  if ([...userIntent].length > 1000) throw new ApiError(400, "回复意图最多 1000 个字");
-  return { threadId: uuid(data.threadId), userIntent, companyId, deepMode, forceTakeover,
+  return { threadId: uuid(data.threadId), ...suggestionIntent(data), companyId, deepMode, forceTakeover,
     targetLang: data.targetLang === undefined ? undefined : text(data.targetLang) };
 }
 
 function suggestCommitInput(data: Record<string, unknown>) {
   const allowed = [
-    "threadId", "waAccountId", "customerId", "targetLang", "userIntent", "companyId", "kbRevision",
+    "threadId", "waAccountId", "customerId", "targetLang", "userIntent", "revisionTarget", "companyId", "kbRevision",
     "deepMode", "forceTakeover", "triggerMessage", "provider", "model", "latencyMs", "usage",
     "prefixMode", "rulesTruncated", "shortened", "defaultCardId", "defaultCardTitle", "rawReply",
   ];
@@ -101,8 +112,6 @@ function suggestCommitInput(data: Record<string, unknown>) {
   const waAccountId = uuid(data.waAccountId);
   const customerId = data.customerId === null ? null : text(data.customerId, 128).trim() || invalid();
   const targetLang = text(data.targetLang, 16);
-  const userIntent = data.userIntent === undefined ? "" : text(data.userIntent, 16 * 1024);
-  if ([...userIntent].length > 1000) throw new ApiError(400, "回复意图最多 1000 个字");
   const companyId = data.companyId === undefined ? undefined : text(data.companyId, 128).trim() || invalid();
   const kbRevision = data.kbRevision === undefined ? undefined : integer(data.kbRevision, 0, 2147483647);
   const deepMode = flag(data.deepMode);
@@ -135,7 +144,7 @@ function suggestCommitInput(data: Record<string, unknown>) {
   const defaultCardTitle = data.defaultCardTitle === undefined ? undefined : text(data.defaultCardTitle, 256).trim() || undefined;
   if (!record(data.rawReply)) invalid();
   return {
-    threadId, waAccountId, customerId, targetLang, userIntent, companyId, kbRevision,
+    threadId, waAccountId, customerId, targetLang, ...suggestionIntent(data), companyId, kbRevision,
     deepMode, forceTakeover, triggerMessage, provider, model, latencyMs, usage,
     prefixMode, rulesTruncated, shortened, defaultCardId, defaultCardTitle, rawReply: data.rawReply,
   };
