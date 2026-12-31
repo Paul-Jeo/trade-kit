@@ -7804,3 +7804,315 @@ test('PAUL-17 Group B1: Orbit brand logos (#2), Feishu-style CRM Kanban (#4) & C
     );
   }
 });
+
+test('PAUL-32 Wave 1B: 2-Tab KB drag-drop auto-classification, 1-click policy toggle, SKU sync, 3s recall test, RBAC, and 0 overflow', async context => {
+  const data = qaWorkspace();
+  const companyId = data.companies[0].id;
+  const snapshot = makeBrowserCrmSnapshot([]);
+  const nowIso = new Date().toISOString();
+  const {DEFAULT_KB_PRICING_CONFIG: pricingConfig, DEFAULT_KB_GUARD_CONFIG: guardConfig} = await import('../../src/kb-types.ts');
+  const samplePngBase64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+  const sampleHash = 'a'.repeat(64);
+  let role = 'admin';
+  let revision = 2;
+  const kbState = {
+    company: {companyId, revision, prefixHash: 'p1', pricingConfig, guardConfig, updatedAt: nowIso},
+    entries: [
+      {
+        id: '11111111-1111-4111-8111-111111111101',
+        companyId,
+        kind: 'fact',
+        topic: '产品认证',
+        title: 'JA 590W 质保条款',
+        content: '25 年线性功率质保，提供 TUV 与 CE 证书。',
+        searchAliases: 'JA Solar 590W warranty',
+        priority: 80,
+        status: 'active',
+        sourceRef: '手册.md',
+        updatedAt: nowIso,
+      },
+      {
+        id: '11111111-1111-4111-8111-111111111102',
+        companyId,
+        kind: 'rule',
+        topic: '风控红线',
+        title: '严禁外发人民币成本表',
+        content: '成本表仅内部核算使用。',
+        searchAliases: '成本 底价',
+        priority: 95,
+        status: 'active',
+        sourceRef: '红线.md',
+        updatedAt: nowIso,
+      },
+    ],
+    quotes: [],
+    assets: [],
+    recentImports: [],
+    skill: {
+      version: '1.0',
+      coreStrategyCount: 12,
+      deepCardCount: 5,
+      prefixMode: 'inline',
+      estimatedPrefixTokens: 420,
+      prefixBudgetTokens: 8000,
+    },
+  };
+  let uploadCalls = 0;
+  let syncCalls = 0;
+  let toggleCalls = 0;
+  let recallCalls = 0;
+
+  const page = await browser.newPage({viewport: {width: 1440, height: 900}});
+  context.after(() => page.close());
+  page.setDefaultTimeout(10000);
+  await page.addInitScript(id => localStorage.setItem('trade-kit-current-company', id), companyId);
+  await page.route('**/*', async route => {
+    const req = route.request();
+    const {pathname} = new URL(req.url());
+    if (req.isNavigationRequest()) return route.fulfill({path: 'dist/index.html'});
+    if (pathname.startsWith('/assets/')) return route.fulfill({path: join('dist/assets', basename(pathname))});
+    if (pathname === `/api/assets/${sampleHash}/preview` || pathname === `/api/assets/${sampleHash}/original`) {
+      return route.fulfill({status: 200, contentType: 'image/png', body: Buffer.from(samplePngBase64, 'base64')});
+    }
+    const json = (value, status = 200) => route.fulfill({status, json: value});
+    if (pathname === '/api/session') return json({openAccess: false, user: {id: role, role, name: role}});
+    if (pathname === '/api/state') return json({revision: 1, data});
+    if (pathname === '/api/crm/snapshot') return json(snapshot);
+    if (pathname === '/api/bots/review') return json({items: [], groups: [], pendingCount: 0, nextCursor: null});
+    if (pathname === '/api/bots/chats/by-scope') return json({chat: null, messages: []});
+    if (pathname === '/api/kb/workspace') return json(kbState);
+
+    if (pathname === '/api/kb/assets/upload' && req.method() === 'POST') {
+      if (role !== 'admin') return json({error: '仅管理员可修改公司知识库与价格规则'}, 403);
+      uploadCalls += 1;
+      const body = req.postDataJSON();
+      revision += 1;
+      kbState.company = {...kbState.company, revision};
+      const asset = {
+        id: `22222222-2222-4222-8222-22222222220${uploadCalls}`,
+        companyId,
+        assetHash: sampleHash,
+        ...(body.sendPolicy === 'allow'
+          ? {previewUrl: `/api/assets/${sampleHash}/preview`, originalUrl: `/api/assets/${sampleHash}/original`}
+          : {}),
+        filename: body.filename,
+        relativePath: body.relativePath || body.filename,
+        title: body.filename,
+        useCase: '',
+        sendPolicy: body.sendPolicy || 'allow',
+        cautionNote: body.cautionNote || '',
+        updatedAt: nowIso,
+      };
+      kbState.assets = [asset, ...kbState.assets];
+      return json({asset, storedBinary: true, company: kbState.company});
+    }
+
+    if (pathname === '/api/kb/assets' && req.method() === 'POST') {
+      if (role !== 'admin') return json({error: '仅管理员可修改公司知识库与价格规则'}, 403);
+      const body = req.postDataJSON();
+      revision += 1;
+      kbState.company = {...kbState.company, revision};
+      const asset = {
+        id: '22222222-2222-4222-8222-222222222299',
+        companyId,
+        assetHash: null,
+        filename: body.filename,
+        relativePath: body.relativePath || body.filename,
+        title: body.filename,
+        useCase: '',
+        sendPolicy: body.sendPolicy || 'forbidden',
+        cautionNote: body.cautionNote || '',
+        updatedAt: nowIso,
+      };
+      kbState.assets = [asset, ...kbState.assets];
+      return json({asset, company: kbState.company});
+    }
+
+    if (pathname.startsWith('/api/kb/assets/') && req.method() === 'PATCH') {
+      if (role !== 'admin') return json({error: '仅管理员可修改公司知识库与价格规则'}, 403);
+      toggleCalls += 1;
+      const assetId = pathname.split('/').pop();
+      const body = req.postDataJSON();
+      revision += 1;
+      kbState.company = {...kbState.company, revision};
+      let updated = null;
+      kbState.assets = kbState.assets.map(a => {
+        if (a.id !== assetId) return a;
+        const nextPolicy = body.sendPolicy ?? a.sendPolicy;
+        updated = {
+          ...a,
+          sendPolicy: nextPolicy,
+          ...(nextPolicy === 'allow' && a.assetHash
+            ? {previewUrl: `/api/assets/${a.assetHash}/preview`, originalUrl: `/api/assets/${a.assetHash}/original`}
+            : {previewUrl: undefined, originalUrl: undefined}),
+        };
+        return updated;
+      });
+      return json({asset: updated, company: kbState.company});
+    }
+
+    if (pathname === '/api/kb/sync-products' && req.method() === 'POST') {
+      if (role !== 'admin') return json({error: '仅管理员可修改公司知识库与价格规则'}, 403);
+      syncCalls += 1;
+      const firstRun = syncCalls === 1;
+      if (firstRun) {
+        revision += 1;
+        kbState.company = {...kbState.company, revision};
+        kbState.quotes = [{
+          id: '33333333-3333-4333-8333-333333333301',
+          companyId,
+          productId: 'prod-590',
+          brand: '晶澳',
+          model: 'JAM66D45-590',
+          spec: '双面 590W',
+          category: '组件',
+          unit: 'pcs',
+          costPrice: 105,
+          costCurrency: 'USD',
+          formulaMode: 'fixed_usd',
+          stockStatus: 'in_stock',
+          restrictions: '',
+          sourceRef: 'product_library:prod-590',
+          searchAliases: 'JA Solar 590W',
+          updatedAt: nowIso,
+        }];
+      }
+      return json({
+        insertedQuotes: firstRun ? 1 : 0,
+        updatedQuotes: 0,
+        unchangedQuotes: firstRun ? 0 : 1,
+        skippedManual: 0,
+        skippedDisabled: 0,
+        skippedUnassigned: 1,
+        skippedOtherCompany: 0,
+        syncedAssets: 0,
+        unchangedAssets: 0,
+        revisionBumped: firstRun,
+        isMultiCompany: true,
+        company: kbState.company,
+      });
+    }
+
+    if (pathname === '/api/kb/recall-test' && req.method() === 'POST') {
+      recallCalls += 1;
+      return json({
+        elapsedMs: 11,
+        facts: kbState.entries.filter(e => e.kind === 'fact'),
+        quotes: kbState.quotes.map(q => ({
+          rowId: q.id,
+          brand: q.brand,
+          model: q.model,
+          spec: q.spec,
+          category: q.category,
+          unit: q.unit,
+          stockStatus: q.stockStatus,
+          restrictions: q.restrictions,
+          sourceRef: q.sourceRef,
+          computedUsd: 105,
+          formulaText: '参考对外价 $105.000/pcs（FOB China）',
+          ...(role === 'admin' ? {internalFormula: '固定美元价 = $105.000/pcs'} : {}),
+          markupRate: null,
+          restrictedWarning: '',
+        })),
+        assets: kbState.assets.filter(a => a.sendPolicy === 'allow'),
+        diagnostics: {
+          blockedForbiddenAssets: 1,
+          blockedDeprecatedEntries: 1,
+          blockedInternalRules: 1,
+          redactedFactCount: 1,
+          redactedTerms: ['内部成本/底价'],
+        },
+      });
+    }
+
+    return route.fulfill({status: 404, json: {}});
+  });
+
+  await page.goto('https://trade-kit.test/knowledge');
+  const kb = page.locator('.kb-page');
+  await kb.getByRole('tab', {name: /对外业务知识与产品素材/}).waitFor();
+  await kb.getByRole('tab', {name: /内部报价底线与风控红线/}).waitFor();
+  assert.equal(await kb.getByRole('tab').count(), 2);
+
+  // 1. Admin file upload auto-classification: 1 allow PNG image + 1 internal cost PDF
+  const fileInput = kb.locator('input[type="file"][aria-label="选择图片或文件自动分级"]');
+  await fileInput.setInputFiles([
+    {name: 'ja-590w-photo.png', mimeType: 'image/png', buffer: Buffer.from(samplePngBase64, 'base64')},
+    {name: '2026内部底价表.pdf', mimeType: 'application/pdf', buffer: Buffer.from('%PDF-1.7 test')},
+  ]);
+  await kb.getByText('ja-590w-photo.png').first().waitFor();
+  await kb.getByText('已完成 2 份文件自动分级（1 份可外发，1 份归入内部禁发）').waitFor();
+  assert.equal(uploadCalls, 1);
+
+  // Verify thumbnail image loads for allow raster asset
+  const thumbImg = kb.locator('.kb-asset-thumb-box img').first();
+  await thumbImg.waitFor();
+  assert.equal(await thumbImg.getAttribute('src'), `/api/assets/${sampleHash}/preview`);
+
+  // 2. 1-click reclassify policy toggle
+  await kb.getByRole('button', {name: '改归内部禁发'}).first().click();
+  assert.equal(toggleCalls, 1);
+  await kb.getByRole('button', {name: '改归对外可发'}).first().click();
+  assert.equal(toggleCalls, 2);
+
+  // 3. SKU sync button + multi-company unassigned notice
+  await kb.getByRole('button', {name: '从产品库同步 SKU'}).click();
+  await kb.getByTestId('kb-sync-result').getByText(/新增 1/).waitFor();
+  await kb.getByTestId('kb-sync-result').getByText(/未指定「归属工厂」/).waitFor();
+  assert.equal(syncCalls, 1);
+
+  // 4. Right-side 3s recall test panel
+  const recallPanel = page.locator('.kb-recall-panel');
+  await recallPanel.getByLabel('召回自测问题').fill('JA 590W 报价');
+  await recallPanel.getByRole('button', {name: '测试召回'}).click();
+  await recallPanel.getByTestId('kb-recall-elapsed').waitFor();
+  await recallPanel.getByTestId('kb-recall-guard').getByText(/已安全拦截/).waitFor();
+  await recallPanel.getByText('参考对外价 $105.000/pcs（FOB China）').waitFor();
+  await recallPanel.getByText(/内部核算：/).waitFor();
+  assert.equal(recallCalls, 1);
+
+  // 5. Switch to Tab 2 (Internal) and verify rules & quotes
+  await kb.getByRole('tab', {name: /内部报价底线与风控红线/}).click();
+  await kb.getByText('严禁外发人民币成本表').waitFor();
+  await kb.getByText('2026内部底价表.pdf').first().waitFor();
+
+  // 6. Viewport 0 horizontal overflow: 1440px, 1280px + 312px Bot sidebar, 390px mobile
+  for (const vp of [{width: 1440, height: 900}, {width: 1280, height: 800}]) {
+    await page.setViewportSize(vp);
+    assert.equal(
+      await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth),
+      0,
+      `KB ${vp.width}px must have 0 horizontal overflow`,
+    );
+  }
+  // Open 312px Digital Employee sidebar at 1280px
+  await page.locator('[data-shell-right-toggle="header"]').click();
+  await page.locator('.global-bot-sidebar').waitFor();
+  assert.equal(
+    await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth),
+    0,
+    'KB 1280px + 312px Bot sidebar must have 0 horizontal overflow',
+  );
+  await page.locator('[data-shell-right-toggle="header"]').click();
+
+  await page.setViewportSize({width: 390, height: 844});
+  assert.equal(
+    await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth),
+    0,
+    'KB 390px mobile must have 0 horizontal overflow',
+  );
+
+  // 7. Member read-only RBAC: zero write controls on both tabs & no internalFormula in recall test
+  await page.setViewportSize({width: 1440, height: 900});
+  role = 'member';
+  await page.reload();
+  await kb.getByRole('tab', {name: /对外业务知识与产品素材/}).waitFor();
+  assert.equal(await kb.getByTestId('kb-quick-dropzone').count(), 0);
+  assert.equal(await kb.getByRole('button', {name: /从产品库同步|新增|导入|编辑|删除|废弃|保存|登记/}).count(), 0);
+  await recallPanel.getByLabel('召回自测问题').fill('JA 590W 报价');
+  await recallPanel.getByRole('button', {name: '测试召回'}).click();
+  await recallPanel.getByText('参考对外价 $105.000/pcs（FOB China）').waitFor();
+  assert.equal(await recallPanel.getByText(/内部核算：/).count(), 0);
+  await kb.getByRole('tab', {name: /内部报价底线与风控红线/}).click();
+  assert.equal(await kb.getByRole('button', {name: /从产品库同步|新增|导入|编辑|删除|废弃|保存|登记/}).count(), 0);
+});

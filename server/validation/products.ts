@@ -14,9 +14,10 @@ const libraryFields = (v: any) => {
   return paramRows(v.params);
 };
 export const libraryProduct = (v: any) => {
-  keys(v, ["id", "version", "owner", "variants", "disabled", "updated", ...libraryFieldKeys]);
+  keys(v, ["id", "version", "owner", "companyId", "variants", "disabled", "updated", ...libraryFieldKeys]);
   integer(v.version, 1);
   if (v.owner !== undefined) id(v.owner);
+  if (v.companyId !== undefined) id(v.companyId);
   bool(v.disabled);
   text(v.updated);
   const base = libraryFields(v);

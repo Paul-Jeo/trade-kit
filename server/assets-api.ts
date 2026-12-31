@@ -6,7 +6,7 @@ import { ApiError } from "./api-error.ts";
 import {
   persistImage, readAssetMetadata, readAssetOriginal, readAssetPreview, savePreview,
 } from "./asset-store.ts";
-import { normalizeImage, PREVIEW_VERSION } from "./images.ts";
+import { normalizeAssetPreview, PREVIEW_VERSION } from "./images.ts";
 
 const builds = new Map<string, ReturnType<typeof savePreview>>();
 
@@ -15,7 +15,7 @@ function buildPreview(id: string) {
   const pending = builds.get(key);
   if (pending) return pending;
   const build = readAssetOriginal(store.pool, workspaceId, id)
-    .then(source => normalizeImage(source.mime, source.bytes))
+    .then(source => normalizeAssetPreview(source.mime, source.bytes))
     .then(image => store.transaction(c => savePreview(c, workspaceId, id, image)))
     .finally(() => builds.delete(key));
   builds.set(key, build);
@@ -68,7 +68,7 @@ export function assetsMiddleware(): Connect.NextHandleFunction {
             bytes: await readAssetPreview(store.pool, workspaceId, id)
               ?? (await buildPreview(id)).bytes,
           };
-      if (!["image/png", "image/jpeg", "image/webp"].includes(mime))
+      if (!["image/png", "image/jpeg", "image/webp", "image/gif"].includes(mime))
         throw new ApiError(400, "旧图片类型不受支持");
       res.statusCode = 200;
       res.setHeader("Content-Type", mime);

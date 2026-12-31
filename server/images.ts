@@ -100,6 +100,61 @@ export async function normalizeImage(mime: string, bytes: Buffer) {
     active--;
   }
 }
+export async function normalizeAssetPreview(mime: string, bytes: Buffer) {
+  if (mime !== "image/gif") return normalizeImage(mime, bytes);
+  if (active >= 2) throw new ApiError(429, "图片处理繁忙，请稍后重试");
+  active++;
+  try {
+    const pipeline = sharp(bytes, {
+      limitInputPixels: 40_000_000,
+      failOn: "error",
+      pages: 1,
+    });
+    const metadata = await pipeline.metadata();
+    if (metadata.format !== "gif")
+      throw new ApiError(400, "图片内容与类型不一致");
+    const width = metadata.width;
+    const height = metadata.pageHeight || metadata.height;
+    if (!width || !height || width * height > 40_000_000)
+      throw new ApiError(413, "图片超过4000万像素");
+    const preview = await pipeline
+      .resize({
+        width: 1600,
+        height: 1600,
+        fit: "inside",
+        withoutEnlargement: true,
+      })
+      .png()
+      .timeout({ seconds: 15 })
+      .toBuffer({ resolveWithObject: true });
+    return {
+      original: {
+        mime,
+        size: bytes.length,
+        sha256: byteHash(bytes),
+        width,
+        height,
+      },
+      preview: {
+        mime: "image/png",
+        width: preview.info.width,
+        height: preview.info.height,
+        size: preview.data.length,
+        sha256: byteHash(preview.data),
+        version: PREVIEW_VERSION,
+      },
+      bytes: preview.data,
+    };
+  } catch (e) {
+    if (e instanceof ApiError) throw e;
+    const message = e instanceof Error ? e.message : "";
+    if (/pixel limit/i.test(message))
+      throw new ApiError(413, "图片超过4000万像素");
+    throw new ApiError(400, "图片无法解码或已损坏");
+  } finally {
+    active--;
+  }
+}
 export function collectImages(data: unknown) {
   const values = new Set<string>();
   const walk = (v: any) => {

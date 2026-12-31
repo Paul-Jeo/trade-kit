@@ -22,7 +22,18 @@ const configFields = `company_id AS "companyId",revision,pricing_config AS "pric
   guard_config AS "guardConfig",updated_at AS "updatedAt"`;
 
 function records(table: string) {
-  return `ARRAY(SELECT data || jsonb_build_object('id',id,'companyId',company_id,'updatedAt',updated_at)
+  if (table === "kb_assets") {
+    return `ARRAY(SELECT (data - '_storedAsset' - 'syncHash') || jsonb_build_object(
+      'id',id,'companyId',company_id,'updatedAt',updated_at,
+      'assetHash',CASE WHEN (data->>'_storedAsset')::boolean IS TRUE THEN asset_hash ELSE COALESCE(asset_hash, data->>'assetHash') END
+    ) || CASE
+      WHEN asset_hash IS NOT NULL AND COALESCE(data->>'sendPolicy','forbidden')='allow'
+      THEN jsonb_build_object('previewUrl','/api/assets/' || asset_hash || '/preview','originalUrl','/api/assets/' || asset_hash || '/original')
+      ELSE '{}'::jsonb
+    END
+    FROM kb_assets WHERE ${scope} ORDER BY updated_at DESC,id)`;
+  }
+  return `ARRAY(SELECT (data - 'syncHash' - 'syncedPrice') || jsonb_build_object('id',id,'companyId',company_id,'updatedAt',updated_at)
     FROM ${table} WHERE ${scope} ORDER BY updated_at DESC,id)`;
 }
 
@@ -74,10 +85,54 @@ export async function patchCompanyTx(db: PoolClient, id: string, patch: KbCompan
 }
 
 type Change = { id: string; data: object };
+const hashPattern = /^[a-f0-9]{64}$/i;
+
 export async function upsertTx(db: Db, companyId: string, collection: Collection, changes: Change[]) {
   if (!changes.length) return;
   if (new Set(changes.map(c => c.id)).size !== changes.length) throw new ApiError(409, "同一记录只能应用一项修改");
   const table = tables[collection];
+  if (collection === "assets") {
+    const candidateHashes = [...new Set(
+      changes
+        .map(c => (c.data as Record<string, unknown>).assetHash)
+        .filter((h): h is string => typeof h === "string" && hashPattern.test(h))
+        .map(h => h.toLowerCase()),
+    )];
+    const storedHashes = new Set<string>();
+    if (candidateHashes.length) {
+      const { rows } = await db.query<{ hash: string }>(
+        "SELECT hash FROM assets WHERE workspace_id=$1 AND hash=ANY($2::text[])",
+        [workspaceId, candidateHashes],
+      );
+      for (const r of rows) storedHashes.add(r.hash.toLowerCase());
+    }
+    const payload = changes.map(c => {
+      const record = { ...(c.data as Record<string, unknown>) };
+      delete record._storedAsset;
+      const rawHash = record.assetHash;
+      if (typeof rawHash === "string" && hashPattern.test(rawHash)) {
+        const lower = rawHash.toLowerCase();
+        if (storedHashes.has(lower)) {
+          record.assetHash = lower;
+          record._storedAsset = true;
+          return { id: c.id, asset_hash: lower, data: record };
+        }
+        return { id: c.id, asset_hash: null, data: record };
+      }
+      if (rawHash === null) {
+        return { id: c.id, asset_hash: null, data: record };
+      }
+      return { id: c.id, asset_hash: null, data: record };
+    });
+    await db.query(`INSERT INTO kb_assets(workspace_id,company_id,id,asset_hash,data)
+      SELECT $1,$2,id,asset_hash,data FROM jsonb_to_recordset($3::jsonb) AS r(id uuid,asset_hash text,data jsonb)
+      ON CONFLICT(workspace_id,company_id,id) DO UPDATE SET
+        asset_hash = CASE WHEN (excluded.data ? 'assetHash') THEN excluded.asset_hash ELSE kb_assets.asset_hash END,
+        data = CASE WHEN (excluded.data ? 'assetHash') THEN (kb_assets.data - '_storedAsset') || excluded.data ELSE kb_assets.data || excluded.data END,
+        updated_at = clock_timestamp()`,
+    [workspaceId, companyId, JSON.stringify(payload)]);
+    return;
+  }
   await db.query(`INSERT INTO ${table}(workspace_id,company_id,id,data)
     SELECT $1,$2,id,data FROM jsonb_to_recordset($3::jsonb) AS r(id uuid,data jsonb)
     ON CONFLICT(workspace_id,company_id,id) DO UPDATE SET data=${table}.data||excluded.data,updated_at=clock_timestamp()`,
@@ -95,11 +150,20 @@ export async function editRecordTx(db: PoolClient, companyId: string, collection
     const id = recordId ?? randomUUID();
     const table = tables[collection];
     const args = [workspaceId, companyId, id];
-    let previous = {};
+    let previous: Record<string, unknown> = {};
     if (recordId) {
-      const { rows } = await db.query(`SELECT data FROM ${table} WHERE ${scope} AND id=$3`, args);
+      const sql = collection === "assets"
+        ? `SELECT data, asset_hash FROM kb_assets WHERE ${scope} AND id=$3`
+        : `SELECT data FROM ${table} WHERE ${scope} AND id=$3`;
+      const { rows } = await db.query<{ data: Record<string, unknown>; asset_hash?: string | null }>(sql, args);
       if (!rows.length) throw new ApiError(404, "找不到知识库记录");
-      previous = rows[0].data;
+      previous = { ...rows[0].data };
+      if (collection === "assets") {
+        if (previous._storedAsset === true) {
+          previous.assetHash = rows[0].asset_hash ?? null;
+        }
+        delete previous._storedAsset;
+      }
     }
     if (edit) await upsertTx(db, companyId, collection, [{ id, data: edit(previous) }]);
     else await db.query(`DELETE FROM ${table} WHERE ${scope} AND id=$3`, args);
@@ -119,6 +183,8 @@ export type AssetCreatePatch = {
   title?: string;
   useCase?: string;
   cautionNote?: string;
+  materialScope?: "company" | "role";
+  tags?: string[];
 };
 
 export function batchUpsertAssets(companyId: string, inputs: AssetCreatePatch[]) {
@@ -150,18 +216,20 @@ export async function batchUpsertAssetsTx(db: PoolClient, companyId: string, inp
       const useCase = item.useCase?.trim() ? item.useCase.trim() : (base?.useCase ?? "");
       const cautionNote = item.cautionNote?.trim() ? item.cautionNote.trim() : (base?.cautionNote ?? "");
       const assetHash = item.assetHash !== undefined && item.assetHash !== null ? item.assetHash : (base?.assetHash ?? null);
-      dedup.set(key, {
-        id,
-        data: {
-          filename: item.filename,
-          relativePath: item.relativePath,
-          sendPolicy,
-          title,
-          useCase,
-          cautionNote,
-          assetHash,
-        },
-      });
+      const materialScope = item.materialScope ?? base?.materialScope;
+      const tags = item.tags !== undefined ? item.tags : base?.tags;
+      const data: KbAssetWriteInput = {
+        filename: item.filename,
+        relativePath: item.relativePath,
+        sendPolicy,
+        title,
+        useCase,
+        cautionNote,
+        assetHash,
+        ...(materialScope ? { materialScope } : {}),
+        ...(tags?.length ? { tags } : {}),
+      };
+      dedup.set(key, { id, data });
     }
     const changes = [...dedup.values()];
     if (changes.length) {

@@ -106,6 +106,7 @@ export type KbComputedQuote = {
   sourceRef: string;
   computedUsd: number | null;
   formulaText: string;
+  internalFormula?: string;
   markupRate: number | null;
   restrictedWarning: string;
 };
@@ -114,6 +115,8 @@ export type KbAsset = KbMaterialMetadata & {
   id: string;
   companyId: string;
   assetHash?: string | null;
+  previewUrl?: string;
+  originalUrl?: string;
   filename: string;
   relativePath: string;
   title: string;
@@ -130,11 +133,51 @@ export type KbRecallTestRequest = {
   limit?: number;
 };
 
+export type KbRecallTestDiagnostics = {
+  blockedForbiddenAssets: number;
+  blockedDeprecatedEntries: number;
+  blockedInternalRules: number;
+  redactedFactCount: number;
+  redactedTerms: string[];
+};
+
 export type KbRecallTestResponse = {
   elapsedMs: number;
   facts: KbEntry[];
   quotes: KbComputedQuote[];
   assets: KbAsset[];
+  diagnostics?: KbRecallTestDiagnostics;
+};
+
+export type KbAssetImageUploadRequest = KbMaterialMetadata & {
+  filename: string;
+  relativePath?: string;
+  dataUrl: string;
+  title?: string;
+  useCase?: string;
+  sendPolicy?: KbAssetPolicy;
+  cautionNote?: string;
+};
+
+export type KbAssetImageUploadResponse = {
+  asset: KbAsset;
+  storedBinary: boolean;
+  company: KbCompanyConfig;
+};
+
+export type KbProductSyncResponse = {
+  insertedQuotes: number;
+  updatedQuotes: number;
+  unchangedQuotes: number;
+  skippedManual: number;
+  skippedDisabled: number;
+  skippedUnassigned: number;
+  skippedOtherCompany: number;
+  syncedAssets: number;
+  unchangedAssets: number;
+  revisionBumped: boolean;
+  isMultiCompany: boolean;
+  company: KbCompanyConfig;
 };
 
 export type KbEntryDiffOp =
@@ -335,6 +378,10 @@ export type KbExportBundle = {
 export const KB_FORBIDDEN_PATH_PATTERN =
   /(禁用|禁止外发|禁发|仅内部留档|内部留档|仅限内部|严禁外发|不可外发|勿发客户|机密|forbidden|internal[-_\s]?only|do[-_\s]?not[-_\s]?send|confidential)/i;
 
+export const KB_INTERNAL_REDLINE_PATTERN =
+  /(底价|成本|毛利|利润|水单|银行|对公账户|出厂价|核价|结算单|internal|cost|margin|bank|swift|factory[-_\s]?price)/i;
+
+export const KB_MAX_ASSET_IMAGE_BYTES = 14 * 1024 * 1024;
 export const KB_MAX_BINARY_FILE_BYTES = 6 * 1024 * 1024;
 export const KB_MAX_IMPORT_REQUEST_BYTES = 12 * 1024 * 1024;
 export const KB_SAFE_IMPORT_BATCH_BYTES = 10 * 1024 * 1024;
