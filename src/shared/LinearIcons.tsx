@@ -367,6 +367,25 @@ export function LinearPlusIcon({size = 14, ...props}: LinearIconProps) {
   );
 }
 
+export function LinearEditIcon({size = 14, ...props}: LinearIconProps) {
+  return (
+    <svg {...baseProps(size, props)}>
+      <path d="M16.5 4.5 19.5 7.5 8.5 18.5H5.5v-3L16.5 4.5Z"/>
+      <path d="m14 7 3 3"/>
+    </svg>
+  );
+}
+
+export function LinearTrashIcon({size = 14, ...props}: LinearIconProps) {
+  return (
+    <svg {...baseProps(size, props)}>
+      <path d="M4.5 7h15M9.5 7V5a1 1 0 0 1 1-1h3a1 1 0 0 1 1 1v2"/>
+      <path d="M6.5 7l1 12a1.5 1.5 0 0 0 1.5 1.5h6a1.5 1.5 0 0 0 1.5-1.5l1-12"/>
+      <path d="M10 11v5.5M14 11v5.5"/>
+    </svg>
+  );
+}
+
 export function LinearListIcon({size = 14, ...props}: LinearIconProps) {
   return (
     <svg {...baseProps(size, props)}>

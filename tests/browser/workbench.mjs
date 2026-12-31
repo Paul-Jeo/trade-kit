@@ -7721,3 +7721,184 @@ test('PAUL-17 Group B1: Orbit brand logos (#2), Feishu-style CRM Kanban (#4) & C
     );
   }
 });
+
+test('PAUL-46: chat right panel quick replies support inline edit, Escape layering, fill, and localStorage persistence', async context => {
+  const data = qaWorkspace();
+  const page = await browser.newPage({viewport: {width: 1440, height: 900}});
+  const errors = [];
+  context.after(async () => {
+    await page.close();
+    assert.deepEqual(errors, []);
+  });
+  page.setDefaultTimeout(5000);
+  page.on('pageerror', error => errors.push(error.message));
+  page.on('console', msg => {
+    if (msg.type() === 'error') errors.push(msg.text());
+  });
+
+  await page.addInitScript(
+    ({companyId}) => {
+      localStorage.setItem('trade-kit-current-company', companyId);
+      const status = {
+        platform: 'whatsapp',
+        waState: 'ready',
+        waJid: '8613800008801@s.whatsapp.net',
+        accountStatus: 'active',
+        pendingQueue: 0,
+        pendingMedia: 0,
+        lastSyncAt: null,
+        lastError: '',
+        slot: 'primary',
+        slots: ['primary'],
+      };
+      const activeChat = {
+        platform: 'whatsapp',
+        waJid: '8613800008801@s.whatsapp.net',
+        peerJid: '639175550101@s.whatsapp.net',
+        peerPhone: '+63 917 555 0101',
+        peerName: 'Carlos Cruz',
+        isGroup: false,
+      };
+      window.__fillCalls = [];
+      window.__activeChatListeners = [];
+      window.tradeKitDesktop = {
+        setWhatsAppLayout: async () => {},
+        getStatus: async () => status,
+        refreshSync: async () => status,
+        switchPlatform: async platform => ({...status, platform}),
+        switchSlot: async slot => ({...status, slot}),
+        addSlot: async () => status,
+        fillComposer: async input => {
+          window.__fillCalls.push(input);
+          return {ok: true};
+        },
+        setAutoTranslate: async () => {},
+        onStatus: listener => {
+          queueMicrotask(() => listener(status));
+          return () => {};
+        },
+        onActiveChat: listener => {
+          window.__activeChatListeners.push(listener);
+          setTimeout(() => listener(activeChat), 50);
+          return () => {};
+        },
+      };
+    },
+    {companyId: data.companies[0].id},
+  );
+
+  await page.route('**/*', route => {
+    const request = route.request();
+    const {pathname} = new URL(request.url());
+    if (request.isNavigationRequest()) return route.fulfill({path: 'dist/index.html'});
+    if (pathname.startsWith('/assets/')) return route.fulfill({path: join('dist/assets', basename(pathname))});
+    if (pathname === '/favicon.ico' || pathname === '/favicon.svg') return route.fulfill({status: 204});
+    if (pathname === '/api/session') return route.fulfill({json: {openAccess: false, user: {id: 'qa', role: 'admin', name: '测试员'}}});
+    if (pathname === '/api/bots/me') return route.fulfill({json: {pendingReviewCount: 0, policy: {enabled: false}, activeRun: null, killSwitch: {disabled: false, reason: ''}}});
+    if (pathname === '/api/bots/workspace') return route.fulfill({json: {bots: [{id: '11111111-1111-4111-8111-111111111111', name: 'CRM 助手', description: '', avatar: 'robot', presetKind: 'crm', agent: 'codex', model: 'gpt-5.4', reasoningEffort: 'medium', paused: false, soul: '', memory: '', enabledMcpIds: [], capabilities: {crmSync: true, orderPrefill: true, browserAutomation: true}, createdAt: '2026-12-18T00:00:00Z', updatedAt: '2026-12-18T00:00:00Z'}], chats: [], automations: []}});
+    if (pathname === '/api/bots/chats/by-scope') return route.fulfill({json: {chat: null, messages: []}});
+    if (pathname === '/api/bots/decisions/pending') return route.fulfill({json: {count: 0, decisions: []}});
+    if (pathname === '/api/bots/plans') return route.fulfill({json: {plans: []}});
+    if (pathname === '/api/state' && request.method() === 'GET') return route.fulfill({json: {revision: 1, data}});
+    if (pathname === '/api/members') return route.fulfill({json: {members: [{id: 'qa', name: '测试员', role: 'admin', createdAt: '2026-10-01T00:00:00Z'}]}});
+    if (pathname === '/api/translation-status') return route.fulfill({json: {available: true, budget: null}});
+    if (pathname === '/api/translation-config') return route.fulfill({json: {configured: false, baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1', model: 'qwen3.7-flash'}});
+    if (pathname === '/api/chat/accounts') return route.fulfill({json: {accounts: []}});
+    if (pathname === '/api/chat/threads') return route.fulfill({json: {threads: [], hasMore: false}});
+    return route.fulfill({status: 200, json: {}});
+  });
+
+  await page.goto('https://trade-kit.test/chat?platform=whatsapp');
+  const rightPanel = page.locator('.chat-right-panel');
+  await rightPanel.getByRole('tab', {name: 'Bot'}).click();
+
+  const qrTrigger = rightPanel.getByRole('button', {name: /快捷话术/});
+  await qrTrigger.click();
+  const popover = rightPanel.locator('.chat-qr-popover');
+  await popover.waitFor();
+
+  // 1. Enter edit mode on built-in item, verify unchanged disables 保存, and Escape cancels edit while keeping popover open
+  await popover.getByRole('button', {name: '编辑话术 询盘欢迎'}).click();
+  const editForm = popover.locator('.chat-rp-qr-form.is-inline');
+  await editForm.waitFor();
+  const titleInput = editForm.getByLabel('快捷话术标题');
+  const bodyInput = editForm.getByLabel('快捷话术正文');
+  assert.equal(await titleInput.inputValue(), '询盘欢迎');
+  assert.equal(await editForm.getByRole('button', {name: '保存'}).isDisabled(), true);
+
+  await page.keyboard.press('Escape');
+  await editForm.waitFor({state: 'detached'});
+  assert.equal(await popover.isVisible(), true, 'First Escape must cancel inline edit while keeping quick-reply popover open');
+
+  await page.keyboard.press('Escape');
+  await popover.waitFor({state: 'detached'});
+
+  // 2. Reopen popover, verify mutual exclusion with 新增话术, edit both title and body, and save in place
+  await qrTrigger.click();
+  await popover.waitFor();
+  await popover.getByRole('button', {name: '编辑话术 询盘欢迎'}).click();
+  await editForm.waitFor();
+  const inlineFormStyles = await editForm.evaluate(el => {
+    const cs = getComputedStyle(el);
+    return {borderTopWidth: cs.borderTopWidth, boxShadow: cs.boxShadow};
+  });
+  assert.deepEqual(inlineFormStyles, {borderTopWidth: '0px', boxShadow: 'none'});
+  await popover.getByRole('button', {name: '新增话术'}).click();
+  await editForm.waitFor({state: 'detached'});
+  await popover.getByLabel('标题', {exact: true}).waitFor();
+  await page.keyboard.press('Escape');
+  assert.equal(await popover.getByLabel('标题', {exact: true}).count(), 0, 'Escape must cancel 新增话术 while keeping popover open');
+  assert.equal(await popover.isVisible(), true);
+  await popover.getByRole('button', {name: '新增话术'}).click();
+  await popover.getByLabel('标题', {exact: true}).waitFor();
+  await popover.getByRole('button', {name: '编辑话术 询盘欢迎'}).click();
+  await editForm.waitFor();
+  assert.equal(await popover.getByLabel('标题', {exact: true}).count(), 0, 'Entering inline edit must close 新增话术 form');
+
+  const updatedTitle = '询盘欢迎（2026新版）';
+  const updatedBody = 'Updated greeting: please share product specs, order qty, and destination port.';
+  await titleInput.fill(updatedTitle);
+  await bodyInput.fill(updatedBody);
+  const saveBtn = editForm.getByRole('button', {name: '保存'});
+  assert.equal(await saveBtn.isDisabled(), false);
+  await saveBtn.click();
+  await editForm.waitFor({state: 'detached'});
+
+  const firstItem = popover.locator('.chat-rp-qr-item').first();
+  assert.equal(await firstItem.locator('.chat-rp-qr-title').textContent(), updatedTitle);
+  assert.equal(await firstItem.locator('.chat-rp-qr-preview').textContent(), updatedBody);
+  assert.equal(await popover.locator('.chat-rp-qr-item').count(), 4);
+
+  // 3. Click 填入 on the edited item and verify fillComposer receives the updated body
+  const fillBtn = firstItem.getByRole('button', {name: '填入'});
+  await page.waitForFunction(() => !document.querySelector('.chat-qr-popover .chat-rp-qr-item .chat-rp-mini-btn')?.disabled);
+  await fillBtn.click();
+  await page.waitForFunction(() => window.__fillCalls?.length === 1);
+  const fillCalls = await page.evaluate(() => window.__fillCalls);
+  assert.equal(fillCalls[0].text, updatedBody);
+
+  // 4. Zero horizontal overflow in light & dark themes across 1440px and 1280px viewports
+  for (const scheme of ['light', 'dark']) {
+    await page.emulateMedia({colorScheme: scheme});
+    for (const vp of [{width: 1440, height: 900}, {width: 1280, height: 800}]) {
+      await page.setViewportSize(vp);
+      const overflow = await page.evaluate(() => ({
+        doc: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+        panel: document.querySelector('.chat-right-panel').scrollWidth - document.querySelector('.chat-right-panel').clientWidth,
+        popover: document.querySelector('.chat-qr-popover').scrollWidth - document.querySelector('.chat-qr-popover').clientWidth,
+      }));
+      assert.deepEqual(overflow, {doc: 0, panel: 0, popover: 0}, `${scheme} ${vp.width}px must have 0 horizontal overflow`);
+    }
+  }
+  await page.emulateMedia({colorScheme: 'light'});
+  await page.setViewportSize({width: 1440, height: 900});
+
+  // 5. Reload page and verify edited item persists via localStorage
+  await page.reload();
+  await rightPanel.getByRole('tab', {name: 'Bot'}).click();
+  await rightPanel.getByRole('button', {name: /快捷话术/}).click();
+  await popover.waitFor();
+  const persistedFirst = popover.locator('.chat-rp-qr-item').first();
+  assert.equal(await persistedFirst.locator('.chat-rp-qr-title').textContent(), updatedTitle);
+  assert.equal(await persistedFirst.locator('.chat-rp-qr-preview').textContent(), updatedBody);
+});

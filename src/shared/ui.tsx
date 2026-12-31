@@ -37,10 +37,57 @@ export function IconBtn({
   ].filter(Boolean).join(' ');
   return <button type="button" className={classes} aria-label={label} title={label} onClick={onClick} disabled={disabled}>{children}</button>;
 }
-export function Input({ label, value, onChange, type = 'text', placeholder = '', required, hint, className = '', step, inputMode }: { label: string; value: string; onChange: (v: string) => void; type?: string; placeholder?: string; required?: boolean; hint?: string; className?: string; step?: string; inputMode?: 'decimal' | 'numeric' | 'text' }) {
+export function Input({
+  label,
+  value,
+  onChange,
+  type = 'text',
+  placeholder = '',
+  required,
+  hint,
+  className = '',
+  step,
+  inputMode,
+  maxLength,
+  autoFocus,
+  autoComplete,
+  ariaLabel,
+  onKeyDown,
+}: {
+  label: string;
+  value: string;
+  onChange: (v: string) => void;
+  type?: string;
+  placeholder?: string;
+  required?: boolean;
+  hint?: string;
+  className?: string;
+  step?: string;
+  inputMode?: 'decimal' | 'numeric' | 'text';
+  maxLength?: number;
+  autoFocus?: boolean;
+  autoComplete?: string;
+  ariaLabel?: string;
+  onKeyDown?: (e: ReactKeyboardEvent<HTMLInputElement>) => void;
+}) {
   const rule = useRequirement(label);
-  if (rule.active) return <RequiredControl label={label} docs={rule.docs} className={className}><input type={type} inputMode={inputMode} value={value} onChange={e => onChange(e.target.value)} placeholder={placeholder} step={step}/>{hint && <small>{hint}</small>}</RequiredControl>;
-  return <label className={`form-field ${className}`}><span>{label}{required && <b className="required"> *</b>}</span><input type={type} inputMode={inputMode} value={value} onChange={e => onChange(e.target.value)} placeholder={placeholder} step={step} />{hint && <small>{hint}</small>}</label>;
+  const inputEl = (
+    <input
+      type={type}
+      inputMode={inputMode}
+      value={value}
+      onChange={e => onChange(e.target.value)}
+      onKeyDown={onKeyDown}
+      placeholder={placeholder}
+      step={step}
+      maxLength={maxLength}
+      autoFocus={autoFocus}
+      autoComplete={autoComplete}
+      aria-label={ariaLabel}
+    />
+  );
+  if (rule.active) return <RequiredControl label={label} docs={rule.docs} className={className}>{inputEl}{hint && <small>{hint}</small>}</RequiredControl>;
+  return <label className={`form-field ${className}`}>{label && <span>{label}{required && <b className="required"> *</b>}</span>}{inputEl}{hint && <small>{hint}</small>}</label>;
 }
 export function Select({ label, value, onChange, children, className = '' }: { label: string; value: string; onChange: (v: string) => void; children: ReactNode; className?: string }) { return <label className={`form-field ${className}`}><span>{label}</span><select aria-label={label} value={value} onChange={e => onChange(e.target.value)}>{children}</select></label>; }
 export function AutoTextarea(props: TextareaHTMLAttributes<HTMLTextAreaElement>) {

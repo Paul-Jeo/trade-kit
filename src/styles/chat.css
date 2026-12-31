@@ -3564,7 +3564,8 @@ a.chat-rp-customer-name:hover {
 }
 
 .chat-rp-qr-title {
-  font-size: 12px;
+  min-width: 0;
+  font-size: var(--fs-12);
   font-weight: 600;
   color: var(--ink);
   overflow: hidden;
@@ -3579,32 +3580,27 @@ a.chat-rp-customer-name:hover {
   flex-shrink: 0;
 }
 
-.chat-rp-mini-btn {
+.chat-rp-mini-btn, .workbench-shell .btn.chat-rp-mini-btn {
+  min-height: 24px;
   height: 24px;
-  padding: 0 8px;
+  padding: 0 var(--sp-1);
   border: 1px solid var(--border);
   border-radius: var(--r-sm);
   background: var(--surface-2);
   color: var(--ink-2);
-  font-size: 11px;
+  font-size: var(--fs-12);
   font-weight: 500;
 }
 
-.chat-rp-mini-btn:hover:not(:disabled) {
+.chat-rp-mini-btn:hover:not(:disabled), .workbench-shell .btn.chat-rp-mini-btn:hover:not(:disabled) {
   background: var(--brand-soft);
   border-color: var(--brand);
   color: var(--brand);
 }
 
-.chat-rp-qr-del {
-  width: 24px;
-  height: 24px;
-  color: var(--muted);
-}
-
-.chat-rp-qr-del:hover {
-  color: var(--chat-danger-ink);
-}
+.workbench-shell .icon-btn.chat-rp-qr-edit, .workbench-shell .icon-btn.chat-rp-qr-del { width: 24px; height: 24px; color: var(--muted); }
+.workbench-shell .icon-btn.chat-rp-qr-edit:hover { color: var(--ink); }
+.workbench-shell .icon-btn.chat-rp-qr-del:hover { color: var(--chat-danger-ink); }
 
 .chat-rp-qr-preview {
   margin: 0;
@@ -3617,22 +3613,23 @@ a.chat-rp-customer-name:hover {
   overflow: hidden;
 }
 
-.chat-rp-add-qr-btn {
+.chat-rp-add-qr-btn, .workbench-shell .btn.chat-rp-add-qr-btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 4px;
+  gap: var(--sp-1);
   width: 100%;
+  min-height: 30px;
   height: 30px;
   border: 1px dashed var(--sep-strong);
   border-radius: var(--r-sm);
   background: transparent;
   color: var(--ink-2);
-  font-size: 12px;
+  font-size: var(--fs-12);
   font-weight: 500;
 }
 
-.chat-rp-add-qr-btn:hover {
+.chat-rp-add-qr-btn:hover, .workbench-shell .btn.chat-rp-add-qr-btn:hover:not(:disabled) {
   border-color: var(--brand);
   color: var(--brand);
   background: var(--brand-soft);
@@ -3641,10 +3638,11 @@ a.chat-rp-customer-name:hover {
 .chat-rp-qr-form {
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  padding-top: 8px;
+  gap: var(--sp-1);
+  padding-top: var(--sp-1);
   border-top: 1px solid var(--border);
 }
+.chat-rp-qr-form.is-inline { padding-top: 0; border-top: 0; }
 
 /* 公共右栏区块与表单 */
 .chat-rp-alert {
@@ -4002,6 +4000,7 @@ a.chat-rp-customer-name:hover {
   min-height: 48px;
   max-height: 100px;
   line-height: 1.45;
+  overflow-y: auto;
   resize: vertical;
 }
 
