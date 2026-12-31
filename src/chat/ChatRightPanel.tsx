@@ -1450,7 +1450,7 @@ export function ChatRightPanel({
   }
 
   return (
-    <aside className="chat-right-panel" aria-label="客户信息与 Bot">
+    <aside className="chat-right-panel" aria-label="客户信息与数字员工">
       <div className="chat-rp-narrow-head">
         {onBackToConvo && (
           <button
@@ -1485,7 +1485,7 @@ export function ChatRightPanel({
             className={`chat-rp-tab${activeTab === 'bot' ? ' is-active' : ''}`}
             onClick={() => setActiveTab('bot')}
           >
-            Bot
+            数字员工
           </button>
         </div>
 
@@ -1500,8 +1500,8 @@ export function ChatRightPanel({
             <button
               type="button"
               className="icon-btn chat-rp-expand-btn"
-              title="展开到 Bots 工作台承接同一会话"
-              aria-label="展开到 Bots 工作台"
+              title="展开到数字员工工作台承接同一会话"
+              aria-label="展开到数字员工工作台"
               onClick={handleExpandToBots}
             >
               <LinearExpandOutIcon size={14}/>

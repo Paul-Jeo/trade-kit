@@ -1,7 +1,7 @@
 import type { IncomingMessage } from "node:http";
 import { pipeline } from "node:stream/promises";
 import { CHAT_TARGET_LANGUAGES, CHAT_TRANSLATE_TONES, isChatPlatform, type ChatTranslateTone } from "../../src/chat-types.ts";
-import type { ChatSyncMedia, ChatSyncMessage, ChatSyncPayload, ChatSyncThread } from "../../src/chat-types.ts";
+import type { ChatAccountPatchRequest, ChatSyncMedia, ChatSyncMessage, ChatSyncPayload, ChatSyncThread } from "../../src/chat-types.ts";
 import { ApiError } from "../api-error.ts";
 import { defineApi, jsonReply, readJson } from "../api-plugin.ts";
 import { openAccess, requestUser } from "../auth.ts";
@@ -233,6 +233,29 @@ function page(params: URLSearchParams) {
   return { limit: integer(Number(params.get("limit") ?? 50), 1, 200), offset: integer(Number(params.get("offset") ?? 0)) };
 }
 
+function accountPatchInput(data: Record<string, unknown>): ChatAccountPatchRequest {
+  const keys = Object.keys(data);
+  if (!keys.length || keys.some(k => !["label", "companyId", "draftAssistEnabled"].includes(k))) invalid();
+  const patch: ChatAccountPatchRequest = {};
+  if (Object.hasOwn(data, "label")) {
+    patch.label = text(data.label, 60).trim();
+  }
+  if (Object.hasOwn(data, "companyId")) {
+    if (data.companyId === null) {
+      patch.companyId = null;
+    } else {
+      const clean = text(data.companyId, 128).trim();
+      if (!clean || /[\x00-\x1f]/.test(clean)) invalid();
+      patch.companyId = clean;
+    }
+  }
+  if (Object.hasOwn(data, "draftAssistEnabled")) {
+    if (typeof data.draftAssistEnabled !== "boolean") invalid();
+    patch.draftAssistEnabled = data.draftAssistEnabled;
+  }
+  return patch;
+}
+
 export const chatApi = defineApi("chat-api", () => async (req, res, next) => {
   const reply = jsonReply(res);
   try {
@@ -246,8 +269,16 @@ export const chatApi = defineApi("chat-api", () => async (req, res, next) => {
     if (method === "GET" && path === "/accounts") return reply(200, { accounts: await chat.accounts(user, platformFilter(searchParams)) });
     if (method === "POST" && path === "/accounts/register") {
       const data = await json(req);
-      const account = await chat.registerAccount(user, required(data.waJid), text(data.displayPhone ?? ""), text(data.label ?? ""));
+      const companyId = data.companyId === undefined || data.companyId === null
+        ? null
+        : text(data.companyId, 128).trim() || invalid();
+      const account = await chat.registerAccount(user, required(data.waJid), text(data.displayPhone ?? ""), text(data.label ?? ""), companyId);
       return reply(200, { account });
+    }
+    const accountPatch = path.match(/^\/accounts\/([^/]+)$/);
+    if (method === "PATCH" && accountPatch) {
+      const data = await json(req);
+      return reply(200, { account: await chat.patchAccount(user, uuid(accountPatch[1]), accountPatchInput(data)) });
     }
     const status = path.match(/^\/accounts\/([^/]+)\/status$/);
     if (method === "POST" && status) {

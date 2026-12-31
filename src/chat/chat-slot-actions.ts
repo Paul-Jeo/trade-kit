@@ -65,24 +65,26 @@ export async function runSwitchDesktopSlot(
   }
 }
 
-export async function runAddDesktopSlot(env: SlotActionEnv): Promise<void> {
-  if (!env.bridge || env.busyAction || env.liveActionsDisabled) return;
+export async function runAddDesktopSlot(env: SlotActionEnv): Promise<string | null> {
+  if (!env.bridge || env.busyAction || env.liveActionsDisabled) return null;
   env.setBusy('add');
   try {
     const nextStatus = await env.bridge.addSlot();
     if (env.isCurrent(env.targetPlatform, env.reqSeq)) {
-      if (!nextStatus || !env.syncStatus(nextStatus)) return;
+      if (!nextStatus || !env.syncStatus(nextStatus)) return null;
       env.onSlotResetOrAdded();
     }
     env.onNotify({
       text: env.targetPlatform === 'meta' ? '已新增账号，请在页面内登录 Meta Business' : '已新增账号，请扫码登录',
       kind: 'success',
     });
+    return nextStatus?.slot ?? null;
   } catch (error) {
     env.onNotify({
       text: readableError(error instanceof Error ? error.message : '', '新增账号失败，请重试。'),
       kind: 'error',
     });
+    return null;
   } finally {
     env.setBusy(null);
   }

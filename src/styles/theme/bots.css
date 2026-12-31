@@ -4479,38 +4479,7 @@ nav.bots-settings-crumb,
   flex-shrink: 0;
 }
 
-/* ----- 对话工具调用状态条 & 真实错误诊断头 ----- */
-.bots-toolcall-strip {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  margin-bottom: 8px;
-}
-
-.bots-toolcall-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  padding: 3px 8px;
-  border-radius: 999px;
-  background: var(--surface-2);
-  border: 1px solid var(--sep);
-  font-size: 11.5px;
-  color: var(--ink-2);
-  max-width: 100%;
-  overflow-wrap: anywhere;
-}
-
-.bots-toolcall-pill.is-running {
-  border-color: color-mix(in srgb, var(--brand) 42%, var(--sep));
-  color: var(--ink);
-}
-
-.bots-toolcall-pill.is-error {
-  border-color: color-mix(in srgb, var(--danger) 40%, var(--sep));
-  color: var(--danger);
-}
-
+/* ----- 真实错误诊断头 ----- */
 .bots-spinner-ring.is-xs {
   width: 10px;
   height: 10px;

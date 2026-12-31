@@ -1,6 +1,6 @@
 import {useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent} from 'react';
-import {Link, useNavigate, useSearchParams} from 'react-router-dom';
-import {ArrowLeft, ArrowRight, DownloadSimple, FileText, LinkSimple, Moon, Sun} from '@phosphor-icons/react';
+import {useSearchParams} from 'react-router-dom';
+import {ArrowLeft, ArrowRight, DownloadSimple, LinkSimple, Moon, Sun} from '@phosphor-icons/react';
 import {
   LinearChatsIcon, LinearCloseIcon, LinearDockLeftIcon, LinearMetaIcon, LinearSearchIcon,
   LinearSyncIcon, LinearTranslateIcon, LinearUsersIcon, LinearWhatsAppIcon, LinearZaloIcon,
@@ -28,14 +28,16 @@ import {useSession} from '../shared/Accounts';
 import {useCompany} from '../shared/current-company';
 import {useStore} from '../shared/store-context';
 import {botDesktopClient} from '../shared/bot-desktop-client';
-import {dispatchBotsInvalidate, fetchBotPrefill, generateBotOperationId} from '../shared/bots-client';
+import {generateBotOperationId} from '../shared/bots-client';
 import {runCrmFiling} from '../shared/crm-client';
 import {useRegisterShellRightPanel} from '../shared/shell-chrome';
 import {ShellRightPanelToggle} from '../shared/ShellRightPanelToggle';
 import {Btn, Empty, IconBtn, Modal} from '../shared/ui';
 import {readableError} from '../shared/ui-errors';
+import {ChatDraftAssistToggle} from './ChatDraftAssistToggle';
 import {ChatLeftRail} from './ChatLeftRail';
 import {ChatMetaLayoutControls} from './ChatMetaLayoutControls';
+import {ChatOrderAction} from './ChatOrderAction';
 import {ChatZaloRecoveryControls} from './ChatZaloRecoveryControls';
 import {slotCompositeKey} from './chat-orbit-rail';
 import {useOrbitRailState} from './useOrbitRailState';
@@ -328,102 +330,6 @@ function ReminderBar({hasEnabledAccount, platform, refresh, nowMs, focusedRemind
       )}
     </>
   );
-}
-
-function ChatOrderAction({companyId, threadId}: {companyId: string; threadId: string}) {
-  const navigate = useNavigate();
-  const {syncAppliedOrder} = useStore();
-  const [busy, setBusy] = useState(false);
-  const [message, setMessage] = useState('');
-  const [runId, setRunId] = useState('');
-  const request = useRef<AbortController | null>(null);
-  const desktop = botDesktopClient.isDesktopAvailable() && botDesktopClient.hasSchedulerSupport();
-  useEffect(() => () => request.current?.abort(), []);
-
-  async function generate() {
-    if (!companyId) return setMessage('请先选择卖方公司。');
-    if (!desktop) return setMessage('请在电脑桌面端生成单证。');
-    if (busy) return;
-    setBusy(true);
-    setMessage('');
-    const controller = new AbortController();
-    request.current = controller;
-    const {signal} = controller;
-    let timer: number;
-    const deadline = window.setTimeout(() => {
-      controller.abort();
-      setBusy(false);
-      setMessage('等待时间较长，请重试查看生成进度。');
-    }, 5 * 60_000);
-    signal.addEventListener('abort', () => {
-      clearTimeout(timer);
-      clearTimeout(deadline);
-    }, {once: true});
-    let id = runId;
-    async function poll() {
-      try {
-        const task = await fetchBotPrefill(id, signal);
-        if (signal.aborted) return;
-        if (task.state === 'completed' && task.appliedQuoteId) {
-          const outcome = await syncAppliedOrder(task.appliedQuoteId);
-          if (signal.aborted) return;
-          if (outcome === 'failed') {
-            setMessage('订单已生成，暂时读不到最新内容，请重试查看订单。');
-          } else if (outcome === 'dirty_blocked') {
-            setMessage('订单已生成，请保存当前修改后重试打开。');
-          } else {
-            navigate(`/orders/${encodeURIComponent(task.appliedQuoteId)}/preview`, {state: {aiOrderNotice: {
-              action: task.payload?.appliedAction, orderNumber: task.payload?.appliedOrderNumber,
-              updateSummary: task.payload?.updateSummary,
-            }}});
-          }
-        } else if (['queued', 'leased', 'waiting_device', 'retry_wait'].includes(task.state)) {
-          timer = window.setTimeout(() => void poll(), 2000);
-          return;
-        } else {
-          setRunId('');
-          setMessage(task.state === 'cancelled' ? '生成已取消，可以重新生成。' :
-            task.state === 'expired' ? '生成任务已过期，请重新生成。' :
-            '单证未生成，请检查桌面端连接和聊天内容后重试。');
-        }
-      } catch {
-        if (signal.aborted) return;
-        setMessage('暂时读不到生成进度，请检查网络后重试。');
-      }
-      clearTimeout(deadline);
-      setBusy(false);
-    }
-    if (!id) {
-      try {
-        const res = await botDesktopClient.triggerOwnRun({
-          operationId: generateBotOperationId('prefill'), kind: 'order_prefill', threadId, companyId,
-        });
-        if (signal.aborted) return;
-        if (!res.ok || !res.runId) throw new Error(res.error || '未能启动生成，请重试。');
-        id = res.runId;
-        setRunId(id);
-        dispatchBotsInvalidate('chat-order-prefill');
-      } catch (err) {
-        if (signal.aborted) return;
-        clearTimeout(deadline);
-        setBusy(false);
-        setMessage(readableError(err instanceof Error ? err.message : '', '未能生成单证，请稍后重试。'));
-        return;
-      }
-    }
-    await poll();
-  }
-
-  return <div className="chat-prefill-bar" aria-label="生成单证">
-    <Btn className="chat-prefill-btn" disabled={busy} onClick={() => void generate()}>
-      <FileText size={14} weight="regular" aria-hidden="true"/>
-      <span aria-live="polite">{busy ? '正在生成单证…' : runId ? '重试查看订单' : '生成单证'}</span>
-    </Btn>
-    {message && <div className={`chat-prefill-feedback is-${desktop ? 'error' : 'info'}`} role={desktop ? 'alert' : 'status'}>
-      <span>{message}</span>
-      {!desktop && <Link className="bots-text-link" to="/bots">前往 Bots 查看</Link>}
-    </div>}
-  </div>;
 }
 
 export function ChatPage() {
@@ -3262,7 +3168,15 @@ export function ChatPage() {
       Boolean(residentViews?.some(view => view.slot === nextSlot && view.warm && view.waState !== 'error')),
       () => setNarrowRailOpen(false),
     );
-  const handleAddDesktopSlot = () => runAddDesktopSlot(slotActionEnv());
+  const handleAddDesktopSlot = async (meta?: {label: string; companyId: string | null}) => {
+    const newSlot = await runAddDesktopSlot(slotActionEnv());
+    if (newSlot && meta && (meta.label || meta.companyId)) {
+      orbitRail.renameSlot(slotCompositeKey(platformRef.current, newSlot), meta.label, meta.companyId, {pending: true});
+    }
+  };
+  const handleAccountPatched = (updated: WaAccount) => {
+    setAccounts(prev => prev.map(item => (item.id === updated.id ? updated : item)));
+  };
   const handleSelectOrbitSlot = (targetPlatform: ChatPlatform, targetSlot: string) => {
     if (targetPlatform === platform) {
       void handleSwitchDesktopSlot(targetSlot);
@@ -3354,8 +3268,13 @@ export function ChatPage() {
           onToggleUnreadOnly={orbitRail.toggleUnreadOnly}
           onReorderSlots={orbitRail.reorderSlots}
           onRenameSlot={orbitRail.renameSlot}
+          onReconcileAccounts={orbitRail.reconcileWithAccounts}
           onSelectOrbitSlot={handleSelectOrbitSlot}
-          onAddSlot={() => void handleAddDesktopSlot()}
+          onAddSlot={meta => void handleAddDesktopSlot(meta)}
+          accounts={accounts}
+          sessionScopeKey={sessionScopeKey}
+          onAccountPatched={handleAccountPatched}
+          onNotify={notify}
           onRemoveSlot={(slot, slotPlatform) => {
             const targetPlatform = slotPlatform ?? platform;
             void runRemoveDesktopSlot(slotActionEnv(), slot, targetPlatform).then(ok => {
@@ -3461,34 +3380,33 @@ export function ChatPage() {
               )}
             </div>
 
-            {(isNarrowViewport || (platform === 'meta' && !platformUnsupportedInLive && typeof desktopBridge?.setMetaLayoutPrefs === 'function') || (platform === 'zalo' && !platformUnsupportedInLive)) && (
-              <div className="chat-live-topbar-right">
-                {platform === 'zalo' && !platformUnsupportedInLive && <ChatZaloRecoveryControls bridge={desktopBridge} busyAction={desktopBusyAction} onReload={() => void runReloadDesktopSlot(slotActionEnv(), desktopStatusView.slot, 'zalo')} onReset={() => void runResetDesktopSlot(slotActionEnv(), desktopStatusView.slot, 'zalo')}/>}
-                {platform === 'meta' && !platformUnsupportedInLive && <ChatMetaLayoutControls bridge={desktopBridge}/>}
-                {isNarrowViewport && (
-                  <div className="chat-narrow-segmented" role="tablist" aria-label="视图切换">
-                    <button
-                      type="button"
-                      role="tab"
-                      aria-selected={!narrowPanelActive}
-                      className={`chat-narrow-tab${!narrowPanelActive ? ' is-active' : ''}`}
-                      onClick={() => switchNarrowPanel(false)}
-                    >
-                      实时聊天
-                    </button>
-                    <button
-                      type="button"
-                      role="tab"
-                      aria-selected={narrowPanelActive}
-                      className={`chat-narrow-tab${narrowPanelActive ? ' is-active' : ''}`}
-                      onClick={() => switchNarrowPanel(true)}
-                    >
-                      客户与助手
-                    </button>
-                  </div>
-                )}
-              </div>
-            )}
+            <div className="chat-live-topbar-right">
+              <ChatDraftAssistToggle account={desktopStatus?.waJid ? accounts.find(a => a.waJid === desktopStatus.waJid) : undefined} scopeKey={sessionScopeKey} onUpdated={handleAccountPatched} onNotify={notify}/>
+              {platform === 'zalo' && !platformUnsupportedInLive && <ChatZaloRecoveryControls bridge={desktopBridge} busyAction={desktopBusyAction} onReload={() => void runReloadDesktopSlot(slotActionEnv(), desktopStatusView.slot, 'zalo')} onReset={() => void runResetDesktopSlot(slotActionEnv(), desktopStatusView.slot, 'zalo')}/>}
+              {platform === 'meta' && !platformUnsupportedInLive && <ChatMetaLayoutControls bridge={desktopBridge}/>}
+              {isNarrowViewport && (
+                <div className="chat-narrow-segmented" role="tablist" aria-label="视图切换">
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={!narrowPanelActive}
+                    className={`chat-narrow-tab${!narrowPanelActive ? ' is-active' : ''}`}
+                    onClick={() => switchNarrowPanel(false)}
+                  >
+                    实时聊天
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={narrowPanelActive}
+                    className={`chat-narrow-tab${narrowPanelActive ? ' is-active' : ''}`}
+                    onClick={() => switchNarrowPanel(true)}
+                  >
+                    客户与助手
+                  </button>
+                </div>
+              )}
+            </div>
           </header>
         )}
 
@@ -3917,6 +3835,7 @@ export function ChatPage() {
                       </div>
 
                       <div className="chat-convo-actions">
+                        <ChatDraftAssistToggle account={activeAccount} scopeKey={sessionScopeKey} onUpdated={handleAccountPatched} onNotify={notify}/>
                         {!activeThread.customer && (
                           <Btn
                             quiet

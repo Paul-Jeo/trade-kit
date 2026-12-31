@@ -228,7 +228,7 @@ function WorkspaceApp() {
   useRegisterGlobalRightPanel(
     botsAllowed,
     globalBotOpen,
-    globalBotOpen ? '收起 Bot 侧栏' : '展开 Bot 侧栏',
+    globalBotOpen ? '收起数字员工侧栏' : '展开数字员工侧栏',
     toggleGlobalBot,
     pendingBotReviewCount,
   );

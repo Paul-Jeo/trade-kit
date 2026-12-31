@@ -13,6 +13,7 @@ import {
   findNextUnreadSlot,
   formatOrbitMicroAlias,
   loadOrbitRailPrefs,
+  reconcileOrbitPrefsFromAccounts,
   removeSlotMetadata,
   reorderOrbitSlotKeys,
   resolveNextRailFocusIndex,
@@ -20,6 +21,7 @@ import {
   sanitizeOrbitRailPrefs,
   saveOrbitRailPrefs,
   setSlotAlias,
+  setSlotCompanyId,
   shouldHandleRailKeyboardEvent,
   slotCompositeKey,
 } from './chat-orbit-rail.ts';
@@ -315,4 +317,158 @@ test('Scheme A Orbit micro-badge omits default 主 on single slots and shows ind
   for (const item of items) {
     assert.notEqual(item.microBadge, '主');
   }
+});
+
+test('orbit rail companyIds persist, reconcile two-way from server WA/Zalo/Meta accounts, and preserve inactive slot edits', () => {
+  const storage = makeMemoryStorage();
+  const base = createDefaultOrbitRailPrefs();
+  const updatedCompanyIds = setSlotCompanyId(base.companyIds, 'zalo:slot-offline', 'factory-vn');
+  const nextPrefs = {
+    ...base,
+    aliases: setSlotAlias(base.aliases, 'zalo:slot-offline', '离线越南号'),
+    companyIds: updatedCompanyIds,
+  };
+  assert.equal(saveOrbitRailPrefs(nextPrefs, storage), true);
+  const reloaded = loadOrbitRailPrefs(storage);
+  assert.equal(reloaded.aliases['zalo:slot-offline'], '离线越南号');
+  assert.equal(reloaded.companyIds?.['zalo:slot-offline'], 'factory-vn');
+
+  // Reconcile server accounts back into local prefs across WA/Zalo/Meta without clobbering existing local edits
+  const reconciled = reconcileOrbitPrefsFromAccounts({
+    prefs: reloaded,
+    accounts: [
+      {
+        id: 'acc-wa',
+        companyId: 'factory-a',
+        memberId: 'u1',
+        memberName: 'Alice',
+        waJid: '8613800000001@c.us',
+        displayPhone: '+8613800000001',
+        label: '华妍-WA主号',
+        status: 'active',
+        lastCursor: 0,
+        lastSeenAt: null,
+        createdAt: '2026-12-30T00:00:00Z',
+        updatedAt: '2026-12-30T00:00:00Z',
+      },
+      {
+        id: 'acc-meta',
+        companyId: 'factory-m',
+        memberId: 'u1',
+        memberName: 'Alice',
+        waJid: 'meta:100001',
+        displayPhone: '',
+        label: '中东-Meta',
+        status: 'pending',
+        lastCursor: 0,
+        lastSeenAt: null,
+        createdAt: '2026-12-30T00:00:00Z',
+        updatedAt: '2026-12-30T00:00:00Z',
+      },
+    ],
+    liveViews: [
+      {platform: 'whatsapp', slot: 'primary', waState: 'ready', warm: true, active: true, waJid: '8613800000001@c.us', accountName: 'WA Main', unreadCount: 0},
+      {platform: 'meta', slot: 'primary', waState: 'idle', warm: false, active: false, waJid: 'meta:100001', accountName: 'Meta Page', unreadCount: 0},
+    ],
+  });
+  assert.equal(reconciled.aliases['whatsapp:primary'], '华妍-WA主号');
+  assert.equal(reconciled.companyIds?.['whatsapp:primary'], 'factory-a');
+  assert.equal(reconciled.aliases['meta:primary'], '中东-Meta');
+  assert.equal(reconciled.companyIds?.['meta:primary'], 'factory-m');
+  assert.equal(reconciled.aliases['zalo:slot-offline'], '离线越南号');
+  assert.equal(reconciled.companyIds?.['zalo:slot-offline'], 'factory-vn');
+
+  const cleaned = removeSlotMetadata(reconciled, 'zalo:slot-offline');
+  assert.equal(cleaned.aliases['zalo:slot-offline'], undefined);
+  assert.equal(cleaned.companyIds?.['zalo:slot-offline'], undefined);
+
+  // Cloud PATCH (rename, reassign company, or clear companyId=null) overrides stale localStorage for bound accounts
+  const cloudUpdatedAccounts = [
+    {
+      id: 'acc-wa',
+      companyId: null,
+      memberId: 'u1',
+      memberName: 'Alice',
+      waJid: '8613800000001@c.us',
+      displayPhone: '+8613800000001',
+      label: '云端改名-WA',
+      status: 'active' as const,
+      lastCursor: 0,
+      lastSeenAt: null,
+      createdAt: '2026-12-30T00:00:00Z',
+      updatedAt: '2026-12-31T00:00:00Z',
+    },
+    {
+      id: 'acc-meta',
+      companyId: 'factory-new',
+      memberId: 'u1',
+      memberName: 'Alice',
+      waJid: 'meta:100001',
+      displayPhone: '',
+      label: '',
+      status: 'active' as const,
+      lastCursor: 0,
+      lastSeenAt: null,
+      createdAt: '2026-12-30T00:00:00Z',
+      updatedAt: '2026-12-31T00:00:00Z',
+    },
+  ];
+  const liveViews = [
+    {platform: 'whatsapp' as const, slot: 'primary', waState: 'ready' as const, warm: true, active: true, waJid: '8613800000001@c.us', accountName: 'WA Main', unreadCount: 0},
+    {platform: 'meta' as const, slot: 'primary', waState: 'ready' as const, warm: true, active: false, waJid: 'meta:100001', accountName: 'Meta Page', unreadCount: 0},
+  ];
+  const overridden = reconcileOrbitPrefsFromAccounts({
+    prefs: reconciled,
+    accounts: cloudUpdatedAccounts,
+    liveViews,
+  });
+  assert.equal(overridden.aliases['whatsapp:primary'], '云端改名-WA');
+  assert.equal(overridden.companyIds?.['whatsapp:primary'], undefined);
+  assert.equal(overridden.aliases['meta:primary'], undefined);
+  assert.equal(overridden.companyIds?.['meta:primary'], 'factory-new');
+
+  // Even BEFORE reconcile runs, buildOrbitSlotItems reflects server-authoritative values over stale localStorage
+  const built = buildOrbitSlotItems({
+    activePlatform: 'whatsapp',
+    desktopStatus: makeStatus({
+      slots: ['primary'],
+      slotsByPlatform: {whatsapp: ['primary'], zalo: [], meta: ['primary']},
+      liveViews,
+    }),
+    desktopStatusView: null,
+    latestStatus: null,
+    prefs: reconciled,
+    accounts: cloudUpdatedAccounts,
+    companies: [
+      {id: 'factory-a', name: '旧厂'},
+      {id: 'factory-new', name: '新厂'},
+    ],
+  });
+  const waItem = built.find(i => i.key === 'whatsapp:primary');
+  const metaItem = built.find(i => i.key === 'meta:primary');
+  assert.equal(waItem?.alias, '云端改名-WA');
+  assert.equal(waItem?.companyId, '');
+  assert.equal(metaItem?.alias, '');
+  assert.equal(metaItem?.companyId, 'factory-new');
+  assert.equal(metaItem?.companyName, '新厂');
+
+  // Pending offline override is preserved until server matches, then auto-cleared
+  const withPending = {
+    ...reconciled,
+    aliases: {...reconciled.aliases, 'whatsapp:primary': '离线刚改名'},
+    pendingSync: {'whatsapp:primary': {alias: true}},
+  };
+  const keptPending = reconcileOrbitPrefsFromAccounts({
+    prefs: withPending,
+    accounts: cloudUpdatedAccounts,
+    liveViews,
+  });
+  assert.equal(keptPending.aliases['whatsapp:primary'], '离线刚改名');
+  assert.equal(keptPending.pendingSync?.['whatsapp:primary']?.alias, true);
+  const clearedPending = reconcileOrbitPrefsFromAccounts({
+    prefs: withPending,
+    accounts: [{...cloudUpdatedAccounts[0], label: '离线刚改名'}],
+    liveViews,
+  });
+  assert.equal(clearedPending.pendingSync?.['whatsapp:primary'], undefined);
 });

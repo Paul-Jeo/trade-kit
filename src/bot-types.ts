@@ -627,6 +627,8 @@ export interface BotRoleBinding {
 
 export interface BotRoleTemplate {
   id: string;
+  presetId?: string; accountIds?: string[];
+  companyId?: string | null; materialTags?: string[];
   name: string;
   bindings: BotRoleBinding[];
 }

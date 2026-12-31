@@ -10,10 +10,13 @@ import type {
   BotDocKind,
   BotDocPatchRequest,
   BotDocPatchResponse,
+  BotMessageTrace,
   BotPresetKind,
   BotProfile,
+  BotRoleTemplate,
   BotWorkspaceResponse,
 } from '../bot-types.ts';
+import type {BotRolePresetId} from '../bot-role-templates.ts';
 import {botRequest, dispatchBotsInvalidate, type BotsFetchLike} from './bots-request.ts';
 
 export function fetchBotWorkspace(
@@ -29,11 +32,16 @@ export function fetchBotWorkspace(
 
 export function createBotProfile(
   input: {
-    name: string;
+    name?: string;
     description?: string;
     avatar?: BotAvatarKey;
     soul?: string;
     presetKind?: BotPresetKind;
+    rolePresetId?: BotRolePresetId;
+    roleTemplate?: Partial<BotRoleTemplate> & {presetId?: BotRolePresetId};
+    accountIds?: string[];
+    companyId?: string | null;
+    materialTags?: string[];
   },
   signal?: AbortSignal,
   fetchImpl?: BotsFetchLike,
@@ -69,6 +77,7 @@ export type BotProfileUpdatePatch = Partial<
     | 'enabledSkillIds'
     | 'workspacePath'
     | 'capabilities'
+    | 'roleTemplate'
   >
 >;
 
@@ -187,6 +196,7 @@ export function appendBotChatMessage(
     expectedProfileVersion?: number;
     automationResult?: BotAutomationResultNote | null;
     attachments?: BotChatAttachmentMeta[];
+    trace?: BotMessageTrace | null;
   },
   signal?: AbortSignal,
   fetchImpl?: BotsFetchLike,

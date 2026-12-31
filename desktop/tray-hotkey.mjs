@@ -55,6 +55,14 @@ export function sanitizeSlotMetadata(input) {
       if (clean) aliases[key] = clean;
     }
   }
+  const companyIds = {};
+  if (input?.companyIds && typeof input.companyIds === 'object' && !Array.isArray(input.companyIds)) {
+    for (const [key, value] of Object.entries(input.companyIds)) {
+      if (typeof key !== 'string' || typeof value !== 'string') continue;
+      const clean = value.trim().slice(0, 128);
+      if (clean && !/[\x00-\x1f]/.test(clean)) companyIds[key] = clean;
+    }
+  }
   const order = [];
   if (Array.isArray(input?.order)) {
     for (const key of input.order) {
@@ -64,7 +72,7 @@ export function sanitizeSlotMetadata(input) {
       }
     }
   }
-  return {aliases, order};
+  return {aliases, companyIds, order};
 }
 
 export function aggregateUnreadSummary(entries = [], metadata = {aliases: {}, order: []}) {
