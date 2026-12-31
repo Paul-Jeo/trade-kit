@@ -299,3 +299,129 @@ test('dispatchOverviewActionJump and dispatchOverviewChatJump hand off attachmen
   assert.deepEqual(chatJump.state.overviewSendAdapter.attachmentAssetIds, ['kb-1', 'kb-2']);
   clearLastOverviewSendAdapter();
 });
+
+test('reorder radar ignores unclosed quote-stage orders and strictly requires a won deal or deal/shipping order', () => {
+  const data = upgradeCompanyWorkspace(seed());
+  const companyId = data.companies![0].id;
+  const tpl = data.templates[0];
+  const quoteOnlyCustomer = createCustomer({
+    name: 'Quote Only Prospect', address: '', contact: '', phone: '', registration: '', email: '', note: '',
+  });
+  const quoteOrder: Quote = pickIntoOrder(createOrder(tpl, data, companyId), quoteOnlyCustomer).order;
+  quoteOrder.date = '2026-10-01'; // 70 days ago, still in quote stage!
+
+  const queue = computeOverviewPriorityQueue({
+    now: new Date('2026-12-10T04:00:00.000Z'),
+    dayKey: '2026-12-10',
+    companyId,
+    profiles: [
+      {
+        customerId: quoteOnlyCustomer.id,
+        name: quoteOnlyCustomer.name,
+        disabled: false,
+        tier: 'A',
+        doNotContact: false,
+        cycleDays: 30,
+        legacySilentActivate: false,
+        stageNeedsConfirm: false,
+        version: 1,
+      },
+    ],
+    opportunities: [
+      {
+        id: 'opp-quote-only',
+        customerId: quoteOnlyCustomer.id,
+        title: 'Unclosed Quote',
+        isPrimary: true,
+        stage: 'S3',
+        stageEnteredAt: '2026-12-09T00:00:00.000Z',
+        status: 'open',
+        historicalWon: false,
+        lossReasonTagIds: [],
+        linkedOrderIds: [quoteOrder.id],
+        version: 1,
+      },
+    ],
+    signalsByCustomer: {},
+    orders: [quoteOrder],
+    pendingDrafts: [],
+  });
+
+  assert.equal(queue.items.some(i => i.kind === 'repurchase'), false);
+  assert.deepEqual(queue.items, []);
+});
+
+test('sendPolicy forbidden attachments fail closed and never enter sendAdapter or jump URLs', () => {
+  const allowedHash = 'c'.repeat(64);
+  const forbiddenHash = 'd'.repeat(64);
+  const queue = computeOverviewPriorityQueue({
+    now: new Date('2026-12-10T04:00:00.000Z'),
+    dayKey: '2026-12-10',
+    companyId: 'co-1',
+    profiles: [
+      {
+        customerId: 'c-draft',
+        name: 'Forbidden Guard Buyer',
+        disabled: false,
+        tier: 'B',
+        doNotContact: false,
+        legacySilentActivate: false,
+        stageNeedsConfirm: false,
+        version: 1,
+      },
+    ],
+    opportunities: [],
+    signalsByCustomer: {},
+    pendingDrafts: [
+      {
+        draftId: 'draft-guard',
+        draftVersion: 1,
+        botId: 'bot-1',
+        accountId: 'acc-1',
+        threadId: 'th-1',
+        customerId: 'c-draft',
+        platform: 'whatsapp',
+        peerJid: 'wa:1',
+        peerName: 'Buyer',
+        draftText: 'Hello',
+        zhReference: '核对附件',
+        language: 'en',
+        status: 'needs_review',
+        scheduledSendAt: '2026-12-10T03:00:00.000Z',
+        companyId: 'co-1',
+        attachmentAssetIds: ['kb-allow', 'kb-forbidden', forbiddenHash],
+        attachments: [
+          { assetId: 'kb-allow', assetHash: allowedHash, title: '对外图册', filename: 'public.png', previewUrl: `/api/assets/${allowedHash}/preview`, sendPolicy: 'allow' },
+          { assetId: 'kb-forbidden', assetHash: forbiddenHash, title: '内部底价表', filename: 'internal-cost.png', previewUrl: `/api/assets/${forbiddenHash}/preview`, sendPolicy: 'forbidden' },
+        ],
+      },
+    ],
+  });
+
+  const draft = queue.items.find(i => i.kind === 'pending_draft')!;
+  assert.deepEqual(draft.attachmentAssetIds, ['kb-allow']);
+  assert.equal(draft.attachments?.length, 1);
+  assert.equal(draft.blockedAttachmentCount, 2);
+  assert.deepEqual(draft.sendAdapter?.attachmentAssetIds, ['kb-allow']);
+  assert.equal(draft.sendAdapter?.blockedAttachmentCount, 2);
+  assert.match(draft.reason, /已拦截 2 项禁发素材/);
+
+  const target = buildOverviewActionTarget(draft);
+  assert.equal(target.href, '/bots?bot=bot-1&item=silent_outbox%3Adraft-guard&attachmentAssetIds=kb-allow');
+  assert.doesNotMatch(target.href, /kb-forbidden/);
+  assert.doesNotMatch(target.href, new RegExp(forbiddenHash));
+
+  // Direct buildOverviewSendAdapterPayload call also fails closed even when caller passes forbidden entries
+  const directPayload = buildOverviewSendAdapterPayload({
+    kind: 'pending_draft',
+    customerId: 'c-draft',
+    draftId: 'draft-guard',
+    attachmentAssetIds: ['kb-forbidden'],
+    attachments: [
+      { assetId: 'kb-forbidden', title: '内部底价表', filename: 'cost.png', sendPolicy: 'forbidden' },
+    ],
+  });
+  assert.deepEqual(directPayload.attachmentAssetIds, []);
+  assert.deepEqual(directPayload.attachments, []);
+  assert.equal(directPayload.blockedAttachmentCount, 1);
+});

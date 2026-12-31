@@ -261,4 +261,100 @@ test("GET /api/overview/priority-queue aggregates PG17 CRM, stagnation, repurcha
   const memberDrafts = memberQueue.items.filter(i => i.kind === "pending_draft");
   assert.equal(memberDrafts.length, 1);
   assert.equal(memberDrafts[0].draftId, memberDraftId);
+
+  // 6. Fail-closed forbidden attachment guard (including cross-company same-asset_hash conflict)
+  const forbiddenKbId = randomUUID();
+  const conflictAllowKbId = randomUUID();
+  const conflictForbiddenKbId = randomUUID();
+  const conflictHash = "3".repeat(64);
+  const forbiddenOnlyHash = "4".repeat(64);
+  const forbiddenDraftId = randomUUID();
+
+  await store.transaction(async c => {
+    await c.query(
+      `INSERT INTO assets(workspace_id, hash, mime, bytes)
+       VALUES ($1, $2, 'image/png', '\\x89504e47'::bytea), ($1, $3, 'image/png', '\\x89504e47'::bytea)`,
+      [workspaceId, conflictHash, forbiddenOnlyHash],
+    );
+    await c.query(`INSERT INTO kb_companies(workspace_id, company_id) VALUES ($1, 'company-other')`, [workspaceId]);
+    // Same asset_hash marked 'allow' in company-main and 'forbidden' in company-other -> must fail closed as forbidden!
+    await c.query(
+      `INSERT INTO kb_assets(workspace_id, company_id, id, asset_hash, data)
+       VALUES
+         ($1, 'company-main', $2, $3, '{"title":"内部成本表","filename":"internal.png","sendPolicy":"forbidden"}'::jsonb),
+         ($1, 'company-main', $4, $5, '{"title":"公共产品图","filename":"shared.png","sendPolicy":"allow"}'::jsonb),
+         ($1, 'company-other', $6, $5, '{"title":"同哈希禁发版","filename":"shared-secret.png","sendPolicy":"forbidden"}'::jsonb)`,
+      [workspaceId, forbiddenKbId, forbiddenOnlyHash, conflictAllowKbId, conflictHash, conflictForbiddenKbId],
+    );
+    // Replace admin's draft attachments with [kbAssetId (allow), forbiddenKbId (forbidden), conflictHash (cross-company forbidden)]
+    // and also insert a manualDraft='true' draft matching source_rev / needs_reply=false / last_message_at<=created_at
+    await c.query(
+      `UPDATE bot_silent_outbox SET attachment_asset_ids = $2::jsonb WHERE id = $1`,
+      [draftId, JSON.stringify([kbAssetId, forbiddenKbId, conflictHash])],
+    );
+    await c.query(
+      `INSERT INTO bot_silent_outbox(
+         id, workspace_id, owner_member_id, bot_id, account_id, thread_id, customer_id,
+         peer_jid, peer_name, platform, draft_text, zh_reference, language, status,
+         scheduled_send_at, activity_epoch, version, audit_meta, attachment_asset_ids, created_at
+       ) VALUES (
+         $1, $2, $3, $4, $5, $6, $7,
+         'zalo:cebu', 'Cebu Contact', 'zalo', 'Manual proactive draft',
+         '手工主动跟进草稿', 'en', 'needs_review',
+         '2026-12-10T04:10:00Z', 99, 1,
+         '{"manualDraft":true,"aclEpoch":"1","bindingEpoch":"1","sourceRev":"0","companyId":"company-main"}'::jsonb,
+         '[]'::jsonb, '2026-12-10T04:10:00Z'
+       )`,
+      [forbiddenDraftId, workspaceId, adminId, adminBotId, zaloAccId, draftThreadId, cStalled.id],
+    );
+  });
+
+  const guardRes = await request("/overview/priority-queue?companyId=company-main&asOf=2026-12-10", adminCookie);
+  assert.equal(guardRes.status, 200);
+  const guardQueue: OverviewPriorityQueue = await guardRes.json();
+  const guardedDraft = guardQueue.items.find(i => i.draftId === draftId)!;
+  assert.deepEqual(guardedDraft.attachmentAssetIds, [kbAssetId]);
+  assert.deepEqual(guardedDraft.sendAdapter?.attachmentAssetIds, [kbAssetId]);
+  assert.equal(guardedDraft.blockedAttachmentCount, 2);
+  assert.equal(guardedDraft.sendAdapter?.blockedAttachmentCount, 2);
+
+  // Manual proactive draft is visible while source_rev matches, needs_reply=false, and last_message_at <= created_at
+  assert.equal(guardQueue.items.some(i => i.draftId === forbiddenDraftId), true);
+
+  // 7. Parity with NeedsYou (`pendingSilentDrafts`): once customer replies (needs_reply=true / newer message) or source_rev/epoch changes, draft disappears immediately
+  await store.transaction(async c => {
+    await c.query(
+      `UPDATE chat_threads SET needs_reply = true, last_message_at = '2026-12-10T05:00:00Z' WHERE id = $1`,
+      [draftThreadId],
+    );
+  });
+  const afterReplyQueue: OverviewPriorityQueue = await (
+    await request("/overview/priority-queue?companyId=company-main&asOf=2026-12-10", adminCookie)
+  ).json();
+  assert.equal(
+    afterReplyQueue.items.some(i => i.draftId === forbiddenDraftId),
+    false,
+    "manualDraft must disappear immediately once customer replies",
+  );
+
+  // Restore needs_reply/last_message_at, then bump source_rev -> manualDraft must still stay hidden; bump binding_epoch -> scheduled draft must also disappear
+  await store.transaction(async c => {
+    await c.query(
+      `UPDATE chat_threads SET needs_reply = false, last_message_at = '2026-12-09T03:00:00Z', source_rev = 1 WHERE id = $1`,
+      [draftThreadId],
+    );
+  });
+  const afterSourceRevQueue: OverviewPriorityQueue = await (
+    await request("/overview/priority-queue?companyId=company-main&asOf=2026-12-10", adminCookie)
+  ).json();
+  assert.equal(afterSourceRevQueue.items.some(i => i.draftId === forbiddenDraftId), false, "sourceRev drift must hide manualDraft");
+  assert.equal(afterSourceRevQueue.items.some(i => i.draftId === draftId), true, "non-manual draft still visible before epoch drift");
+
+  await store.transaction(async c => {
+    await c.query(`UPDATE chat_threads SET binding_epoch = 2 WHERE id = $1`, [draftThreadId]);
+  });
+  const afterEpochQueue: OverviewPriorityQueue = await (
+    await request("/overview/priority-queue?companyId=company-main&asOf=2026-12-10", adminCookie)
+  ).json();
+  assert.equal(afterEpochQueue.items.some(i => i.draftId === draftId), false, "bindingEpoch drift must hide draft");
 });

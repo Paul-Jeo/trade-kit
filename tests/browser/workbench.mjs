@@ -1387,16 +1387,12 @@ test('PR 4 chat 312px right panel, AI review modal, archive modal, Copilot quick
         },
       });
     }
+    if (pathname === '/api/overview/priority-queue') {
+      return route.fulfill({json: {dayKey: '2026-12-25', companyId: data.companies[0].id, counts: {all: 0, reply: 0, followup: 0, stalled_opportunity: 0, repurchase: 0, pending_draft: 0}, items: []}});
+    }
     if (pathname.startsWith('/api/crm/')) {
       if (inClientModePhase) crmRequestsAfterClientMode.push(pathname);
       if (pathname === '/api/crm/snapshot') return route.fulfill({json: snapshot});
-      if (pathname === '/api/overview/priority-queue') {
-        if (openAccess) {
-          errors.push(`unexpected openAccess route: ${req.method()} ${pathname}`);
-          return route.fulfill({status: 403, json: {error: 'forbidden'}});
-        }
-        return route.fulfill({json: {dayKey: '2026-12-25', companyId: data.companies[0].id, counts: {all: 0, reply: 0, followup: 0, stalled_opportunity: 0, repurchase: 0, pending_draft: 0}, items: []}});
-      }
       if (pathname === '/api/crm/customers/cust-1/suggestions') {
         return route.fulfill({
           json: {

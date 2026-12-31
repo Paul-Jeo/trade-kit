@@ -11,6 +11,7 @@ import {
 } from "../../src/overview-domain.ts";
 import { ApiError } from "../api-error.ts";
 import { openAccess, type User } from "../auth.ts";
+import { pendingSilentDrafts } from "../bots/inbox.ts";
 import { getCrmSnapshotTx } from "../crm/queries.ts";
 import { workspace } from "../crm/sidecar.ts";
 import { store, workspaceId } from "../store.ts";
@@ -51,6 +52,7 @@ type DraftRow = {
 
 type KbAssetRow = {
   id: string;
+  companyId: string;
   assetHash: string | null;
   title: string | null;
   filename: string | null;
@@ -58,65 +60,120 @@ type KbAssetRow = {
   hasAsset: boolean;
 };
 
+type AttachmentResolver = (assetId: string, preferredCompanyId?: string | null) => OverviewPriorityAttachment;
+
+function toPriorityAttachment(row: KbAssetRow, assetId: string, forceForbidden: boolean): OverviewPriorityAttachment {
+  const assetHash = row.assetHash && SHA256_RE.test(row.assetHash) ? row.assetHash : null;
+  const sendPolicy: "allow" | "forbidden" = !forceForbidden && row.sendPolicy === "allow" ? "allow" : "forbidden";
+  return {
+    assetId,
+    assetHash,
+    title: (row.title || row.filename || "知识库素材").trim(),
+    filename: (row.filename || row.title || assetId).trim(),
+    previewUrl: row.hasAsset && assetHash ? `/api/assets/${assetHash}/preview` : null,
+    sendPolicy,
+  };
+}
+
+function pickBestKbRow(rows: readonly KbAssetRow[], preferredCompanyId?: string | null): {
+  row: KbAssetRow;
+  forceForbidden: boolean;
+} {
+  // Deterministic fail-closed precedence: if any matching kb_assets row marks non-allow, fail closed as forbidden.
+  const forceForbidden = rows.some(r => r.sendPolicy !== "allow");
+  const companyMatched = preferredCompanyId
+    ? rows.filter(r => r.companyId === preferredCompanyId)
+    : [];
+  const pool = companyMatched.length ? companyMatched : rows;
+  // Rows are already deterministically ordered by SQL (forbidden first, updated_at DESC, id ASC).
+  const row = pool.find(r => r.sendPolicy !== "allow") ?? pool[0];
+  return { row, forceForbidden };
+}
+
 async function resolveAttachmentsTx(
   c: PoolClient,
   assetIds: readonly string[],
-): Promise<Map<string, OverviewPriorityAttachment>> {
-  const resolved = new Map<string, OverviewPriorityAttachment>();
-  if (!assetIds.length) return resolved;
+  preferredCompanyId?: string | null,
+): Promise<AttachmentResolver> {
+  const byId = new Map<string, KbAssetRow[]>();
+  const byHash = new Map<string, KbAssetRow[]>();
+  const rawHashSet = new Set<string>();
 
-  const kbRows = await c.query<KbAssetRow>(
-    `SELECT
-       k.id::text AS id,
-       k.asset_hash AS "assetHash",
-       k.data->>'title' AS title,
-       k.data->>'filename' AS filename,
-       k.data->>'sendPolicy' AS "sendPolicy",
-       (ast.hash IS NOT NULL) AS "hasAsset"
-     FROM kb_assets k
-     LEFT JOIN assets ast
-       ON ast.workspace_id = k.workspace_id
-      AND ast.hash = k.asset_hash
-     WHERE k.workspace_id = $1
-       AND (k.id::text = ANY($2::text[]) OR k.asset_hash = ANY($2::text[]))`,
-    [workspaceId, assetIds],
-  );
-
-  for (const row of kbRows.rows) {
-    const assetHash = row.assetHash && SHA256_RE.test(row.assetHash) ? row.assetHash : null;
-    const item: OverviewPriorityAttachment = {
-      assetId: row.id,
-      assetHash,
-      title: (row.title || row.filename || "知识库素材").trim(),
-      filename: (row.filename || row.title || row.id).trim(),
-      previewUrl: row.hasAsset && assetHash ? `/api/assets/${assetHash}/preview` : null,
-      sendPolicy: row.sendPolicy === "allow" ? "allow" : "forbidden",
-    };
-    resolved.set(row.id, item);
-    if (assetHash && !resolved.has(assetHash)) {
-      resolved.set(assetHash, { ...item, assetId: assetHash });
-    }
-  }
-
-  const unresolvedHashes = assetIds.filter(id => !resolved.has(id) && SHA256_RE.test(id));
-  if (unresolvedHashes.length) {
-    const rawAssets = await c.query<{ hash: string }>(
-      `SELECT hash FROM assets WHERE workspace_id = $1 AND hash = ANY($2::text[])`,
-      [workspaceId, unresolvedHashes],
+  if (assetIds.length) {
+    const kbRows = await c.query<KbAssetRow>(
+      `SELECT
+         k.id::text AS id,
+         k.company_id AS "companyId",
+         k.asset_hash AS "assetHash",
+         k.data->>'title' AS title,
+         k.data->>'filename' AS filename,
+         k.data->>'sendPolicy' AS "sendPolicy",
+         (ast.hash IS NOT NULL) AS "hasAsset"
+       FROM kb_assets k
+       LEFT JOIN assets ast
+         ON ast.workspace_id = k.workspace_id
+        AND ast.hash = k.asset_hash
+       WHERE k.workspace_id = $1
+         AND (k.id::text = ANY($2::text[]) OR k.asset_hash = ANY($2::text[]))
+       ORDER BY
+         CASE WHEN $3::text IS NOT NULL AND k.company_id = $3 THEN 0 ELSE 1 END ASC,
+         CASE WHEN k.data->>'sendPolicy' = 'allow' THEN 1 ELSE 0 END ASC,
+         k.updated_at DESC,
+         k.id ASC`,
+      [workspaceId, assetIds, preferredCompanyId ?? null],
     );
-    for (const { hash } of rawAssets.rows) {
-      resolved.set(hash, {
-        assetId: hash,
-        assetHash: hash,
-        title: "图片附件",
-        filename: `${hash.slice(0, 12)}.png`,
-        previewUrl: `/api/assets/${hash}/preview`,
-        sendPolicy: "allow",
-      });
+
+    for (const row of kbRows.rows) {
+      const idList = byId.get(row.id) ?? [];
+      idList.push(row);
+      byId.set(row.id, idList);
+      if (row.assetHash && SHA256_RE.test(row.assetHash)) {
+        const hashList = byHash.get(row.assetHash) ?? [];
+        hashList.push(row);
+        byHash.set(row.assetHash, hashList);
+      }
+    }
+
+    const unresolvedHashes = assetIds.filter(id => !byId.has(id) && !byHash.has(id) && SHA256_RE.test(id));
+    if (unresolvedHashes.length) {
+      const rawAssets = await c.query<{ hash: string }>(
+        `SELECT hash FROM assets WHERE workspace_id = $1 AND hash = ANY($2::text[]) ORDER BY hash ASC`,
+        [workspaceId, unresolvedHashes],
+      );
+      for (const { hash } of rawAssets.rows) rawHashSet.add(hash);
     }
   }
 
-  return resolved;
+  return (assetId: string, draftCompanyId?: string | null): OverviewPriorityAttachment => {
+    const scopeCompany = draftCompanyId ?? preferredCompanyId ?? null;
+    const idMatches = byId.get(assetId);
+    if (idMatches?.length) {
+      const { row, forceForbidden } = pickBestKbRow(idMatches, scopeCompany);
+      return toPriorityAttachment(row, assetId, forceForbidden);
+    }
+    const hashMatches = byHash.get(assetId);
+    if (hashMatches?.length) {
+      const { row, forceForbidden } = pickBestKbRow(hashMatches, scopeCompany);
+      return toPriorityAttachment(row, assetId, forceForbidden);
+    }
+    if (rawHashSet.has(assetId)) {
+      return {
+        assetId,
+        assetHash: assetId,
+        title: "图片附件",
+        filename: `${assetId.slice(0, 12)}.png`,
+        previewUrl: `/api/assets/${assetId}/preview`,
+        sendPolicy: "allow",
+      };
+    }
+    return {
+      assetId,
+      assetHash: SHA256_RE.test(assetId) ? assetId : null,
+      title: "附件素材",
+      filename: assetId,
+      previewUrl: null,
+    };
+  };
 }
 
 export async function getOverviewPriorityQueueTx(
@@ -170,6 +227,7 @@ export async function getOverviewPriorityQueueTx(
       };
     }
 
+    // Reuse authoritative `pendingSilentDrafts` from `server/bots/inbox.ts` so /overview and /bots NeedsYou never drift.
     const draftRes = await c.query<DraftRow>(
       `SELECT
          o.id AS "draftId",
@@ -188,26 +246,7 @@ export async function getOverviewPriorityQueueTx(
          to_char(o.scheduled_send_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS "scheduledSendAt",
          COALESCE(NULLIF(o.audit_meta->>'companyId', ''), a.company_id) AS "companyId",
          o.attachment_asset_ids AS "attachmentAssetIds"
-       FROM bot_silent_outbox o
-       JOIN wa_accounts a
-         ON a.workspace_id = o.workspace_id
-        AND a.id = o.account_id
-       JOIN chat_threads t
-         ON t.workspace_id = o.workspace_id
-        AND t.id = o.thread_id
-        AND t.wa_account_id = a.id
-       WHERE o.workspace_id = $1
-         AND o.owner_member_id = $2
-         AND a.member_id = $2
-         AND a.status = 'active'
-         AND NOT t.is_group
-         AND t.peer_jid NOT LIKE '%@broadcast'
-         AND t.peer_jid NOT LIKE '%@g.us'
-         AND o.status IN ('draft_ready', 'needs_review')
-         AND o.customer_id = t.customer_id
-         AND (o.audit_meta->>'manualDraft' = 'true' OR o.activity_epoch = t.activity_epoch)
-         AND (o.audit_meta->>'bindingEpoch' IS NULL OR o.audit_meta->>'bindingEpoch' = t.binding_epoch::text)
-         AND (o.audit_meta->>'aclEpoch' IS NULL OR o.audit_meta->>'aclEpoch' = a.acl_epoch::text)
+       ${pendingSilentDrafts}
          AND NOT EXISTS (
            SELECT 1 FROM bot_item_marks m
            WHERE m.workspace_id = o.workspace_id
@@ -224,21 +263,17 @@ export async function getOverviewPriorityQueueTx(
     const allAssetIds = normalizeAttachmentAssetIds(
       draftRes.rows.flatMap(r => Array.isArray(r.attachmentAssetIds) ? r.attachmentAssetIds : []),
     );
-    const attachmentMap = await resolveAttachmentsTx(c, allAssetIds);
+    const resolveAttachment = await resolveAttachmentsTx(c, allAssetIds, options.companyId);
 
     for (const row of draftRes.rows) {
-      const attachmentAssetIds = normalizeAttachmentAssetIds(
+      const rawIds = normalizeAttachmentAssetIds(
         Array.isArray(row.attachmentAssetIds) ? row.attachmentAssetIds : [],
       );
-      const attachments: OverviewPriorityAttachment[] = attachmentAssetIds.map(assetId => (
-        attachmentMap.get(assetId) ?? {
-          assetId,
-          assetHash: SHA256_RE.test(assetId) ? assetId : null,
-          title: "附件素材",
-          filename: assetId,
-          previewUrl: null,
-        }
-      ));
+      const resolvedAttachments = rawIds.map(assetId => resolveAttachment(assetId, row.companyId));
+      const allowedAttachments = resolvedAttachments.filter(att => att.sendPolicy !== "forbidden");
+      const blockedAttachmentCount = resolvedAttachments.length - allowedAttachments.length;
+      const safeAttachmentAssetIds = allowedAttachments.map(att => att.assetId);
+
       pendingDrafts.push({
         draftId: row.draftId,
         draftVersion: row.draftVersion,
@@ -255,8 +290,9 @@ export async function getOverviewPriorityQueueTx(
         status: row.status,
         scheduledSendAt: row.scheduledSendAt,
         companyId: row.companyId,
-        attachmentAssetIds,
-        attachments,
+        attachmentAssetIds: safeAttachmentAssetIds,
+        attachments: allowedAttachments,
+        blockedAttachmentCount,
       });
     }
   }

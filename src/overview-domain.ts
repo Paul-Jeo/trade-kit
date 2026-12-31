@@ -77,6 +77,7 @@ export type OverviewSendAdapterPayload = {
   language?: string;
   attachmentAssetIds: string[];
   attachments: OverviewPriorityAttachment[];
+  blockedAttachmentCount?: number;
 };
 
 export type OverviewPriorityAction = {
@@ -112,6 +113,7 @@ export type OverviewPriorityAction = {
   language?: string;
   attachmentAssetIds?: string[];
   attachments?: OverviewPriorityAttachment[];
+  blockedAttachmentCount?: number;
   sendAdapter?: OverviewSendAdapterPayload;
   occurredAt?: string | null;
 };
@@ -167,6 +169,7 @@ export type OverviewPendingDraftInput = {
   companyId?: string | null;
   attachmentAssetIds: readonly string[];
   attachments?: readonly OverviewPriorityAttachment[];
+  blockedAttachmentCount?: number;
 };
 
 export type OverviewPriorityQueueInput = {
@@ -415,6 +418,59 @@ export function normalizeAttachmentAssetIds(ids?: readonly unknown[] | null): st
   return out;
 }
 
+function filterOutboundAttachments(
+  rawIds: readonly unknown[] | null | undefined,
+  rawAttachments: readonly OverviewPriorityAttachment[] | undefined,
+  inheritedBlockedCount = 0,
+): {
+  attachmentAssetIds: string[];
+  attachments: OverviewPriorityAttachment[];
+  blockedAttachmentCount: number;
+} {
+  const normalizedIds = normalizeAttachmentAssetIds(rawIds);
+  const normalizedAttachments = (rawAttachments ?? [])
+    .filter(a => Boolean(a && typeof a.assetId === 'string' && a.assetId.trim()))
+    .map(a => ({
+      assetId: a.assetId.trim(),
+      assetHash: a.assetHash ?? null,
+      title: a.title || a.filename || a.assetId.trim(),
+      filename: a.filename || a.title || a.assetId.trim(),
+      previewUrl: a.previewUrl ?? null,
+      sendPolicy: a.sendPolicy,
+    }));
+
+  const forbiddenKeys = new Set<string>();
+  const allowedAttachments: OverviewPriorityAttachment[] = [];
+  let strippedFromAttachments = 0;
+
+  for (const att of normalizedAttachments) {
+    if (att.sendPolicy === 'forbidden') {
+      forbiddenKeys.add(att.assetId);
+      if (att.assetHash) forbiddenKeys.add(att.assetHash);
+      strippedFromAttachments += 1;
+      continue;
+    }
+    allowedAttachments.push(att);
+  }
+
+  let strippedFromIds = 0;
+  const attachmentAssetIds = normalizedIds.filter(id => {
+    if (forbiddenKeys.has(id)) {
+      strippedFromIds += 1;
+      return false;
+    }
+    return true;
+  });
+
+  const strippedHere = Math.max(strippedFromIds, strippedFromAttachments);
+  const blockedAttachmentCount = Math.max(0, inheritedBlockedCount) + strippedHere;
+  return {
+    attachmentAssetIds,
+    attachments: allowedAttachments,
+    blockedAttachmentCount,
+  };
+}
+
 export function buildOverviewSendAdapterPayload(
   action: Pick<
     OverviewPriorityAction,
@@ -432,23 +488,16 @@ export function buildOverviewSendAdapterPayload(
     | 'language'
     | 'attachmentAssetIds'
     | 'attachments'
+    | 'blockedAttachmentCount'
     | 'sendAdapter'
   >,
 ): OverviewSendAdapterPayload {
   const existing = action.sendAdapter;
-  const attachmentAssetIds = normalizeAttachmentAssetIds(
+  const filtered = filterOutboundAttachments(
     action.attachmentAssetIds ?? existing?.attachmentAssetIds,
+    action.attachments ?? existing?.attachments,
+    action.blockedAttachmentCount ?? existing?.blockedAttachmentCount ?? 0,
   );
-  const attachments: OverviewPriorityAttachment[] = (action.attachments ?? existing?.attachments ?? [])
-    .filter(a => Boolean(a && typeof a.assetId === 'string' && a.assetId.trim()))
-    .map(a => ({
-      assetId: a.assetId.trim(),
-      assetHash: a.assetHash ?? null,
-      title: a.title || a.filename || a.assetId.trim(),
-      filename: a.filename || a.title || a.assetId.trim(),
-      previewUrl: a.previewUrl ?? null,
-      sendPolicy: a.sendPolicy,
-    }));
 
   return {
     sourceKind: action.kind === 'pending_draft' || existing?.sourceKind === 'silent_outbox'
@@ -469,8 +518,9 @@ export function buildOverviewSendAdapterPayload(
       ? { zhReference: action.zhReference ?? existing?.zhReference }
       : {}),
     ...(action.language ?? existing?.language ? { language: action.language ?? existing?.language } : {}),
-    attachmentAssetIds,
-    attachments,
+    attachmentAssetIds: filtered.attachmentAssetIds,
+    attachments: filtered.attachments,
+    ...(filtered.blockedAttachmentCount > 0 ? { blockedAttachmentCount: filtered.blockedAttachmentCount } : {}),
   };
 }
 
@@ -563,18 +613,17 @@ function latestPurchaseDateForCustomer(
     if (isCrmDate(candidate) && candidate > latestWonDate) latestWonDate = candidate;
   }
 
-  const customerOrders = orders.filter(
-    q => q.docType === 'order' && q.doc?.customerPick?.customerId === customerId && isCrmDate(q.date || ''),
-  );
-  const scopedOrders = preferredCompanyId
-    ? customerOrders.filter(q => orderCompanyId(q) === preferredCompanyId)
-    : customerOrders;
-  const orderPool = scopedOrders.length ? scopedOrders : customerOrders;
-  const closedPool = orderPool.filter(q => {
+  const closedOrders = orders.filter(q => {
+    if (q.docType !== 'order' || q.doc?.customerPick?.customerId !== customerId || !isCrmDate(q.date || '')) {
+      return false;
+    }
     const stage = orderStageOf(q);
     return stage === 'deal' || stage === 'shipping';
   });
-  const effectiveOrders = closedPool.length ? closedPool : orderPool;
+  const scopedOrders = preferredCompanyId
+    ? closedOrders.filter(q => orderCompanyId(q) === preferredCompanyId)
+    : closedOrders;
+  const effectiveOrders = scopedOrders.length ? scopedOrders : closedOrders;
 
   let latestOrderDate = '';
   let latestOrderCompanyId: string | undefined;
@@ -787,27 +836,25 @@ export function computeOverviewPriorityQueue(input: OverviewPriorityQueueInput):
     }
   }
 
-  // 5. 待审主动草稿 (from bot_silent_outbox including attachment_asset_ids)
+  // 5. 待审主动草稿 (from bot_silent_outbox including attachment_asset_ids, fail-closed on forbidden assets)
   for (const draft of input.pendingDrafts ?? []) {
     const profile = activeProfiles.get(draft.customerId);
     if (!profile) continue;
     if (input.companyId && draft.companyId && draft.companyId !== input.companyId) continue;
     const customerOpps = oppsByCustomer.get(draft.customerId) ?? [];
     const primaryOpp = customerOpps.find(o => o.isPrimary) ?? customerOpps[0];
-    const attachmentAssetIds = normalizeAttachmentAssetIds(draft.attachmentAssetIds);
-    const attachments: OverviewPriorityAttachment[] = (draft.attachments ?? []).map(a => ({
-      assetId: a.assetId,
-      assetHash: a.assetHash ?? null,
-      title: a.title || a.filename || a.assetId,
-      filename: a.filename || a.title || a.assetId,
-      previewUrl: a.previewUrl ?? null,
-      sendPolicy: a.sendPolicy,
-    }));
+    const filtered = filterOutboundAttachments(
+      draft.attachmentAssetIds,
+      draft.attachments,
+      draft.blockedAttachmentCount ?? 0,
+    );
+    const { attachmentAssetIds, attachments, blockedAttachmentCount } = filtered;
     const draftCompanyId = draft.companyId ?? latestCompanyByCustomer.get(draft.customerId) ?? input.companyId;
     const platformLabel = PLATFORM_LABELS[draft.platform] ?? draft.platform;
-    const reason = attachmentAssetIds.length > 0
-      ? `待审主动草稿已就绪 · ${platformLabel} · 附带 ${attachmentAssetIds.length} 项素材`
-      : `待审主动草稿已就绪 · ${platformLabel}`;
+    const reasonParts = [`待审主动草稿已就绪`, platformLabel];
+    if (attachmentAssetIds.length > 0) reasonParts.push(`附带 ${attachmentAssetIds.length} 项素材`);
+    if (blockedAttachmentCount > 0) reasonParts.push(`已拦截 ${blockedAttachmentCount} 项禁发素材`);
+    const reason = reasonParts.join(' · ');
     const nextAction = draft.zhReference.trim() || draft.draftText.trim().slice(0, 72) || '审核草稿后发送';
     const action: OverviewPriorityAction = {
       id: `draft:${draft.draftId}`,
@@ -838,6 +885,7 @@ export function computeOverviewPriorityQueue(input: OverviewPriorityQueueInput):
       language: draft.language,
       attachmentAssetIds,
       attachments,
+      ...(blockedAttachmentCount > 0 ? { blockedAttachmentCount } : {}),
       occurredAt: draft.scheduledSendAt,
     };
     action.sendAdapter = buildOverviewSendAdapterPayload(action);

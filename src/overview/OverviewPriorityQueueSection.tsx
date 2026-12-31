@@ -126,15 +126,16 @@ export function OverviewPriorityQueueSection({ queue, loading, error, onRetry }:
           {visibleItems.map(item => {
             const meta = KIND_META[item.kind];
             const target = buildOverviewActionTarget(item);
-            const attachmentIds = normalizeAttachmentAssetIds(item.attachmentAssetIds);
-            const resolvedAttachments = item.attachments?.length
-              ? item.attachments
+            const attachmentIds = normalizeAttachmentAssetIds(target.sendAdapter.attachmentAssetIds);
+            const resolvedAttachments = target.sendAdapter.attachments.length
+              ? target.sendAdapter.attachments
               : attachmentIds.map(assetId => ({
                   assetId,
                   title: '附件素材',
                   filename: assetId,
                   previewUrl: null,
                 }));
+            const blockedAttachmentCount = target.sendAdapter.blockedAttachmentCount ?? item.blockedAttachmentCount ?? 0;
             const contextParts = [
               item.companyName,
               item.tier ? `${item.tier} 档` : '',
@@ -163,11 +164,12 @@ export function OverviewPriorityQueueSection({ queue, loading, error, onRetry }:
                   {item.nextAction && item.nextAction !== item.reason && (
                     <p className="ov-pq-next">{item.nextAction}</p>
                   )}
-                  {attachmentIds.length > 0 && (
+                  {(attachmentIds.length > 0 || blockedAttachmentCount > 0) && (
                     <div
                       className="ov-pq-attachments"
                       data-attachment-count={attachmentIds.length}
                       data-attachment-ids={attachmentIds.join(',')}
+                      data-blocked-attachment-count={blockedAttachmentCount}
                     >
                       {resolvedAttachments.slice(0, 3).map(att => (
                         <span key={att.assetId} className="ov-pq-thumb-chip" title={att.filename || att.title}>
@@ -188,9 +190,16 @@ export function OverviewPriorityQueueSection({ queue, loading, error, onRetry }:
                           <span className="ov-pq-thumb-name">{att.title}</span>
                         </span>
                       ))}
-                      <span className="ov-pq-attach-badge">
-                        共 {attachmentIds.length} 项附件
-                      </span>
+                      {attachmentIds.length > 0 && (
+                        <span className="ov-pq-attach-badge">
+                          共 {attachmentIds.length} 项附件
+                        </span>
+                      )}
+                      {blockedAttachmentCount > 0 && (
+                        <span className="ov-pq-blocked-badge">
+                          已拦截 {blockedAttachmentCount} 项禁发素材
+                        </span>
+                      )}
                     </div>
                   )}
                 </div>

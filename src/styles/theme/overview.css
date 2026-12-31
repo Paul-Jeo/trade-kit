@@ -515,6 +515,16 @@
   color: var(--muted);
   white-space: nowrap;
 }
+.ov-pq-blocked-badge {
+  font-size: var(--fs-12);
+  font-variant-numeric: tabular-nums;
+  color: var(--tone-amber-ink);
+  background: var(--tone-amber-bg);
+  border: 1px solid var(--tone-amber-border);
+  border-radius: var(--r-sm);
+  padding: 2px var(--sp-1);
+  white-space: nowrap;
+}
 .ov-pq-actions {
   display: flex;
   align-items: center;
