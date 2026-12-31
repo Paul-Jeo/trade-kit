@@ -40,6 +40,8 @@ export const renderSources = [
   "server/storage/quote-content.ts", "server/images.ts",
   "src/company-vietnamese.ts", "src/companies.ts", "src/translation-numbers.ts",
   "src/quote-regions.ts", "src/documents.ts", "src/features.ts", "src/company-templates.ts",
+  "src/template-validation.ts", "src/template-contract-clauses.ts", "src/template-modern-builtins.ts",
+  "src/template-builtins.ts", "src/template-context.ts", "src/template-engine.ts",
   "server/templates/engine.ts", "server/templates/builtins.ts", "server/templates/context.ts",
   "server/templates/validation.ts",
 ] as const;

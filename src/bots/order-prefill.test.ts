@@ -311,9 +311,9 @@ test('currency conflict, unsupported currency, disabled template, wrong company 
   assert.equal(conflictRes.blockCode, 'currency_conflict');
   assert.equal(conflictRes.order, null);
 
-  // 2. Unsupported currency
+  // 2. Unsupported currency (KWD is unsupported; newly added currencies like JPY/AED succeed)
   const badCurrencyProposal = makeProposal({customerId: fx.customerId});
-  badCurrencyProposal.payload!.currency = 'JPY';
+  badCurrencyProposal.payload!.currency = 'KWD';
   const badCurrencyRes = buildOrderFromPrefill({
     proposal: badCurrencyProposal,
     workspaceData: fx.data,
@@ -322,6 +322,19 @@ test('currency conflict, unsupported currency, disabled template, wrong company 
   });
   assert.equal(badCurrencyRes.ok, false);
   assert.equal(badCurrencyRes.blockCode, 'unsupported_currency');
+
+  for (const supportedCode of ['JPY', 'AED'] as const) {
+    const okProposal = makeProposal({customerId: fx.customerId});
+    okProposal.payload!.currency = supportedCode;
+    const okRes = buildOrderFromPrefill({
+      proposal: okProposal,
+      workspaceData: fx.data,
+      companyId: fx.companyId,
+      templateId: fx.defaultTemplateId,
+    });
+    assert.equal(okRes.ok, true, `${supportedCode} should be supported`);
+    assert.equal(okRes.order?.currency, supportedCode);
+  }
 
   // 3. Disabled template
   const validProposal = makeProposal({customerId: fx.customerId});

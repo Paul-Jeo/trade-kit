@@ -1,4 +1,4 @@
-import {quoteIssues, type Quote} from '../domain.ts';
+import {docTypeNames, quoteIssues, type DocType, type Language, type Quote} from '../domain.ts';
 import {docTypes, documentView, orderDocumentTypes} from '../documents.ts';
 import {checkPdfSeal, effectivePdfSealHash, generatePdf, retryPdfJob, PdfJobError, sealChangedMessage} from '../shared/pdf-client.ts';
 import {ensureTranslation} from '../shared/translation-client.ts';
@@ -64,4 +64,37 @@ export async function buildOrderArchive(q: Quote, progress: (done: number) => vo
   if (Object.keys(files).length !== documents.length) throw new Error('单据没有全部准备好，请重试。');
   const {zipSync} = await import('fflate');
   return zipSync(files, {level: 0});
+}
+
+const englishXlsxDocNames: Record<DocType, string> = {
+  quotation: 'Quotation',
+  proforma: 'Proforma_Invoice',
+  contract: 'Sales_Contract',
+  commercial: 'Commercial_Invoice',
+  packing: 'Packing_List',
+};
+
+export function parseContentDispositionFilename(header: string | null | undefined): string | undefined {
+  if (!header) return undefined;
+  const starMatch = header.match(/filename\*\s*=\s*(?:UTF-8''|utf-8'')([^;\r\n]+)/i);
+  if (starMatch?.[1]) {
+    const raw = starMatch[1].trim().replace(/^"(.*)"$/, '$1');
+    try {
+      const decoded = decodeURIComponent(raw).trim();
+      if (decoded) return decoded;
+    } catch {
+      if (raw) return raw;
+    }
+  }
+  const plainMatch = header.match(/filename\s*=\s*(?:"([^"\r\n]+)"|([^;\r\n]+))/i);
+  const plain = (plainMatch?.[1] ?? plainMatch?.[2] ?? '').trim();
+  return plain || undefined;
+}
+
+export function fallbackXlsxFilename(doc: DocType, number: string, language: Language): string {
+  const clean = (number || 'document').trim().replace(/[\\/:*?"<>|\x00-\x1f]/g, '_');
+  if (language !== 'zh') {
+    return `${englishXlsxDocNames[doc]}_${clean}_${language.toUpperCase()}.xlsx`;
+  }
+  return `${docTypeNames[doc]}_${clean}.xlsx`;
 }

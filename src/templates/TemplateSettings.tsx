@@ -1,4 +1,4 @@
-import {useEffect, useRef, useState} from 'react';
+import {useEffect, useMemo, useRef, useState} from 'react';
 import {ArrowCounterClockwise, CheckCircle, FileArrowUp, MagnifyingGlassPlus, PencilSimple, Prohibit} from '@phosphor-icons/react';
 import {LinearCopyIcon, LinearEyeIcon, LinearLayoutIcon} from '../shared/LinearIcons';
 import {useSession} from '../shared/Accounts';
@@ -7,6 +7,7 @@ import {languageNames} from '../companies';
 import {companyTemplateProblems, companyTemplatesFor, copyCompanyTemplate, presetCompanyTemplates, saveCompanyTemplate, setCompanyTemplateDisabled, setDefaultCompanyTemplate} from '../company-templates';
 import {useCompany} from '../shared/current-company';
 import type {CompanyTemplate, Data} from '../domain';
+import {buildBrowserTemplatePreviewHtml, canRenderBrowserSandboxPreview} from '../template-browser-preview';
 import {useStore} from '../shared/store-context';
 import {ShellRightPanelToggle} from '../shared/ShellRightPanelToggle';
 import {Btn} from '../shared/ui';
@@ -20,12 +21,18 @@ const presets = presetCompanyTemplates();
 function TemplateCover({template, alt}: {template: CompanyTemplate; alt: string}) {
   const primaryDoc = templatePrimaryDoc(template);
   const directUrl = templateCoverUrl(template, primaryDoc, 'thumb');
+  const isSandbox = !directUrl && canRenderBrowserSandboxPreview(template, primaryDoc);
+  const sandboxHtml = useMemo(() => {
+    if (!isSandbox) return '';
+    try { return buildBrowserTemplatePreviewHtml(template, primaryDoc, templateDefaultLanguage(template, primaryDoc)); }
+    catch { return ''; }
+  }, [isSandbox, template, primaryDoc]);
   const [lazyUrl, setLazyUrl] = useState<string | undefined>(), [failed, setFailed] = useState(false);
   const hostRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     setFailed(false);
-    if (directUrl) { setLazyUrl(undefined); return; }
+    if (directUrl || isSandbox) { setLazyUrl(undefined); return; }
     const el = hostRef.current;
     if (!el) return;
     let active = true;
@@ -41,11 +48,12 @@ function TemplateCover({template, alt}: {template: CompanyTemplate; alt: string}
     }, {rootMargin: '120px'});
     observer.observe(el);
     return () => { active = false; observer.disconnect(); controller.abort(); };
-  }, [directUrl, template, primaryDoc]);
+  }, [directUrl, isSandbox, template, primaryDoc]);
 
   const src = directUrl ?? lazyUrl;
   return <div ref={hostRef} className="tpl-cover-frame">
-    {src && !failed ? <img src={src} alt={alt} loading="lazy" decoding="async" onError={() => setFailed(true)}/>
+    {sandboxHtml ? <iframe sandbox="" srcDoc={sandboxHtml} tabIndex={-1} aria-hidden="true" title={alt} className="tpl-cover-iframe"/>
+      : src && !failed ? <img src={src} alt={alt} loading="lazy" decoding="async" onError={() => setFailed(true)}/>
       : failed ? <div className="tpl-cover-fallback" aria-hidden><span className="tpl-fallback-line is-title"/><span className="tpl-fallback-line"/><span className="tpl-fallback-grid"/><small>预览加载失败</small></div>
       : <div className="tpl-cover-skeleton" aria-hidden/>}
   </div>;

@@ -30,7 +30,7 @@ test('workspace validation accepts customer data and rejects malformed customers
   assert.equal(validateData(workspace), workspace);
   assert.throws(() => validateData({...workspace, customers: [customer, customer]}), /重复/);
   for (const patch of [{name: '　 '}, {address: '字'.repeat(30001)}, {language: 'it'},
-    {currency: 'GBP'}, {currency: 'toString'}, {disabled: 'false'}, {version: 0}]) {
+    {currency: 'KWD'}, {currency: 'toString'}, {disabled: 'false'}, {version: 0}]) {
     assert.throws(() => validateData({...workspace, customers: [{...customer, ...patch}]}), {status: 400});
   }
   const checkDoc = (patch: Record<string, unknown>) =>

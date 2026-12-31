@@ -16,7 +16,7 @@ import {buildCustomTemplateContext} from './templates/context.ts';
 import {compileCustomHtml, customTemplateHtml, officePdf, renderCustomTemplate, runTemplateProgram} from './templates/engine.ts';
 import {sanitizeCustomHtml, validCustomTemplate} from './templates/validation.ts';
 import {buildRenderInput} from './render-input.ts';
-import {cacheKey, pdfRoot, python, render, rendererFingerprint} from './render-service.ts';
+import {cacheKey, pdfRoot, python, render, rendererFingerprint, runPdfRenderer} from './render-service.ts';
 import {hash, quoteHash, store, Store, workspaceId} from './store.ts';
 import {templateXlsxHash, templateXlsxMime} from './asset-store.ts';
 import {importCompanyTemplate, prepareCompanyTemplateImport, templateImportMiddleware} from './templates/import-api.ts';
@@ -846,4 +846,65 @@ test('PAUL-29: repairPreview preserves explicit manual docType and refreshes sta
   const joinedWarnings = imported.warnings.join('\n');
   assert.match(joinedWarnings, /Repaired Boilerplate Motto/);
   assert.doesNotMatch(joinedWarnings, /Draft One Stale Boilerplate/);
+});
+
+test('PAUL-29 Batch 2: all 5 modern commercial layouts render real A4 PDFs across all 5 document types', async t => {
+  const dir = await testDir(t);
+  const cases: readonly [string, DocType, RegExp][] = [
+    ['preset-modern-linear', 'quotation', /QUOTATION/],
+    ['preset-modern-sidebar', 'proforma', /PROFORMA INVOICE/],
+    ['preset-modern-bold-header', 'contract', /SALES CONTRACT|销售合同/],
+    ['preset-modern-catalog', 'commercial', /COMMERCIAL INVOICE/],
+    ['preset-modern-bordered', 'packing', /PACKING LIST/],
+  ];
+  for (const [presetId, view, expectedHeading] of cases) {
+    const template = presets.find(item => item.id === presetId)!;
+    assert.ok(template, `missing ${presetId}`);
+    const order = await sampleOrder(template, {richPreview: true, docType: view});
+    order.company.name = 'Modern Trade Co., Ltd.';
+    order.company.whatsapp = '+86-138-0000-9999';
+    order.doc!.buyerEmail = 'buyer@modern.example';
+    order.doc!.prepayment = '30';
+    order.doc!.inspectionDays = '7';
+    order.doc!.place = 'Shanghai';
+    order.doc!.latePolicy = 'Mutual consultation';
+    order.doc!.law = 'PRC Law';
+    order.doc!.forum = 'CIETAC';
+    const input = {...buildRenderInput(order, template.layout, undefined, view, undefined, true)};
+    const file = join(dir, `${presetId}-${view}.pdf`);
+    const result = await renderCustomTemplate(input, view, template, file, signal(), '1');
+    assert.ok(result.pageCount >= 1);
+    assert.equal((await readFile(file)).subarray(0, 5).toString(), '%PDF-');
+    const content = (await extract(file)).replace(/\s+/g, ' ');
+    assert.match(content, expectedHeading, `${presetId} ${view} missing heading`);
+    assert.doesNotMatch(content, /\{\{/, `${presetId} ${view} leaked mustache token`);
+    assert.ok(content.includes('buyer@modern.example'), `${presetId} ${view} missing buyerEmail`);
+    assert.ok(content.includes('+86-138-0000-9999'), `${presetId} ${view} missing whatsapp`);
+  }
+});
+
+test('PAUL-29 Batch 3: ReportLab legacy formal PI renders 0-decimal JPY and 2-decimal GBP with English amount_in_words', async t => {
+  const dir = await testDir(t);
+  const data = upgradeCompanyWorkspace({...seed(), quotes: []});
+  const company = data.companies![0];
+  const formalPreset = presets.find(item => item.id === 'preset-formal')!;
+  const formalTpl = {...structuredClone(formalPreset), id: 'tpl-formal-cur', companyId: company.id, bankId: company.banks![0].id};
+  data.companyTemplates = [...(data.companyTemplates ?? []), formalTpl];
+
+  for (const [currency, qty, price, expectedTotal, unexpectedDecimal, expectedWords] of [
+    ['JPY', '2', '12500', '25,000', '25,000.00', 'SAY JAPANESE YEN TWENTY FIVE THOUSAND ONLY.'],
+    ['GBP', '3', '100.5', '301.50', '', 'SAY BRITISH POUNDS THREE HUNDRED AND ONE AND CENTS FIFTY ONLY.'],
+  ] as const) {
+    const order = createOrder(data.templates[0], data, company.id, formalTpl.id);
+    order.currency = currency;
+    order.customer = 'London Tokyo Imports Ltd.';
+    Object.assign(order.schemes[0].products[0], {name: 'Industrial Valve', model: 'IV-10', quantity: qty, unit: 'pcs', price});
+    const input = buildRenderInput(order, 'formal', undefined, 'proforma', undefined, false);
+    const pdfFile = join(dir, `pi-${currency}.pdf`);
+    await runPdfRenderer(input, pdfFile, signal(), '1');
+    const text = (await extract(pdfFile)).replace(/\s+/g, ' ');
+    assert.ok(text.includes(expectedTotal), `${currency} PI missing ${expectedTotal}\n${text}`);
+    if (unexpectedDecimal) assert.ok(!text.includes(unexpectedDecimal), `${currency} PI should not print ${unexpectedDecimal}`);
+    assert.ok(text.includes(expectedWords), `${currency} PI missing ${expectedWords}\n${text}`);
+  }
 });

@@ -254,11 +254,11 @@ def seller_seal(value,width,center,dy=0):
     return SealOverlay(value,size,min(width-half,max(half,center)),dy)
 
 def money(v, currency):
-    d=Decimal(str(v or '0')); places=Decimal('1') if currency=='VND' else Decimal('.01')
+    d=Decimal(str(v or '0')); places=Decimal('1') if currency in ('VND','JPY') else Decimal('.01')
     if not d.is_finite() or d<0: raise ValueError('金额应为非负有限数值')
     return d.quantize(places,rounding=ROUND_HALF_UP)
 
-def fmt(v,currency): return f'{v:,.0f}' if currency=='VND' else f'{v:,.2f}'
+def fmt(v,currency): return f'{v:,.0f}' if currency in ('VND','JPY') else f'{v:,.2f}'
 
 NARROW_NBSP='\u202f'
 NUMBER_SEPARATORS={'de':str.maketrans(',.','.,'),'es':str.maketrans(',.','.,'),'fr':str.maketrans(',.',NARROW_NBSP+',')}
@@ -269,7 +269,7 @@ def num(value, places=None):
     return text.translate(NUMBER_SEPARATORS.get(LANGUAGE,{}))
 
 def formal_money(value,currency):
-    return num(value,0 if currency=='VND' else 2)
+    return num(value,0 if currency in ('VND','JPY') else 2)
 
 def table(rows,widths,header_rows=0,style=None,grid=True):
     t=Table(rows,colWidths=widths,repeatRows=header_rows,splitByRow=1,splitInRow=1,hAlign='LEFT')
@@ -669,7 +669,12 @@ def same_words(a,b):return re.sub(r'[^\w]','',a.casefold())==re.sub(r'[^\w]','',
 def english_caption(text,local=''):return '' if LANGUAGE=='en' or (local and foreign() and same_words(text,local)) else text
 
 def amount_in_words(value,currency):
-    names={'USD':'US DOLLARS','CNY':'CHINESE YUAN','EUR':'EUROS','VND':'VIETNAMESE DONG'}
+    names={
+        'USD':'US DOLLARS','CNY':'CHINESE YUAN','EUR':'EUROS','VND':'VIETNAMESE DONG',
+        'GBP':'BRITISH POUNDS','JPY':'JAPANESE YEN','AED':'UAE DIRHAMS','SAR':'SAUDI RIYALS',
+        'BRL':'BRAZILIAN REAIS','MXN':'MEXICAN PESOS','AUD':'AUSTRALIAN DOLLARS',
+        'CAD':'CANADIAN DOLLARS','THB':'THAI BAHT',
+    }
     if currency not in names:raise ValueError('不支持的大写金额币种')
     small='ZERO ONE TWO THREE FOUR FIVE SIX SEVEN EIGHT NINE TEN ELEVEN TWELVE THIRTEEN FOURTEEN FIFTEEN SIXTEEN SEVENTEEN EIGHTEEN NINETEEN'.split()
     tens='ZERO TEN TWENTY THIRTY FORTY FIFTY SIXTY SEVENTY EIGHTY NINETY'.split()

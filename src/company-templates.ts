@@ -41,15 +41,50 @@ export const factoryTemplates = {
   'factory-spec': {name: '机械图文参数报价版', description: '产品照片和参数并排，适合机械与成套设备报价', docTypes: ['quotation']},
 } satisfies Record<string, {name: string; description: string; docTypes: DocType[]}>;
 
+export const modernTemplates = {
+  'modern-linear': {name: 'Linear 极简细线版', description: '极简细线与克制留白，覆盖全套五联单据', docTypes: [...docTypes]},
+  'modern-sidebar': {name: 'Sidebar 左栏信息版', description: '左侧元信息导览与右侧明细主区，适合高频核对', docTypes: [...docTypes]},
+  'modern-bold-header': {name: 'BoldHeader 品牌横幅版', description: '品牌主色横幅抬头与清晰汇总卡片，突出企业形象', docTypes: [...docTypes]},
+  'modern-catalog': {name: 'Catalog 图文参数版', description: '突出产品缩略图与结构化规格参数，适合设备与选品报价', docTypes: [...docTypes]},
+  'modern-bordered': {name: 'Bordered 经典外贸框线版', description: '标准国际贸易盒式表格网格，适合正式单证与合同', docTypes: [...docTypes]},
+} satisfies Record<string, {name: string; description: string; docTypes: DocType[]}>;
+
+export const builtinTemplates = {
+  ...factoryTemplates,
+  ...modernTemplates,
+} satisfies Record<string, {name: string; description: string; docTypes: DocType[]}>;
+
+export type BuiltinTemplateId = keyof typeof builtinTemplates;
+export type ModernTemplateId = keyof typeof modernTemplates;
+export const isModernTemplateId = (id: string | undefined): id is ModernTemplateId =>
+  typeof id === 'string' && Object.hasOwn(modernTemplates, id);
+
 const presets = [preset('formal', '正式'), preset('dongming', '经典双栏'),
-  ...Object.entries(factoryTemplates).map(([builtinId, {name, docTypes}]): CompanyTemplate => ({
+  ...Object.entries(modernTemplates).map(([builtinId, {name, docTypes: types}]): CompanyTemplate => ({
     ...preset('formal', name), id: `preset-${builtinId}`,
-    customTemplate: {engine: 'html', sourceKind: 'builtin', builtinId, docTypes, bilingualLabels: true},
+    customTemplate: {engine: 'html', sourceKind: 'builtin', builtinId, docTypes: [...types], bilingualLabels: true},
+    themeConfig: {
+      accent: '#194D85',
+      density: 'standard',
+      fontSize: 'standard',
+      showLogo: true,
+      showSeal: true,
+      showDeclaration: true,
+      highlightWarningTerms: true,
+    },
+  })),
+  ...Object.entries(factoryTemplates).map(([builtinId, {name, docTypes: types}]): CompanyTemplate => ({
+    ...preset('formal', name), id: `preset-${builtinId}`,
+    customTemplate: {engine: 'html', sourceKind: 'builtin', builtinId, docTypes: [...types], bilingualLabels: true},
   })),
 ];
 export const customTemplateFor = (template: CompanyTemplate | undefined, view?: DocType) => {
   const custom = template?.customTemplate;
-  return view && view !== 'contract' && (!custom?.docTypes || custom.docTypes.includes(view)) ? custom : undefined;
+  if (!custom || !view) return undefined;
+  if (view === 'contract') {
+    return custom.docTypes?.includes('contract') ? custom : undefined;
+  }
+  return !custom.docTypes || custom.docTypes.includes(view) ? custom : undefined;
 };
 export const presetCompanyTemplates = () => structuredClone(presets);
 export const isPresetTemplateId = (id: string) => presets.some(t => t.id === id);

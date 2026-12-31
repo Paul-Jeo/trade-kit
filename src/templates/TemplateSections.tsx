@@ -5,6 +5,7 @@ import {docTypeNames, type CompanyProfile, type CompanyTemplate, type DocType, t
 import {phase2} from '../features';
 import {Btn, Input, Select, Textarea} from '../shared/ui';
 import {labelLanguages, templateDefaultTitles} from './labels';
+import {TemplateThemeCustomizer} from './TemplateThemeCustomizer';
 import {templateAccentApplicable, templateLayoutControlsApplicable} from './thumbnails';
 
 export type TemplateFields = {draft: CompanyTemplate; edit: (change: (template: CompanyTemplate) => void) => void; locked: boolean; busy: boolean};
@@ -28,10 +29,19 @@ function AccentPicker({draft, edit, fallback = false}: Pick<TemplateFields, 'dra
       {accentSwatches.map(swatch => {
         const active = draft.accent.toUpperCase() === swatch.hex.toUpperCase();
         return <button key={swatch.hex} type="button" className={`tpl-swatch${active ? ' is-active' : ''}`} style={{backgroundColor: swatch.hex}}
-          aria-label={swatch.label} aria-pressed={active} title={swatch.label} onClick={() => edit(t => { t.accent = swatch.hex; })}/>;
+          aria-label={swatch.label} aria-pressed={active} title={swatch.label} onClick={() => edit(t => {
+            t.accent = swatch.hex;
+            if (t.themeConfig || t.customTemplate?.engine === 'html') (t.themeConfig ??= {}).accent = swatch.hex;
+          })}/>;
       })}
       <label className="tpl-color-custom" title="自定义主色">
-        <input type="color" aria-label={fallback ? '自定义其余通用单据颜色' : '自定义单据颜色'} value={draft.accent} onChange={e => edit(t => { t.accent = e.target.value; })}/>
+        <input type="color" aria-label={fallback ? '自定义其余通用单据颜色' : '自定义单据颜色'} value={draft.accent} onChange={e => {
+          const hex = e.target.value;
+          edit(t => {
+            t.accent = hex;
+            if (t.themeConfig || t.customTemplate?.engine === 'html') (t.themeConfig ??= {}).accent = hex;
+          });
+        }}/>
         <span>{draft.accent.toUpperCase()}</span>
       </label>
     </div>
@@ -58,11 +68,8 @@ export function TemplateBranding({draft, edit, locked, busy, company, onCompanyD
         <input type="checkbox" checked={!!custom?.bilingualLabels} onChange={e => { const value = e.target.checked; edit(t => { if (t.customTemplate) t.customTemplate.bilingualLabels = value; }); }}/>
         <span><strong>中外文双语标签</strong></span>
       </label>}
-      {custom && <label className="tpl-toggle-row">
-        <input type="checkbox" checked={!!custom.showBankOnQuotation} onChange={e => { const value = e.target.checked; edit(t => { if (t.customTemplate) { if (value) t.customTemplate.showBankOnQuotation = true; else delete t.customTemplate.showBankOnQuotation; } }); }}/>
-        <span><strong>报价单显示收款银行信息</strong></span>
-      </label>}
       {templateAccentApplicable(draft) && <AccentPicker draft={draft} edit={edit}/>}
+      <TemplateThemeCustomizer draft={draft} edit={edit}/>
       <div className="tpl-logo-block">
         <div className="tpl-logo-picker-col">
           <span className="tpl-field-label">公司标志（Logo）</span>
