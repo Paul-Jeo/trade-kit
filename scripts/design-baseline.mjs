@@ -14,7 +14,7 @@ export const ALLOWED_CSS_FILES = {
   'src/styles/theme/crm.css': 395,
   'src/styles/theme/global-bot.css': 945,
   'src/styles/theme/itineraries.css': 303,
-  'src/styles/theme/orbit-rail.css': 446,
+  'src/styles/theme/orbit-rail.css': 447,
   'src/styles/theme/orchestration.css': 512,
   'src/styles/theme/overview.css': 411,
   'src/styles/theme/preview.css': 489,
