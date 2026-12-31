@@ -307,6 +307,9 @@ test('Overview and CRM share identical snapshot counts on drilldown, reject inva
     if (pathname === '/api/bots/chats/by-scope') return route.fulfill({json: {chat: null, messages: []}});
     if (pathname === '/api/bots/decisions/pending') return route.fulfill({json: {count: 0, decisions: []}});
     if (pathname === '/api/bots/plans') return route.fulfill({json: {plans: []}});
+    if (pathname === '/api/overview/priority-queue') {
+      return route.fulfill({json: {dayKey: '2026-12-10', companyId: data.companies[0].id, counts: {all: 0, reply: 0, followup: 0, stalled_opportunity: 0, repurchase: 0, pending_draft: 0}, items: []}});
+    }
     if (pathname === '/api/state' && request.method() === 'GET') {
       stateReads++;
       return route.fulfill({json: {revision: 1, data}});
@@ -447,6 +450,9 @@ test('new customer dual-fault retries keep fixed ID and preserve CRM edits witho
     if (pathname === '/api/bots/chats/by-scope') return route.fulfill({json: {chat: null, messages: []}});
     if (pathname === '/api/bots/decisions/pending') return route.fulfill({json: {count: 0, decisions: []}});
     if (pathname === '/api/bots/plans') return route.fulfill({json: {plans: []}});
+    if (pathname === '/api/overview/priority-queue') {
+      return route.fulfill({json: {dayKey: '2026-12-10', companyId: data.companies[0].id, counts: {all: 0, reply: 0, followup: 0, stalled_opportunity: 0, repurchase: 0, pending_draft: 0}, items: []}});
+    }
     if (pathname === '/api/state' && request.method() === 'GET') {
       return route.fulfill({json: {revision: serverRevision, data: serverData}});
     }
@@ -542,6 +548,9 @@ test('master save awaits flush, disable updates active list after PUT, and drawe
     if (pathname === '/api/bots/chats/by-scope') return route.fulfill({json: {chat: null, messages: []}});
     if (pathname === '/api/bots/decisions/pending') return route.fulfill({json: {count: 0, decisions: []}});
     if (pathname === '/api/bots/plans') return route.fulfill({json: {plans: []}});
+    if (pathname === '/api/overview/priority-queue') {
+      return route.fulfill({json: {dayKey: '2026-12-10', companyId: data.companies[0].id, counts: {all: 0, reply: 0, followup: 0, stalled_opportunity: 0, repurchase: 0, pending_draft: 0}, items: []}});
+    }
     if (pathname === '/api/state' && request.method() === 'GET') {
       return route.fulfill({json: {revision: serverRevision, data: serverData}});
     }
@@ -867,6 +876,9 @@ test('CRM R2 regressions: delayed snapshot freeze, collision refresh failure, sl
     if (pathname === '/api/bots/chats/by-scope') return route.fulfill({json: {chat: null, messages: []}});
     if (pathname === '/api/bots/decisions/pending') return route.fulfill({json: {count: 0, decisions: []}});
     if (pathname === '/api/bots/plans') return route.fulfill({json: {plans: []}});
+    if (pathname === '/api/overview/priority-queue') {
+      return route.fulfill({json: {dayKey: '2026-12-10', companyId: data.companies[0].id, counts: {all: 0, reply: 0, followup: 0, stalled_opportunity: 0, repurchase: 0, pending_draft: 0}, items: []}});
+    }
     if (pathname === '/api/state' && request.method() === 'GET') {
       return route.fulfill({json: {revision: serverRevision, data: serverData}});
     }
@@ -1374,6 +1386,9 @@ test('PR 4 chat 312px right panel, AI review modal, archive modal, Copilot quick
           recentSuggestions: [],
         },
       });
+    }
+    if (pathname === '/api/overview/priority-queue') {
+      return route.fulfill({json: {dayKey: '2026-12-25', companyId: data.companies[0].id, counts: {all: 0, reply: 0, followup: 0, stalled_opportunity: 0, repurchase: 0, pending_draft: 0}, items: []}});
     }
     if (pathname.startsWith('/api/crm/')) {
       if (inClientModePhase) crmRequestsAfterClientMode.push(pathname);
@@ -2360,6 +2375,9 @@ test('first-time admin on an empty database lands directly on the create-company
     if (pathname === '/api/crm/snapshot') {
       return route.fulfill({json: makeBrowserCrmSnapshot([])});
     }
+    if (pathname === '/api/overview/priority-queue') {
+      return route.fulfill({json: {dayKey: '2026-12-25', counts: {all: 0, reply: 0, followup: 0, stalled_opportunity: 0, repurchase: 0, pending_draft: 0}, items: []}});
+    }
     if (pathname === '/api/state' && req.method() === 'GET') return route.fulfill({json: state});
     if (pathname === '/api/state' && req.method() === 'PUT') {
       const body = req.postDataJSON();
@@ -2866,6 +2884,13 @@ test('M2 global right Bot sidebar, navigation convergence, fused chat Bot panel,
       if (pathname === '/api/session') return route.fulfill({json: {configured: true, openAccess, standalone: false, user: {id: 'qa', role: 'admin', name: '测试员'}}});
       if (pathname === '/api/state' && req.method() === 'GET') return route.fulfill({json: {revision: 1, data}});
       if (pathname === '/api/crm/snapshot') return route.fulfill({json: snapshot});
+      if (pathname === '/api/overview/priority-queue') {
+        if (openAccess) {
+          errors.push(`unexpected openAccess route: ${req.method()} ${pathname}`);
+          return route.fulfill({status: 403, json: {error: 'forbidden'}});
+        }
+        return route.fulfill({json: {dayKey: '2026-12-25', companyId: data.companies[0].id, counts: {all: 0, reply: 0, followup: 0, stalled_opportunity: 0, repurchase: 0, pending_draft: 0}, items: []}});
+      }
       if (pathname.endsWith('/timeline')) return route.fulfill({json: {events: [], nextCursor: null}});
       if (pathname.endsWith('/suggestions')) return route.fulfill({json: {customerId: 'cust-a', suggestions: [], latestJob: null, documents: []}});
       if (pathname === '/api/bots/me') return route.fulfill({json: {pendingReviewCount: 2, policy: {enabled: false}, activeRun: null, killSwitch: {disabled: false, reason: ''}}});
@@ -3069,6 +3094,8 @@ test('M2 global right Bot sidebar, navigation convergence, fused chat Bot panel,
   assert.equal(await countVisibleRightToggles(openAccessPage), 0);
   await openAccessPage.goto('https://vela.test/trade-guide');
   await openAccessPage.waitForURL(/^https:\/\/vela\.test\/$/);
+  await openAccessPage.getByRole('heading', {name: '商机阶段分布'}).waitFor();
+  assert.equal(await openAccessPage.locator('[data-testid="overview-priority-queue"]').count(), 0);
   await openAccessPage.keyboard.press('Control+.');
   assert.equal(await openAccessPage.locator('.global-bot-sidebar').count(), 0);
 
@@ -6847,6 +6874,9 @@ test('a failed workspace refresh cannot be reported as a fresh overview; knowled
     if (pathname === '/api/session') return json({openAccess: false, user: {id: role, role, name: role}});
     if (pathname === '/api/state') return offline ? route.fulfill({status: 503, json: {error: 'offline'}}) : json({revision: 1, data});
     if (pathname === '/api/crm/snapshot') return json(snapshot);
+    if (pathname === '/api/overview/priority-queue') {
+      return json({dayKey: '2026-12-10', companyId: data.companies[0].id, counts: {all: 0, reply: 0, followup: 0, stalled_opportunity: 0, repurchase: 0, pending_draft: 0}, items: []});
+    }
     if (pathname === '/api/kb/workspace') return json({
       company: {pricingConfig, guardConfig}, skill: {}, quotes: [], assets: [],
       entries: [{id: 'rule', kind: 'rule', topic: '', status: 'active', title: '条款', content: '按合同执行', priority: 1}],
@@ -8287,6 +8317,9 @@ test('PAUL-34 Digital Employees UI: 1+5 role templates, admin-only advanced draw
       if (pathname === '/api/session') return route.fulfill({json: {configured: true, openAccess: false, standalone: false, user: {id: 'qa', role, name: '测试员'}}});
       if (pathname === '/api/state' && req.method() === 'GET') return route.fulfill({json: {revision: 1, data}});
       if (pathname === '/api/crm/snapshot') return route.fulfill({json: makeBrowserCrmSnapshot([])});
+      if (pathname === '/api/overview/priority-queue') {
+        return route.fulfill({json: {dayKey: '2026-12-30', companyId: data.companies[0].id, counts: {all: 0, reply: 0, followup: 0, stalled_opportunity: 0, repurchase: 0, pending_draft: 0}, items: []}});
+      }
       if (pathname === '/api/bots/me') return route.fulfill({json: {pendingReviewCount: 0, policy: {enabled: false}, activeRun: null, killSwitch: {disabled: false, reason: ''}}});
       if (pathname === '/api/bots/workspace') return route.fulfill({json: {bots, chats, automations: []}});
       if (pathname === '/api/bots/profiles' && req.method() === 'POST') {
@@ -8986,4 +9019,290 @@ test('PAUL-45: right-panel Bot suggest keeps running across customer switch & /o
   await rightPanel.getByRole('tab', {name: '客户'}).click();
   await rightPanel.getByRole('tab', {name: '数字员工'}).click();
   assert.ok((await rightPanel.locator('.chat-bot-mode-btn', {hasText: '对话'}).getAttribute('class'))?.includes('is-active'));
+});
+
+test('Overview AI priority action queue renders layered categories, attachment handoff, light/dark tokens, and 0 overflow across 1440px, 1280px+Bot, and 390px', async context => {
+  const data = qaWorkspace();
+  const companyId = data.companies[0].id;
+  const companyName = data.companies[0].name;
+  const rawCustomers = [
+    {id: 'c-reply', name: 'Manila Grid', stage: 'S3', status: 'open', tier: 'A', owner: '彭鑫宇', mustReply: true, dueFollowup: false, silentDays: 0},
+    {id: 'c-follow', name: 'Cebu Solar', stage: 'S4', status: 'open', tier: 'B', owner: '林敏', mustReply: false, dueFollowup: true, silentDays: 2},
+    {id: 'c-reorder', name: 'Davao Power', stage: 'S5', status: 'won', tier: 'A', owner: '彭鑫宇', mustReply: false, dueFollowup: false, silentDays: 5},
+  ];
+  data.customers = rawCustomers.map(c => ({
+    id: c.id, name: c.name, address: '', contact: '', phone: '', registration: '', email: '', note: '',
+    disabled: false, version: 1, updated: '2026-12-10T00:00:00Z',
+  }));
+  const snapshot = makeBrowserCrmSnapshot(rawCustomers);
+  const tinyPng = Buffer.from(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==',
+    'base64',
+  );
+  const hash1 = 'a'.repeat(64);
+  const hash2 = 'b'.repeat(64);
+  let returnEmptyQueue = false;
+  const priorityQueuePayload = {
+    dayKey: '2026-12-10',
+    companyId,
+    counts: {
+      all: 5,
+      reply: 1,
+      followup: 1,
+      stalled_opportunity: 1,
+      repurchase: 1,
+      pending_draft: 1,
+    },
+    items: [
+      {
+        id: 'reply:c-reply:th-wa-1',
+        kind: 'reply',
+        priority: 10,
+        reason: '客户刚发来消息，等待回复',
+        nextAction: '回复运费与交期确认',
+        customerId: 'c-reply',
+        customerName: 'Manila Grid',
+        companyId,
+        companyName,
+        owner: '彭鑫宇',
+        tier: 'A',
+        stage: 'S3',
+        platform: 'whatsapp',
+        accountId: 'acc-wa-1',
+        threadId: 'th-wa-1',
+      },
+      {
+        id: 'draft:draft-1',
+        kind: 'pending_draft',
+        priority: 15,
+        reason: '待审主动草稿已就绪 · Zalo · 附带 2 项素材',
+        nextAction: '附上 715W 组件实拍图和装箱图',
+        customerId: 'c-follow',
+        customerName: 'Cebu Solar',
+        companyId,
+        companyName,
+        owner: '林敏',
+        tier: 'B',
+        stage: 'S4',
+        platform: 'zalo',
+        accountId: 'acc-zalo-1',
+        threadId: 'th-zalo-1',
+        peerJid: 'zalo:cebu',
+        peerName: 'Cebu Buyer',
+        draftId: 'draft-1',
+        draftVersion: 3,
+        draftBotId: '11111111-1111-4111-8111-111111111111',
+        draftStatus: 'needs_review',
+        draftText: 'Please find attached our latest 715W panel and loading photos.',
+        zhReference: '附上 715W 组件实拍图和装箱图',
+        language: 'en',
+        attachmentAssetIds: ['kb-asset-1', hash2],
+        attachments: [
+          {assetId: 'kb-asset-1', assetHash: hash1, title: '715W 组件实拍', filename: 'ja-715w.png', previewUrl: `/api/assets/${hash1}/preview`, sendPolicy: 'allow'},
+          {assetId: hash2, assetHash: hash2, title: '集装箱装柜实拍', filename: 'loading.png', previewUrl: `/api/assets/${hash2}/preview`, sendPolicy: 'allow'},
+        ],
+      },
+      {
+        id: 'followup:c-follow:2026-12-10',
+        kind: 'followup',
+        priority: 20,
+        reason: '计划跟进已超期 2 天（原定 2026-12-08）',
+        nextAction: '电话确认信用证开立进度',
+        customerId: 'c-follow',
+        customerName: 'Cebu Solar',
+        companyId,
+        companyName,
+        owner: '林敏',
+        tier: 'B',
+        stage: 'S4',
+      },
+      {
+        id: 'stalled:opp:c-follow',
+        kind: 'stalled_opportunity',
+        priority: 31,
+        reason: '停留在 S4 商务谈判 已 8 天（超过 5 天预警线）',
+        nextAction: '核对付款、交期与运费条款推进成交',
+        customerId: 'c-follow',
+        customerName: 'Cebu Solar',
+        companyId,
+        companyName,
+        owner: '林敏',
+        tier: 'B',
+        stage: 'S4',
+        stalledDays: 8,
+        opportunityId: 'opp:c-follow',
+      },
+      {
+        id: 'repurchase:c-reorder:2026-12-10',
+        kind: 'repurchase',
+        priority: 41,
+        reason: '距上次下单已 39 天，超出 30 天复购周期 9 天',
+        nextAction: '回访老客确认补货计划与新报价',
+        customerId: 'c-reorder',
+        customerName: 'Davao Power',
+        companyId,
+        companyName,
+        owner: '彭鑫宇',
+        tier: 'A',
+        stage: 'S5',
+        cycleDays: 30,
+        daysSinceLastOrder: 39,
+        platform: 'meta',
+        accountId: 'acc-meta-1',
+        threadId: 'th-meta-1',
+      },
+    ],
+  };
+
+  const page = await browser.newPage({viewport: {width: 1440, height: 900}});
+  const errors = [];
+  context.after(async () => {
+    await page.close();
+    assert.deepEqual(errors, []);
+  });
+  page.setDefaultTimeout(5000);
+  page.on('pageerror', error => errors.push(error.message));
+  await page.addInitScript(id => {
+    localStorage.setItem('trade-kit-current-company', id);
+    window.__sendAdapterEvents = [];
+    window.__desktopSendPayloads = [];
+    window.addEventListener('trade-kit:overview-send-adapter', event => {
+      window.__sendAdapterEvents.push(event.detail);
+    });
+    window.tradeKitDesktop = {
+      chat: {
+        prepareDraftSend: payload => {
+          window.__desktopSendPayloads.push(payload);
+        },
+      },
+    };
+  }, companyId);
+
+  await page.route('**/*', route => {
+    const request = route.request();
+    const {pathname} = new URL(request.url());
+    if (request.isNavigationRequest()) return route.fulfill({path: 'dist/index.html'});
+    if (pathname.startsWith('/assets/')) return route.fulfill({path: join('dist/assets', basename(pathname))});
+    if (pathname === '/favicon.ico' || pathname === '/favicon.svg') return route.fulfill({status: 204});
+    if (pathname === `/api/assets/${hash1}/preview` || pathname === `/api/assets/${hash2}/preview`) {
+      return route.fulfill({status: 200, contentType: 'image/png', body: tinyPng});
+    }
+    if (pathname === '/api/session') return route.fulfill({json: {openAccess: false, user: {id: 'qa', role: 'admin', name: '测试员'}}});
+    if (pathname === '/api/state' && request.method() === 'GET') return route.fulfill({json: {revision: 1, data}});
+    if (pathname === '/api/crm/snapshot') return route.fulfill({json: snapshot});
+    if (pathname === '/api/overview/priority-queue') {
+      return route.fulfill({
+        json: returnEmptyQueue
+          ? {dayKey: '2026-12-10', companyId, counts: {all: 0, reply: 0, followup: 0, stalled_opportunity: 0, repurchase: 0, pending_draft: 0}, items: []}
+          : priorityQueuePayload,
+      });
+    }
+    if (pathname === '/api/bots/me') return route.fulfill({json: {pendingReviewCount: 1, policy: {enabled: false}, activeRun: null, killSwitch: {disabled: false, reason: ''}}});
+    if (pathname === '/api/bots/workspace') return route.fulfill({json: {bots: [{id: '11111111-1111-4111-8111-111111111111', name: 'CRM 助手', description: '', avatar: 'robot', presetKind: 'crm', agent: 'codex', model: 'gpt-5.4', reasoningEffort: 'medium', paused: false, soul: '', memory: '', enabledMcpIds: [], capabilities: {crmSync: true, orderPrefill: true, browserAutomation: true}, createdAt: '2026-12-18T00:00:00Z', updatedAt: '2026-12-18T00:00:00Z'}], chats: [], automations: []}});
+    if (pathname === '/api/bots/chats/by-scope') return route.fulfill({json: {chat: null, messages: []}});
+    if (pathname === '/api/bots/decisions/pending') return route.fulfill({json: {count: 0, decisions: []}});
+    if (pathname === '/api/bots/plans') return route.fulfill({json: {plans: []}});
+    if (pathname === '/api/bots/inbox') return route.fulfill({json: {items: [], totalPending: 0, counts: {crm: 0, prefill: 0, reply: 0, decision: 0}, nextCursor: null}});
+    if (pathname === '/api/bots/takeover') return route.fulfill({json: {accounts: []}});
+    if (pathname === '/api/bots/review') return route.fulfill({json: {items: [], totalPending: 0, nextCursor: null}});
+    if (pathname === '/api/bots/prefills') return route.fulfill({json: {proposals: []}});
+    if (pathname === '/api/bots/decisions') return route.fulfill({json: {decisions: []}});
+    if (pathname === '/api/bots/crm-updates') return route.fulfill({json: {items: []}});
+    if (pathname.startsWith('/api/chat/')) return route.fulfill({json: {accounts: [], threads: [], messages: []}});
+    if (pathname.startsWith('/api/itineraries/customer/')) return route.fulfill({json: {customerId: '', itineraries: [], minutes: []}});
+    if (pathname.endsWith('/timeline')) return route.fulfill({json: {events: [], nextCursor: null}});
+    errors.push(`${request.method()} ${pathname}`);
+    return route.fulfill({status: 404, json: {error: 'not found'}});
+  });
+
+  await page.goto('https://trade-kit.test/overview');
+  const queueSection = page.locator('[data-testid="overview-priority-queue"]');
+  await queueSection.getByRole('heading', {name: '今日 AI 优先行动队列'}).waitFor();
+
+  // Redline: strictly zero .ov-bot-banner anywhere
+  assert.equal(await page.locator('.ov-bot-banner').count(), 0);
+
+  // All 5 layered items render with human-readable reasons & attachment thumbnails
+  assert.equal(await queueSection.locator('.ov-pq-row').count(), 5);
+  await queueSection.getByText('停留在 S4 商务谈判 已 8 天（超过 5 天预警线）').waitFor();
+  await queueSection.getByText('距上次下单已 39 天，超出 30 天复购周期 9 天').waitFor();
+  await queueSection.getByText('共 2 项附件').waitFor();
+  assert.equal(await queueSection.locator('.ov-pq-thumb-img').count(), 2);
+
+  // Filter pills filter accurately across all 5 categories
+  for (const [tabLabel, expectedCount] of [
+    ['必回', 1],
+    ['到期跟进', 1],
+    ['商机阶段停滞预警', 1],
+    ['老客复购雷达', 1],
+    ['待审主动草稿', 1],
+    ['全部', 5],
+  ]) {
+    await queueSection.getByRole('tab', {name: new RegExp(`^${tabLabel}`)}).click();
+    assert.equal(await queueSection.locator('.ov-pq-row').count(), expectedCount, `filter "${tabLabel}"`);
+  }
+
+  // Verify light & dark theme tokens apply cleanly with zero transparent semantic pills
+  const themeTokens = {};
+  for (const scheme of ['light', 'dark']) {
+    await page.emulateMedia({colorScheme: scheme});
+    themeTokens[scheme] = await queueSection.evaluate(el => {
+      const root = getComputedStyle(document.documentElement);
+      const pill = getComputedStyle(el.querySelector('.crm-pill'));
+      const header = getComputedStyle(document.querySelector('.page-heading.overview-heading'));
+      return {
+        surface: root.getPropertyValue('--surface').trim(),
+        ink: root.getPropertyValue('--ink').trim(),
+        toneRoseBg: root.getPropertyValue('--tone-rose-bg').trim(),
+        pillBg: pill.backgroundColor,
+        pillColor: pill.color,
+        headerHeight: header.height,
+        overflowX: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+      };
+    });
+    assert.notEqual(themeTokens[scheme].pillBg, 'rgba(0, 0, 0, 0)');
+    assert.equal(themeTokens[scheme].overflowX, 0, `${scheme} 1440px must have 0 horizontal overflow`);
+  }
+  assert.notEqual(themeTokens.light.surface, themeTokens.dark.surface);
+  assert.notEqual(themeTokens.light.toneRoseBg, themeTokens.dark.toneRoseBg);
+  assert.equal(themeTokens.light.headerHeight, '48px');
+
+  // Verify 0 horizontal overflow at 1280px WITH 312px Global Bot sidebar open, and at 390px mobile
+  await page.emulateMedia({colorScheme: 'light'});
+  await page.setViewportSize({width: 1280, height: 800});
+  await page.locator('[data-shell-right-toggle]').first().click();
+  await page.locator('.app-shell.has-global-bot-open').waitFor();
+  assert.equal(
+    await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth),
+    0,
+    '1280px + 312px Bot sidebar must have 0 horizontal overflow',
+  );
+  await page.locator('[data-shell-right-toggle]').first().click();
+
+  await page.setViewportSize({width: 390, height: 844});
+  assert.equal(
+    await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth),
+    0,
+    '390px mobile must have 0 horizontal overflow',
+  );
+
+  // Verify 1-click draft review jump passes attachmentAssetIds[] into URL + send adapter event + desktop hook
+  await page.setViewportSize({width: 1440, height: 900});
+  await queueSection.locator('.ov-pq-row[data-priority-kind="pending_draft"]').getByRole('button', {name: '审核草稿'}).click();
+  await page.waitForURL(/\/bots\?bot=.*&item=silent_outbox%3Adraft-1&attachmentAssetIds=kb-asset-1%2C/);
+  const adapterState = await page.evaluate(() => ({
+    events: window.__sendAdapterEvents,
+    desktop: window.__desktopSendPayloads,
+  }));
+  assert.equal(adapterState.events.length, 1);
+  assert.deepEqual(adapterState.events[0].attachmentAssetIds, ['kb-asset-1', hash2]);
+  assert.equal(adapterState.events[0].platform, 'zalo');
+  assert.equal(adapterState.desktop.length, 1);
+  assert.deepEqual(adapterState.desktop[0].attachmentAssetIds, ['kb-asset-1', hash2]);
+
+  // Verify honest empty state when queue returns 0 items
+  returnEmptyQueue = true;
+  await page.goto('https://trade-kit.test/overview');
+  await page.locator('[data-testid="overview-priority-queue"]').getByText('今日暂无待处理的优先行动').waitFor();
+  assert.equal(await page.locator('.ov-bot-banner').count(), 0);
 });
