@@ -511,6 +511,8 @@ test("chat customer context and suggestions use an isolated database and offline
       };
       await kb("company", { guardConfig: { colleagueNames: ["David"], banTerms: ["sample"] } }, "PATCH");
       await kb("quotes", { brand: "晶澳", model: "JAM66", spec: "590W", costPrice: 670 });
+      await kb("entries", { kind: "rule", title: "内部红线", topic: "业务", content: "secret-rule-31" });
+      await kb("entries", { kind: "fact", title: "公开说明", topic: "590W", content: "保修。内部成本 ¥567，毛利率 19%，银行账户 6222020000000000000" });
       const { asset } = await kb("assets", { filename: "brochure.jpg", sendPolicy: "allow", title: "晶澳" });
       const forbidden = (await kb("assets", { filename: "internal.jpg", sendPolicy: "forbidden" })).asset;
       await store.pool.query("INSERT INTO crm_profiles(workspace_id,customer_id) VALUES ($1,$2)", [workspaceId, customer.id]);
@@ -538,6 +540,12 @@ test("chat customer context and suggestions use an isolated database and offline
       const first = prompts.at(-1)!;
       const payload = JSON.parse(first.user);
       assert.equal(payload.matchedQuotes[0].computedUsd, 101);
+      const sensitive = /formulaText|internalFormula|markupRate|¥670|secret-rule-31|¥567|19%|6222020000000000000/;
+      assert.match(first.system, /保修。\[已脱敏\]/);
+      assert.doesNotMatch(first.system + first.user, sensitive);
+      const local = await chat("suggest/prepare", cookie, takeover);
+      assert.equal(local.prepared.userPayload.matchedQuotes[0].computedUsd, 101);
+      assert.doesNotMatch(JSON.stringify(local.prepared), sensitive);
       assert.equal(payload.crmStage, "S3");
       assert.equal(payload.deepCards, undefined);
       assert.doesNotMatch(first.system + first.user, /internal.jpg/);
@@ -565,7 +573,8 @@ test("chat customer context and suggestions use an isolated database and offline
       const tail = JSON.parse(prompts.at(-1)!.user);
       assert.ok(Buffer.byteLength(prompts.at(-1)!.user) <= 65536);
       assert.match(indexed.metadata.postCheckWarnings.join(" "), /核对知识库原文/);
-      assert.equal(tail.matchedFacts[0].title, "质保");
+      assert.doesNotMatch(JSON.stringify(prompts.at(-1)), sensitive);
+      assert.ok(tail.matchedFacts.some((f: { title: string }) => f.title === "质保"));
       assert.equal(tail.matchedAssets[0].id, asset.id);
       await sync("precio por 9999?", 2);
       const countBefore = prompts.length;
