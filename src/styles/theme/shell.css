@@ -244,9 +244,37 @@
   margin: 0;
   padding: var(--sp-3) var(--sp-4) var(--sp-4);
 }
+.workbench-shell .main-shell:has(.order-page),
+.workbench-shell .main-shell:has(.pdf-history),
+.workbench-shell .main-shell:has(.prefill-review-page) {
+  background: var(--paper-stage);
+}
 .workbench-shell .order-page {
-  max-width: 1200px;
-  margin: 0;
+  max-width: 1040px;
+  width: calc(100% - 48px);
+  margin: var(--sp-3) auto var(--sp-4);
+  padding: 24px 32px 28px;
+  background: var(--surface);
+  border: 1px solid var(--sep);
+  border-radius: 10px;
+  box-shadow: var(--paper-shadow);
+}
+.workbench-shell .page:has(.pdf-history) {
+  max-width: 980px;
+  margin: 0 auto;
+}
+.workbench-shell .pdf-history {
+  background: var(--surface);
+  border: 1px solid var(--sep);
+  border-radius: 10px;
+  box-shadow: var(--paper-shadow);
+}
+.workbench-shell .prefill-review-page {
+  margin: 0 auto;
+}
+.workbench-shell .prefill-review-page .panel {
+  border-radius: 10px;
+  box-shadow: var(--paper-shadow);
 }
 .workbench-shell .page-heading {
   margin-bottom: var(--sp-2);
@@ -1017,7 +1045,7 @@
 }
 .account-screen {
   --blue: var(--brand);
-  background: var(--bg);
+  background: var(--paper-stage);
   color: var(--ink);
 }
 .account-brand {

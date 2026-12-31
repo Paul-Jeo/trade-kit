@@ -13,7 +13,9 @@ import {
   chatPlatformPath,
   clampPopoverLayout,
   customerSubnavItems,
+  effectiveSidebarCollapsed,
   ensureGroupExpanded,
+  isAutoCollapsedRailRoute,
   isExpandableGroup,
   isOrderLinkedSectionActive,
   librarySubnavItems,
@@ -31,7 +33,6 @@ import {
   shouldAutoExpandOrderDocs,
   syncExpandedGroupsOnRouteChange,
   toggleExpandedGroup,
-  tradeGuideSubnavItems,
   visibleLibrarySubnavItems,
 } from './navigation.ts';
 
@@ -112,15 +113,15 @@ test('primaryNavItems respects converged 5+4 Linear order with sidebar settings,
   assert.deepEqual(minimal.map(item => item.id), ['overview', 'chat', 'prospecting', 'orders', 'bots', 'trade-guide', 'settings']);
 });
 
-test('expandable groups and subnav item maps cover chat, customers, orders, library, trade-guide, and settings', () => {
+test('expandable groups and subnav item maps cover chat, customers, orders, library, and settings (trade-guide is single entry)', () => {
   assert.equal(isExpandableGroup('overview'), false);
   assert.equal(isExpandableGroup('prospecting'), false);
   assert.equal(isExpandableGroup('bots'), false);
+  assert.equal(isExpandableGroup('trade-guide'), false);
   assert.equal(isExpandableGroup('chat'), true);
   assert.equal(isExpandableGroup('customers'), true);
   assert.equal(isExpandableGroup('orders'), true);
   assert.equal(isExpandableGroup('library'), true);
-  assert.equal(isExpandableGroup('trade-guide'), true);
   assert.equal(isExpandableGroup('settings'), true);
 
   assert.deepEqual(chatPlatformItems, [
@@ -137,15 +138,6 @@ test('expandable groups and subnav item maps cover chat, customers, orders, libr
   assert.deepEqual(librarySubnavItems.map(item => item.to), ['/library', '/glossary', '/knowledge']);
   assert.deepEqual(librarySubnavItems.map(item => item.label), ['产品库', '术语和译法', '企业知识库']);
   assert.deepEqual(visibleLibrarySubnavItems().map(item => item.to), ['/library', '/glossary', '/knowledge']);
-  assert.deepEqual(
-    tradeGuideSubnavItems.map(item => ({id: item.id, to: item.to, label: item.label, hasArticles: item.hasArticles})),
-    [
-      {id: 'intro', to: '/trade-guide/intro', label: '外贸入门', hasArticles: true},
-      {id: 'workflow', to: '/trade-guide/workflow', label: '外贸流程', hasArticles: true},
-      {id: 'marketing', to: '/trade-guide/marketing', label: '外贸营销', hasArticles: true},
-      {id: 'sales', to: '/trade-guide/sales', label: '外贸销售', hasArticles: true},
-    ],
-  );
 
   assert.equal(resolveChatPlatform(null), 'whatsapp');
   assert.equal(resolveChatPlatform(undefined), 'whatsapp');
@@ -296,6 +288,32 @@ test('sidebar collapse state persists safely and shellOffsetPx computes exact wi
   assert.equal(shellOffsetPx({hasSidebar: false, sidebarCollapsed: false}), 0);
   assert.equal(shellOffsetPx({hasSidebar: true, sidebarCollapsed: false}), 216);
   assert.equal(shellOffsetPx({hasSidebar: true, sidebarCollapsed: true}), 54);
+});
+
+test('trade-guide auto-collapses primary sidebar to 54px rail without overriding user preference on exit', () => {
+  assert.equal(isAutoCollapsedRailRoute('/trade-guide'), true);
+  assert.equal(isAutoCollapsedRailRoute('/Trade-Guide/sales/chat-sop-overview'), true);
+  assert.equal(isAutoCollapsedRailRoute('/settings'), false);
+  assert.equal(isAutoCollapsedRailRoute('/knowledge'), false);
+
+  // Expanded user preference auto-collapses in trade-guide and restores on exit
+  assert.equal(effectiveSidebarCollapsed({pathname: '/overview', userCollapsed: false}), false);
+  assert.equal(effectiveSidebarCollapsed({pathname: '/trade-guide/sales/chat-sop-overview', userCollapsed: false}), true);
+  assert.equal(effectiveSidebarCollapsed({pathname: '/settings?section=ai-mcp', userCollapsed: false}), false);
+
+  // Manually collapsed user preference stays collapsed both inside and outside trade-guide
+  assert.equal(effectiveSidebarCollapsed({pathname: '/trade-guide', userCollapsed: true}), true);
+  assert.equal(effectiveSidebarCollapsed({pathname: '/settings', userCollapsed: true}), true);
+
+  // Transient override inside trade-guide does not affect non-trade-guide routes
+  assert.equal(
+    effectiveSidebarCollapsed({pathname: '/trade-guide/intro', userCollapsed: false, routeOverride: false}),
+    false,
+  );
+  assert.equal(
+    effectiveSidebarCollapsed({pathname: '/customers', userCollapsed: true, routeOverride: false}),
+    true,
+  );
 });
 
 test('syncExpandedGroupsOnRouteChange re-expands orders when entering an order after collapsing on /records', () => {

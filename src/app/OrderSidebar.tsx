@@ -1,7 +1,6 @@
 import {useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type MouseEvent as ReactMouseEvent} from 'react';
 import {Link, NavLink, useLocation, useSearchParams} from 'react-router-dom';
 import type {ChatPlatform} from '../chat-types';
-import type {TradeGuideSectionId} from '../trade-guide/manifest';
 import {phase2, phase3, phase4} from '../features';
 import {stageNames} from '../orders/OrderStage';
 import {documentSections, linkedSections, orderProblems, type Section} from '../orders/disclosure';
@@ -30,7 +29,6 @@ import {
   LinearGridIcon,
   LinearLayoutIcon,
   LinearListIcon,
-  LinearMegaphoneIcon,
   LinearMetaIcon,
   LinearNotebookIcon,
   LinearPlugIcon,
@@ -41,14 +39,12 @@ import {
   LinearTranslateIcon,
   LinearUsersIcon,
   LinearWhatsAppIcon,
-  LinearWorkflowIcon,
   LinearZaloIcon,
 } from '../shared/LinearIcons';
 import {useStore} from '../shared/store-context';
 import {
   POPOVER_VIEWPORT_MARGIN,
   activePrimarySection,
-  activeTradeGuideSection,
   chatPlatformItems,
   chatPlatformPath,
   clampPopoverLayout,
@@ -66,7 +62,6 @@ import {
   shouldAutoExpandOrderDocs,
   syncExpandedGroupsOnRouteChange,
   toggleExpandedGroup,
-  tradeGuideSubnavItems,
   visibleLibrarySubnavItems,
   type ExpandableGroupId,
   type PrimaryNavItem,
@@ -147,13 +142,6 @@ function primaryIcon(id: PrimarySection) {
   if (id === 'library') return <LinearBookIcon size={16}/>;
   if (id === 'trade-guide') return <LinearCompassIcon size={16}/>;
   return <LinearGearIcon size={16}/>;
-}
-
-function tradeGuideSectionIcon(id: TradeGuideSectionId) {
-  if (id === 'intro') return <LinearBookIcon size={14}/>;
-  if (id === 'workflow') return <LinearWorkflowIcon size={14}/>;
-  if (id === 'marketing') return <LinearMegaphoneIcon size={14}/>;
-  return <LinearChatsIcon size={14}/>;
 }
 
 function settingIcon(id: SettingsSectionId) {
@@ -601,30 +589,6 @@ export function OrderSidebar({
               </NavLink>
             </li>
           ))}
-        </ul>
-      );
-    }
-
-    if (groupId === 'trade-guide') {
-      const activeSection = activeTradeGuideSection(location.pathname);
-      return (
-        <ul className={listClass}>
-          {tradeGuideSubnavItems.map(item => {
-            const active = activePrimary === 'trade-guide' && activeSection === item.id;
-            return (
-              <li key={item.id} className="sb-tree-item">
-                <Link
-                  to={item.to}
-                  className={`sb-leaf${active ? ' is-active' : ''}`}
-                  aria-current={active ? 'page' : undefined}
-                >
-                  {tradeGuideSectionIcon(item.id)}
-                  <span>{item.label}</span>
-                  {!item.hasArticles && <span className="sb-leaf-tag">待补</span>}
-                </Link>
-              </li>
-            );
-          })}
         </ul>
       );
     }
