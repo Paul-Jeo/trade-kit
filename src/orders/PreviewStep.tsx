@@ -13,7 +13,7 @@ import {readTranslation} from '../shared/translation-client';
 import {useStore} from '../shared/store-context';
 import {useOrderIssues} from './useOrderIssues';
 import {Btn, Empty} from '../shared/ui';
-import {buildOrderArchive, orderExportDocuments} from './export';
+import {buildOrderArchive, fallbackXlsxFilename, orderExportDocuments, parseContentDispositionFilename} from './export';
 import {contractLanguage, previewJobs, previewLanguage} from './preview';
 
 // Downloading always asks the server, so a page opened before the seal changed cannot hand out the old seal.
@@ -144,10 +144,12 @@ export function PreviewStep({q, doc, pick, saved, onReady, onLocate, single = fa
       }
       const blob = await res.blob();
       if (!mounted.current) return;
+      const filename = parseContentDispositionFilename(res.headers.get('content-disposition'))
+        ?? fallbackXlsxFilename(doc, snapshot.doc?.docs?.[doc]?.number || snapshot.number, chosen);
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      a.download = `${docTypeNames[doc]}_${snapshot.doc?.docs?.[doc]?.number || snapshot.number}.xlsx`;
+      a.download = filename;
       a.click();
       setTimeout(() => URL.revokeObjectURL(url), 1000);
     } catch (e) {

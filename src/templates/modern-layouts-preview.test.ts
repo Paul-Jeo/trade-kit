@@ -13,19 +13,24 @@ import {createOrder, documentView} from '../documents.ts';
 import {
   addProductColumn,
   CURRENCY_CATALOG,
+  CUSTOMER_CURRENCIES,
   currencyNames,
   currencySymbol,
   digits,
+  isCustomerCurrency,
   money,
   setProductField,
   type CompanyTemplate,
 } from '../domain.ts';
+import {QUICK_CUSTOMER_CURRENCY_OPTIONS} from '../chat/chat-right-panel-state.ts';
+import {fallbackXlsxFilename, parseContentDispositionFilename} from '../orders/export.ts';
 import {seed} from '../seed.fixture.ts';
 import {buildPublicOrderShare} from '../share-view.ts';
 import {buildBrowserOrderPreviewInput, buildBrowserTemplatePreviewHtml, canRenderBrowserSandboxPreview} from '../template-browser-preview.ts';
 import {amountInWords, buildCustomTemplateContext} from '../template-context.ts';
 import {customTemplateHtml} from '../template-engine.ts';
 import {customHtmlLimit, sanitizeCustomHtml, utf8ByteLength, validCustomTemplate, validThemeConfig} from '../template-validation.ts';
+import {supportsTemplateThemeCustomizer} from './thumbnails.ts';
 
 const modernIds = Object.keys(modernTemplates) as ModernTemplateId[];
 
@@ -293,4 +298,58 @@ test('public share syncs modern layout & themeConfig while strictly redacting in
   assert.equal(redacted.declaration, undefined);
   assert.equal(redacted.termImportant, undefined);
   assert.equal(documentView(order, 'quotation').doc?.declaration, 'Buyer And Seller Agree On The Terms Below In Line With Honesty.');
+});
+
+test('public share termImportant stays aligned when empty exclamation-only terms are filtered out', () => {
+  const {order} = buildRichOrder('modern-linear', 'USD');
+  order.doc!.docs!.quotation.terms = [
+    {id: 't1', text: '!  '},
+    {id: 't2', text: 'Normal term'},
+    {id: 't3', text: '!Red term'},
+  ];
+  const share = buildPublicOrderShare(order, 'quotation');
+  assert.deepEqual(share.terms, ['Normal term', 'Red term']);
+  assert.deepEqual(share.termImportant, [false, true]);
+});
+
+test('theme customizer is hidden on legacy ReportLab and xlsx templates, and quick customer currencies match CUSTOMER_CURRENCIES', () => {
+  const presets = presetCompanyTemplates();
+  const formal = presets.find(t => t.id === 'preset-formal')!;
+  const dongming = presets.find(t => t.id === 'preset-dongming')!;
+  const modern = presets.find(t => t.id === 'preset-modern-linear')!;
+  const factoryGrid = presets.find(t => t.id === 'preset-factory-grid')!;
+  const xlsxTemplate: CompanyTemplate = {
+    ...structuredClone(formal),
+    id: 'tpl-xlsx-check',
+    customTemplate: {engine: 'xlsx', sourceKind: 'imported-xlsx', xlsxAssetId: 'a'.repeat(64)},
+  };
+  assert.equal(supportsTemplateThemeCustomizer(formal), false);
+  assert.equal(supportsTemplateThemeCustomizer(dongming), false);
+  assert.equal(supportsTemplateThemeCustomizer(xlsxTemplate), false);
+  assert.equal(supportsTemplateThemeCustomizer(modern), true);
+  assert.equal(supportsTemplateThemeCustomizer(factoryGrid), true);
+
+  assert.deepEqual(
+    QUICK_CUSTOMER_CURRENCY_OPTIONS.map(o => o.code),
+    [...CUSTOMER_CURRENCIES],
+  );
+  for (const option of QUICK_CUSTOMER_CURRENCY_OPTIONS) {
+    assert.equal(isCustomerCurrency(option.code), true);
+  }
+  assert.equal(isCustomerCurrency('GBP'), false);
+});
+
+test('xlsx download filename prefers Content-Disposition UTF-8 filename* with language-aware fallback', () => {
+  assert.equal(
+    parseContentDispositionFilename('attachment; filename="export.xlsx"; filename*=UTF-8\'\'Proforma_Invoice_PI-001_EN.xlsx'),
+    'Proforma_Invoice_PI-001_EN.xlsx',
+  );
+  assert.equal(
+    parseContentDispositionFilename(`attachment; filename="export.xlsx"; filename*=UTF-8''${encodeURIComponent('报价单_QT-001.xlsx')}`),
+    '报价单_QT-001.xlsx',
+  );
+  assert.equal(parseContentDispositionFilename('attachment; filename="quote.xlsx"'), 'quote.xlsx');
+  assert.equal(parseContentDispositionFilename(null), undefined);
+  assert.equal(fallbackXlsxFilename('proforma', 'PI-2026011501', 'en'), 'Proforma_Invoice_PI-2026011501_EN.xlsx');
+  assert.equal(fallbackXlsxFilename('quotation', 'QT-2026011501', 'zh'), '报价单_QT-2026011501.xlsx');
 });

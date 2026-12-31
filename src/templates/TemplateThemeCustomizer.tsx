@@ -1,5 +1,6 @@
 import {isModernTemplateId, modernTemplates, type ModernTemplateId} from '../company-templates';
 import type {CompanyTemplate, TemplateDensity, TemplateThemeConfig} from '../domain';
+import {supportsTemplateThemeCustomizer} from './thumbnails';
 
 const modernChoices: {id: ModernTemplateId; label: string}[] = [
   {id: 'modern-linear', label: 'Linear'},
@@ -33,7 +34,7 @@ export function TemplateThemeCustomizer({
   edit: (change: (template: CompanyTemplate) => void) => void;
 }) {
   const custom = draft.customTemplate;
-  if (custom?.engine === 'xlsx') return null;
+  if (!supportsTemplateThemeCustomizer(draft) || !custom) return null;
   const theme = draft.themeConfig ?? {};
   const isModernBuiltin = custom?.sourceKind === 'builtin' && isModernTemplateId(custom.builtinId);
   const density = theme.density ?? 'standard';

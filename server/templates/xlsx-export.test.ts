@@ -5,6 +5,7 @@ import {mkdtemp, rm, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test} from 'node:test';
+import {QUICK_CUSTOMER_CURRENCY_OPTIONS} from '../../src/chat/chat-right-panel-state.ts';
 import {presetCompanyTemplates} from '../../src/company-templates.ts';
 import {upgradeCompanyWorkspace} from '../../src/companies.ts';
 import {create as createCustomer, pickIntoOrder} from '../../src/customers.ts';
@@ -14,6 +15,7 @@ import {seed} from '../../src/seed.fixture.ts';
 import {authMiddleware} from '../auth.ts';
 import {pdfMiddleware} from '../pdf-api.ts';
 import {store} from '../store.ts';
+import {validateData} from '../validation.ts';
 import {buildSafeXlsxPayload, generateOrderXlsx} from '../xlsx-export-api.ts';
 import {runTemplateProgram, templatePython} from './engine.ts';
 
@@ -255,4 +257,25 @@ test('POST /api/orders/:id/export-xlsx enforces auth, CSRF, docType, revision ch
   assert.equal(ok.headers.get('content-type'), 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
   const bytes = Buffer.from(await ok.arrayBuffer());
   assert.equal(bytes.subarray(0, 2).toString(), 'PK');
+});
+
+test('every QUICK_CUSTOMER_CURRENCY_OPTIONS code passes server customer validation', () => {
+  const base = upgradeCompanyWorkspace({...seed(), quotes: []});
+  assert.ok(QUICK_CUSTOMER_CURRENCY_OPTIONS.length > 0);
+  for (const option of QUICK_CUSTOMER_CURRENCY_OPTIONS) {
+    const customer = createCustomer({
+      name: `Quick Customer ${option.code}`,
+      address: '1 Trade Road',
+      contact: 'Alex',
+      phone: '+86-138-0000-0000',
+      registration: '',
+      email: 'alex@example.invalid',
+      note: '',
+      currency: option.code,
+    });
+    assert.doesNotThrow(
+      () => validateData({...base, customers: [customer]}),
+      `currency ${option.code} from QUICK_CUSTOMER_CURRENCY_OPTIONS must pass server validation`,
+    );
+  }
 });

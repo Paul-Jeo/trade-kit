@@ -12,7 +12,7 @@ import type {
   ChatThread,
 } from '../chat-types.ts';
 import {languageNames, languages} from '../companies.ts';
-import {currencyNames, type Language} from '../domain.ts';
+import {CUSTOMER_CURRENCIES, currencyNames, type Language} from '../domain.ts';
 import type {SuggestionWriteRecord} from './chat-client.ts';
 import type {ThreadWriteRecord} from './chat-state.ts';
 import {countCodePoints} from './chat-utils.ts';
@@ -30,7 +30,7 @@ export const QUICK_CUSTOMER_LANGUAGE_OPTIONS: ReadonlyArray<{
 export const QUICK_CUSTOMER_CURRENCY_OPTIONS: ReadonlyArray<{
   code: string;
   label: string;
-}> = Object.entries(currencyNames).map(([code, label]) => ({code, label}));
+}> = CUSTOMER_CURRENCIES.map(code => ({code, label: currencyNames[code]}));
 
 export interface SuggestionGenerateOptions {
   intentOverride?: string;

@@ -55,6 +55,10 @@ export function templateAccentApplicable(template: CompanyTemplate): boolean {
   return template.customTemplate?.engine !== 'xlsx';
 }
 
+export function supportsTemplateThemeCustomizer(template: CompanyTemplate): boolean {
+  return Boolean(template.customTemplate && template.customTemplate.engine !== 'xlsx');
+}
+
 export function templateHasFallbackDocs(template: CompanyTemplate): boolean {
   if (!template.customTemplate) return true;
   return docTypes.some(type => !customTemplateFor(template, type));

@@ -197,6 +197,10 @@ export const currencySymbol = (currency: string): string =>
 export const currencyNames: Record<string, string> = Object.fromEntries(
   CURRENCY_CATALOG.map(entry => [entry.code, entry.name]),
 );
+export const CUSTOMER_CURRENCIES = ['USD', 'CNY', 'VND', 'EUR'] as const;
+export type CustomerCurrency = (typeof CUSTOMER_CURRENCIES)[number];
+export const isCustomerCurrency = (value: unknown): value is CustomerCurrency =>
+  typeof value === 'string' && (CUSTOMER_CURRENCIES as readonly string[]).includes(value);
 export const digits = (currency: string) => currencyInfo(currency)?.decimals ?? (currency === 'VND' || currency === 'JPY' ? 0 : 2);
 export function decimal(value: string, positive = false) {
   if (!/^\d+(\.\d+)?$/.test(value)) return null;

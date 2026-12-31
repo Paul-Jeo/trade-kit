@@ -154,9 +154,16 @@ export function buildPublicOrderShare(q: Quote, docType: DocType = 'quotation'):
   const hideTotal = Boolean(scheme.hideTotal);
   const {theme, logo} = resolvePublicShareTheme(q, docType);
 
-  const rawTerms = (view.sharedTerms ?? []).map(t => t.text.trim()).filter(Boolean);
-  const termImportant = rawTerms.map(text => theme.highlightWarningTerms && IMPORTANT_TERM_RE.test(text));
-  const terms = rawTerms.map(text => text.replace(IMPORTANT_TERM_RE, '').trim()).filter(Boolean);
+  const parsedTerms = (view.sharedTerms ?? [])
+    .map(t => t.text.trim())
+    .filter(Boolean)
+    .map(raw => ({
+      text: raw.replace(IMPORTANT_TERM_RE, '').trim(),
+      important: theme.highlightWarningTerms && IMPORTANT_TERM_RE.test(raw),
+    }))
+    .filter(entry => entry.text.length > 0);
+  const terms = parsedTerms.map(entry => entry.text);
+  const termImportant = parsedTerms.map(entry => entry.important);
   const omitTradeSummary = docType === 'quotation' && terms.length > 0;
 
   const lines: PublicOrderLine[] = scheme.products.map((p, idx) => {
