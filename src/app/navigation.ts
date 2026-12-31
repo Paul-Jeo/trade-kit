@@ -128,6 +128,7 @@ export function primaryNavItems({
   phase2Enabled,
   phase3Enabled,
   openAccess = false,
+  hasSettings = true,
 }: {
   phase2Enabled: boolean;
   phase3Enabled: boolean;
@@ -143,6 +144,7 @@ export function primaryNavItems({
     ...(!openAccess ? [{id: 'bots' as const, to: '/bots', label: 'Bots', zone: 'tools' as const}] : []),
     ...(phase2Enabled ? [{id: 'library' as const, to: '/library', label: '资料库', zone: 'tools' as const}] : []),
     ...(!openAccess ? [{id: 'trade-guide' as const, to: '/trade-guide', label: '外贸知识库', zone: 'tools' as const}] : []),
+    ...(hasSettings ? [{id: 'settings' as const, to: '/settings', label: '设置', zone: 'tools' as const}] : []),
   ];
 }
 

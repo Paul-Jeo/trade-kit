@@ -203,6 +203,7 @@ export function OrderSidebar({
     phase2Enabled: phase2.enabled,
     phase3Enabled: phase3.enabled,
     openAccess,
+    hasSettings: settingItems.length > 0,
   });
   const primaryZoneItems = items.filter(item => item.zone === 'primary');
   const toolZoneItems = items.filter(item => item.zone === 'tools');
@@ -264,7 +265,7 @@ export function OrderSidebar({
   }, [location.key, collapsed, mobileOpen]);
 
   useLayoutEffect(() => {
-    if (isMobile || !popoverGroup) return;
+    if (!collapsed || !popoverGroup) return;
     const syncLayout = () => {
       const el = popoverRef.current;
       const trigger = popoverTriggerRef.current;
@@ -294,7 +295,7 @@ export function OrderSidebar({
       resizeObserver?.disconnect();
       window.removeEventListener('resize', syncLayout);
     };
-  }, [isMobile, collapsed, popoverGroup, currentOrderId, orderBranchState, orderDocsState]);
+  }, [collapsed, popoverGroup, currentOrderId, orderBranchState, orderDocsState]);
 
   useEffect(() => {
     if (!popoverGroup) return;
@@ -330,7 +331,7 @@ export function OrderSidebar({
     });
   };
 
-  const openPopover = (id: ExpandableGroupId, event: ReactMouseEvent<HTMLButtonElement>) => {
+  const openCollapsedPopover = (id: ExpandableGroupId, event: ReactMouseEvent<HTMLButtonElement>) => {
     if (popover?.group === id) {
       setPopover(null);
       return;
@@ -691,7 +692,7 @@ export function OrderSidebar({
             aria-expanded={popoverOpen}
             aria-label={item.label}
             title={item.label}
-            onClick={event => openPopover(groupId, event)}
+            onClick={event => openCollapsedPopover(groupId, event)}
           >
             {primaryIcon(groupId)}
           </button>
@@ -722,11 +723,7 @@ export function OrderSidebar({
     mobileOpen ? 'is-open' : '',
   ].filter(Boolean).join(' ');
 
-  const popoverTitle = popover
-    ? popover.group === 'settings'
-      ? '设置'
-      : items.find(i => i.id === popover.group)?.label
-    : undefined;
+  const popoverGroupItem = popover ? items.find(i => i.id === popover.group) : undefined;
 
   return (
     <aside
@@ -814,62 +811,33 @@ export function OrderSidebar({
         )}
 
         {!openAccess && (
-          <div className="sb-account" title={user.name}>
-            <span className="sb-avatar" aria-hidden="true">{userInitial(user.name)}</span>
-            {!collapsed && <span className="sb-user-name">{user.name}</span>}
-          </div>
-        )}
-
-        <div className="sb-footer-actions">
-          {settingItems.length > 0 && (
-            isMobile ? (
-              <Link
-                to={settingsPath(activeSetting ?? settingItems[0].id)}
-                className={`icon-btn sb-footer-btn${activePrimary === 'settings' ? ' is-active' : ''}`}
-                aria-label="设置"
-                title="设置"
-                aria-current={activePrimary === 'settings' ? 'page' : undefined}
-              >
-                <LinearGearIcon size={16}/>
-              </Link>
-            ) : (
+          <div className="sb-account">
+            <span className="sb-avatar" aria-hidden="true" title={user.name}>{userInitial(user.name)}</span>
+            {!collapsed && <span className="sb-user-name" title={user.name}>{user.name}</span>}
+            {!standalone && (
               <button
                 type="button"
-                data-sb-group-trigger="settings"
-                className={`icon-btn sb-footer-btn${activePrimary === 'settings' || popover?.group === 'settings' ? ' is-active' : ''}`}
-                aria-expanded={popover?.group === 'settings'}
-                aria-label="设置"
-                title="设置"
-                onClick={event => openPopover('settings', event)}
+                className="icon-btn sb-logout-btn"
+                aria-label="退出登录"
+                title="退出登录"
+                onClick={onSignOut}
               >
-                <LinearGearIcon size={16}/>
+                <LinearSignOutIcon size={15}/>
               </button>
-            )
-          )}
-
-          {!openAccess && !standalone && (
-            <button
-              type="button"
-              className="icon-btn sb-logout-btn"
-              aria-label="退出登录"
-              title="退出登录"
-              onClick={onSignOut}
-            >
-              <LinearSignOutIcon size={15}/>
-            </button>
-          )}
-        </div>
+            )}
+          </div>
+        )}
       </div>
 
-      {!isMobile && popover && popoverTitle && (
+      {collapsed && popover && popoverGroupItem && (
         <div
           ref={popoverRef}
-          className={`sb-popover${collapsed ? '' : ' is-from-expanded'}`}
+          className="sb-popover"
           style={{top: `${popover.top}px`, maxHeight: `${popover.maxHeight}px`}}
           role="dialog"
-          aria-label={popoverTitle}
+          aria-label={popoverGroupItem.label}
         >
-          <div className="sb-popover-title">{popoverTitle}</div>
+          <div className="sb-popover-title">{popoverGroupItem.label}</div>
           {renderGroupChildren(popover.group, true)}
         </div>
       )}

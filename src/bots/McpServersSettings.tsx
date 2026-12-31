@@ -507,7 +507,7 @@ export function McpServersSettings() {
                       </span>
                     </div>
                     <span className="bot-row-desc">
-                      默认开放 10 个内部业务模块，可在 Bot 设置中查看访问状态。
+                      已默认面向所有 Bot 开放概览、CRM、订单、产品、术语、公司、模板、知识库、聊天与设置 10 个内部业务模块，可在 Bot 的「设置 → 工作区能力」或「设置 → 工具」查看访问状态。
                     </span>
                     <div className="bot-inline-meta">
                       <span className="bot-meta-chip">原生 MCP：Codex / Claude CLI / Antigravity / WorkBuddy CLI / Kimi CLI</span>
@@ -551,6 +551,9 @@ export function McpServersSettings() {
                 <div className="bot-inset-row">
                   <div className="bot-row-copy">
                     <strong className="bot-row-title">还没有接入 MCP 服务器</strong>
+                    <span className="bot-row-desc">
+                      点击「添加服务器」粘贴配置，或直接从下方导入本机已有工具中的 MCP。
+                    </span>
                   </div>
                 </div>
               </div>
@@ -612,6 +615,9 @@ export function McpServersSettings() {
                 <div className="bot-inset-row">
                   <div className="bot-row-copy">
                     <strong className="bot-row-title">暂未发现可导入的本机 MCP</strong>
+                    <span className="bot-row-desc">
+                      在本机 Codex、Claude Code、Antigravity、WorkBuddy 或 Kimi 配置 MCP 后，点击「刷新扫描」即可发现。
+                    </span>
                   </div>
                 </div>
               </div>
