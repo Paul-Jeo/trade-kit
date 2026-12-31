@@ -1,14 +1,6 @@
 import {isMetaMainFrameUrl, metaMainHosts, metaOrigin, metaLoginPopupPrefix} from './boundaries.mjs';
 import {createMetaOutbox, canDirectSendMeta, metaComposerState} from './meta-outbox.mjs';
 import {
-  clampMetaListWidthInPage,
-  isMetaInboxPage,
-  scoreMetaRightSidebar,
-  scoreMetaConversationList,
-  findMetaLayoutTargets,
-  createMetaLayoutController,
-} from './meta-layout.mjs';
-import {
   metaTranslateKey,
   selectViewportTranslateCandidates,
   createMetaTranslateQueue,
@@ -929,8 +921,7 @@ function peekMeta(state, options) {
   if (ctx.waState === 'ready') syncMetaViewportTranslation(state, activeChat?.peerJid || '');
   return {...ctx, activeChat, composerText, isComposing: !!state.composing, bypassed: !!state.bypassed,
     draftRevision: state.draftRevision, inputAge: Date.now() - (state.lastInput || Date.now()), retryNonce: state.retryNonce,
-    syncRevision: state.syncRevision, outgoing: state.outbox?.peek(ctx.waJid) || [], retranslateRequests: state.retranslateQueue.splice(0),
-    metaLayoutUpdate: state.layout?.takePendingUpdate?.() ?? null};
+    syncRevision: state.syncRevision, outgoing: state.outbox?.peek(ctx.waJid) || [], retranslateRequests: state.retranslateQueue.splice(0)};
 }
 
 function runAction(action, data) {
@@ -944,20 +935,10 @@ function runAction(action, data) {
     }
     state.config = data.sendConfig;
   }
-  if (location.hostname === 'business.facebook.com') {
-    installMetaWatcher(state);
-    if (!state.layout) state.layout = createMetaLayoutController();
-    if (data?.metaLayout) state.layout.setPrefs(data.metaLayout, {authoritative: action === 'boot'});
-  }
+  if (location.hostname === 'business.facebook.com') installMetaWatcher(state);
   switch (action) {
-    case 'boot':
-      state.layout?.sync(true);
-      return metaContext();
-    case 'peek':
-      state.layout?.sync(false);
-      return peekMeta(state, data);
-    case 'setMetaLayout':
-      return state.layout ? state.layout.setPrefs(data, {authoritative: true}) : null;
+    case 'boot': return metaContext();
+    case 'peek': return peekMeta(state, data);
     case 'read': return readMeta();
     case 'media': return readMeta(data);
     case 'verifyFill':
@@ -986,9 +967,8 @@ const helpers = [stateForPage, redirectMetaBusinessHome, bootMetaPage, reactProp
   isSelfBubble, isDarkBubble, rightAligned, readBubbleOriginalText, renderMetaBubbleTranslations,
   findMetaScrollContainer, scanMetaViewportBubbles, ensureMetaTranslateQueue, syncMetaViewportTranslation,
   metaTranslateKey, selectViewportTranslateCandidates, createMetaTranslateQueue, metaComposerState,
-  canDirectSendMeta, createMetaOutbox, clampMetaListWidthInPage, isMetaInboxPage, scoreMetaRightSidebar,
-  scoreMetaConversationList, findMetaLayoutTargets, createMetaLayoutController, openSuggestions, positionPreview, dismissPreview,
-  renderPreview, installMetaWatcher, peekMeta, runAction].join('\n');
+  canDirectSendMeta, createMetaOutbox, openSuggestions, positionPreview, dismissPreview, renderPreview, installMetaWatcher,
+  peekMeta, runAction].join('\n');
 
 export async function runMeta(page, action, data) {
   const frame = page.mainFrame;
