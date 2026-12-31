@@ -1,4 +1,4 @@
-import {useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent} from 'react';
+import {useEffect, useMemo, useRef, useState, useSyncExternalStore, type FormEvent, type KeyboardEvent} from 'react';
 import {
   ArrowUp,
   CaretDown,
@@ -46,7 +46,9 @@ import {
   type ChatForeignLanguage,
 } from './chat-utils';
 
-export type ChatBotInputMode = 'suggest' | 'chat';
+import {chatSuggestStore, type ChatBotInputMode} from './chat-suggest-store';
+
+export type {ChatBotInputMode};
 
 export function ChatBotTab({
   platformLabel,
@@ -143,7 +145,10 @@ export function ChatBotTab({
   onRetryBindingRefresh?: () => void;
 }) {
   const globalBot = useGlobalBot();
-  const [mode, setMode] = useState<ChatBotInputMode>('suggest');
+  const suggestSnapshot = useSyncExternalStore(
+    chatSuggestStore.subscribe,
+    chatSuggestStore.getSnapshot,
+  );
   const [qrOpen, setQrOpen] = useState(false);
   const qrPopoverRef = useRef<HTMLDivElement | null>(null);
   const qrTriggerRef = useRef<HTMLButtonElement | null>(null);
@@ -155,6 +160,13 @@ export function ChatBotTab({
   const boundToThread = Boolean(threadId) && !detached;
   const activeScopeKey = boundToThread ? baseScopeKey : null;
   const storageScopeKey = boundToThread ? baseScopeKey : '__chat_detached__';
+  const mode: ChatBotInputMode =
+    suggestSnapshot.sessionScopeKey === globalBot.sessionKey
+      ? (suggestSnapshot.modeByScope[storageScopeKey] ?? 'suggest')
+      : 'suggest';
+  const setMode = (nextMode: ChatBotInputMode) => {
+    chatSuggestStore.setMode(storageScopeKey, nextMode, globalBot.sessionKey);
+  };
 
   const activeChat = globalBot.resolveChatForScope(activeScopeKey);
   const activeBotMessages = activeChat ? (globalBot.messagesByChat[activeChat.id] ?? []) : [];
@@ -191,7 +203,14 @@ export function ChatBotTab({
   useEffect(() => {
     if (!globalBot.enabled || !globalBot.workspaceLoaded || !globalBot.activeBot) return;
     void globalBot.loadScopedChat(activeScopeKey);
-  }, [globalBot.enabled, globalBot.workspaceLoaded, globalBot.activeBot?.id, activeScopeKey, globalBot.loadScopedChat]);
+  }, [
+    globalBot.enabled,
+    globalBot.workspaceLoaded,
+    globalBot.activeBot?.id,
+    activeScopeKey,
+    globalBot.loadScopedChat,
+    runningTurn?.turnGen,
+  ]);
 
   useEffect(() => {
     setQrOpen(false);
