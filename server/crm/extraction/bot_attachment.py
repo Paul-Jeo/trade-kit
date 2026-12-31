@@ -60,8 +60,15 @@ def pdf_content(data):
             line = ""
         if line and len(text) <= LIMIT:
             text += f"[第 {index + 1} 页] {line[:LIMIT + 1]}\n"
-        if not line or (len(line) < 100 and page.images.keys()):
-            scans.append(index)
+        if len(line) >= 100:
+            continue
+        try:
+            if line and not page.images.keys():
+                continue
+        except Exception:
+            # A broken XObject index can still be rendered by PDFium.
+            pass
+        scans.append(index)
     images = []
     if scans:
         import pypdfium2
@@ -90,7 +97,8 @@ def excel_content(stream):
     text = ""
     try:
         for sheet in workbook.worksheets:
-            for row in sheet.iter_rows(max_col=min(sheet.max_column, 16_384) if sheet.max_column else None):
+            sheet.reset_dimensions()
+            for row in sheet.iter_rows():
                 for cell in row or (None,):
                     count += 1
                     if count > MAX_CELLS:
@@ -113,7 +121,10 @@ def parse(data, ext):
         try:
             text = data.decode("utf-8-sig")
         except UnicodeDecodeError:
-            text = data.decode("gbk")
+            try:
+                text = data.decode("gb18030")
+            except UnicodeDecodeError:
+                text = data.decode("utf-8", errors="replace")
         return excerpt(text, [])
     stream = io.BytesIO(data)
     if ext in (".docx", ".xlsx"):
@@ -134,7 +145,7 @@ def parse(data, ext):
     from PIL import Image
     if ext in (".heic", ".heif"):
         from pillow_heif import register_heif_opener
-        register_heif_opener()
+        register_heif_opener(decode_threads=1, thumbnails=False, depth_images=False, aux_images=False)
     formats = {".heic": "HEIF", ".heif": "HEIF", ".jpg": "JPEG", ".jpeg": "JPEG", ".png": "PNG", ".webp": "WEBP"}
     with Image.open(stream, formats=[formats[ext]]) as image:
         if image.width * image.height > 50_000_000:
@@ -146,7 +157,8 @@ if __name__ == "__main__":
     try:
         if sys.platform.startswith("linux"):
             import resource
-            resource.setrlimit(resource.RLIMIT_AS, (320 * 1024**2, 320 * 1024**2))
+            # Bound heap and writable private mappings without charging native libraries' address reservations.
+            resource.setrlimit(resource.RLIMIT_DATA, (320 * 1024**2, 320 * 1024**2))
         output = parse(sys.stdin.buffer.read(MAX_BYTES + 1), sys.argv[1])
     except ImportError:
         output = {"error": "附件解析暂不可用，请稍后重试"}

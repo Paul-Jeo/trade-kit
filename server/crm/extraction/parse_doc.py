@@ -189,7 +189,7 @@ def parse(data, mime):
     return result("unsupported", "暂不支持此文件格式")
 
 
-if __name__ == "__main__":
+if __name__ in ("__main__", "<run_path>"):
     try:
         data = bytearray()
         while len(data) <= MAX_INPUT and (chunk := sys.stdin.buffer.read(CHUNK)):
