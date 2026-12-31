@@ -7381,6 +7381,11 @@ test('TradeGuide static docs workbench: sidebar tree, copy script, script-only m
 
   await page.locator('[data-tg-dropdown-trigger="toc"]').click();
   await page.getByRole('dialog', {name: '本页大纲'}).waitFor();
+  const headingNumbers = page.locator('.tg-prose .tg-heading-num');
+  const tocNumbers = page.getByRole('dialog', {name: '本页大纲'}).locator('.tg-heading-num');
+  await tocNumbers.first().waitFor({state: 'visible'});
+  assert.equal(await headingNumbers.first().innerText(), '1');
+  assert.deepEqual(await tocNumbers.allTextContents(), await headingNumbers.allTextContents());
   await page.keyboard.press('Escape');
   await page.getByRole('dialog', {name: '本页大纲'}).waitFor({state: 'detached'});
   for (const vp of [{width: 1920, height: 1080}, {width: 1440, height: 900}, {width: 1280, height: 800}]) {

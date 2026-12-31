@@ -139,6 +139,14 @@ test('manifest contract defines 4 non-empty sections, 23 Feishu SOP docs, 21 loc
     // Unique TOC anchors matching heading blocks
     const tocIds = parsed.toc.map(item => item.id);
     assert.equal(new Set(tocIds).size, tocIds.length, `Duplicate TOC anchors in ${article.contentFile}`);
+    const headings = parsed.blocks.filter(block => block.type === 'heading').filter(h => h.level !== 1);
+    assert.deepEqual(parsed.toc, headings.map(({id, level, text, number}) => ({id, level, text, number})));
+    assert.equal(new Set(parsed.toc.map(item => item.number)).size, headings.length, mdPath);
+    for (const item of parsed.toc) {
+      assert.match(item.number, /^[1-9]\d*(?:\.[1-9]\d*){0,2}$/);
+      assert.equal(item.number.split('.').length, item.level - 1);
+      assert.doesNotMatch(item.text, /^(?:[①-⑳]|\d+[、.]|（\d+）|[一二三四五六七八九十]+、)/);
+    }
 
     // Zero unparsed single-dash Feishu table dividers leaked into paragraph blocks
     for (const block of parsed.blocks) {
@@ -244,6 +252,25 @@ test('XSS sanitization blocks raw HTML tags, javascript:/data:/vbscript: links, 
   const figures = doc.blocks.filter(b => b.type === 'figure');
   assert.equal(figures.length, 1);
   assert.equal(figures[0].src, './fb-funnel-diagram.svg');
+});
+
+test('heading numbers increment and reset at each parent, leaving the article title alone', () => {
+  const doc = parseTradeGuideMarkdown('# Title\n## A\n### B\n#### C\n#### D\n### E\n## F\n### G\n#### H');
+  assert.deepEqual(doc.toc.map(item => item.number), ['1', '1.1', '1.1.1', '1.1.2', '1.2', '2', '2.1', '2.1.1']);
+});
+
+test('missing heading ancestors start at one without reusing numbers', () => {
+  const doc = parseTradeGuideMarkdown('### A\n#### B\n## C\n#### D\n### E');
+  assert.deepEqual(doc.toc.map(item => item.number), ['1.1', '1.1.1', '2', '2.1.1', '2.2']);
+});
+
+test('manual heading markers are removed while business quantities and inline formatting survive', () => {
+  const titles = ['1. **报价**', '1、付款', '2.1 交期', '（1）订舱', '一、物流', '⑦ 记下来'];
+  const quantities = ['550W', '3 分钟', '8 条心法', '第 1 步', '八条核心心法', '2.5kg'];
+  const doc = parseTradeGuideMarkdown([...titles, ...quantities].map(title => '## ' + title).join('\n'));
+  const expected = ['报价', '付款', '交期', '订舱', '物流', '记下来', ...quantities];
+  assert.deepEqual(doc.toc.map(item => item.text), expected);
+  assert.deepEqual(doc.blocks.filter(b => b.type === 'heading').map(h => inlineToPlainText(h.children)), expected);
 });
 
 test('markdown parser deduplicates heading anchors, parses scripts/tables/callouts, and powers full-text search', () => {

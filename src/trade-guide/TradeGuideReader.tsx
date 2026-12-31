@@ -170,7 +170,10 @@ export function TradeGuideReader({
           const HeadingTag = block.level <= 2 ? 'h2' : block.level === 3 ? 'h3' : 'h4';
           return (
             <div key={key} className="tg-prose-wrap">
-              <HeadingTag id={block.id}>{renderInlineNodes(block.children, key)}</HeadingTag>
+              <HeadingTag id={block.id}>
+                {block.number && <span className="tg-heading-num">{block.number}</span>}{' '}
+                {renderInlineNodes(block.children, key)}
+              </HeadingTag>
             </div>
           );
         }
