@@ -1,4 +1,4 @@
-import {useCallback, useEffect, useMemo, useState} from 'react';
+import {useEffect, useMemo, useRef, useState} from 'react';
 import {Check, MapPin, UserPlus} from '@phosphor-icons/react';
 import type {
   FollowupQueue,
@@ -17,6 +17,11 @@ import {prospectingClient} from '../shared/prospecting-client';
 import {useStore} from '../shared/store-context';
 import {Btn, Empty} from '../shared/ui';
 import {readableError} from '../shared/ui-errors';
+import {
+  deriveAutoFlowStepProgress,
+  selectAutoFlowBatchLeads,
+  type AutoFlowStepIndex,
+} from './autoflow-state';
 import {ConvertCrmModal} from './ConvertCrmModal';
 import {HitDetailModal} from './HitDetailModal';
 import {
@@ -25,10 +30,12 @@ import {
   dossierStatusLabel,
   dossierStatusTone,
 } from './dossier-state';
+import {buildProspectBiView} from './prospect-bi-view';
 import {
   ProspectAutoFlowDraftStep,
   ProspectAutoFlowMonitorStep,
   ProspectAutoFlowSendStep,
+  type DraftEditBuffer,
 } from './ProspectAutoFlowOutreachSteps';
 import {
   PROSPECT_BUCKET_META,
@@ -47,8 +54,6 @@ const FLOW_STEPS = [
   {index: 4, title: '数据监控', unit: '回复', hint: '汇总真实发送、回复、退信与禁联状态；打开/点击暂未接入显示 —，回复/退信/禁联自动停止 D3/D7 提醒。'},
 ] as const;
 
-type FlowStepIndex = 0 | 1 | 2 | 3 | 4;
-
 export function ProspectAutoFlowSection({
   batches,
   leads,
@@ -58,12 +63,15 @@ export function ProspectAutoFlowSection({
   mailbox,
   activeBatchId,
   loading,
+  workspaceLoading = false,
+  workspaceError = '',
+  mailboxError = '',
   biRefreshing,
+  biLoadedOnce = true,
   leadsError,
   outreachError,
   followupsError,
   analyticsError,
-  onSelectBatchId,
   onRefreshAll,
   onBatchUpdated,
   onOpenNewTask,
@@ -80,12 +88,15 @@ export function ProspectAutoFlowSection({
   mailbox: ProspectMailbox | null;
   activeBatchId: string | null;
   loading: boolean;
+  workspaceLoading?: boolean;
+  workspaceError?: string;
+  mailboxError?: string;
   biRefreshing: boolean;
+  biLoadedOnce?: boolean;
   leadsError: string;
   outreachError: string;
   followupsError: string;
   analyticsError: string;
-  onSelectBatchId: (batchId: string) => void;
   onRefreshAll: () => void;
   onBatchUpdated: (batch: ProspectBatch) => void;
   onOpenNewTask: () => void;
@@ -95,26 +106,37 @@ export function ProspectAutoFlowSection({
   onJumpToFollowups: (leadId?: string) => void;
 }) {
   const {notify} = useStore();
-  const [step, setStep] = useState<FlowStepIndex>(0);
-  const [batchDetail, setBatchDetail] = useState<ProspectBatch | null>(null);
-  const [batchLoading, setBatchLoading] = useState(false);
+  const [step, setStep] = useState<AutoFlowStepIndex>(0);
+  const [batchDetailMap, setBatchDetailMap] = useState<Record<string, ProspectBatch>>({});
+  const [batchLoadingId, setBatchLoadingId] = useState<string | null>(null);
+  const [batchDetailErrorById, setBatchDetailErrorById] = useState<Record<string, string>>({});
+  const [detailTick, setDetailTick] = useState(0);
+  const loadedTickByBatchRef = useRef<Map<string, number>>(new Map());
   const [bucketFilter, setBucketFilter] = useState<'all' | ProspectBucket>('all');
   const [busyId, setBusyId] = useState<string | null>(null);
   const [expandedDossier, setExpandedDossier] = useState<LeadDossier | null>(null);
   const [crmLead, setCrmLead] = useState<LeadDossier | null>(null);
   const [detailHit, setDetailHit] = useState<ProspectHit | null>(null);
+  const [unsavedDrafts, setUnsavedDrafts] = useState<Record<string, DraftEditBuffer>>({});
+  const stepInitRef = useRef<{batchId: string | null; userPicked: boolean; seededWithData: boolean}>({
+    batchId: null,
+    userPicked: false,
+    seededWithData: false,
+  });
 
   const currentBatch = useMemo(
     () => batches.find(b => b.id === activeBatchId) ?? batches[0] ?? null,
     [batches, activeBatchId],
   );
+  const currentBatchId = currentBatch?.id ?? null;
+  const batchDetail = currentBatchId ? (batchDetailMap[currentBatchId] ?? null) : null;
+  const batchLoading = Boolean(currentBatchId && batchLoadingId === currentBatchId);
+  const batchDetailError = currentBatchId ? (batchDetailErrorById[currentBatchId] ?? '') : '';
 
-  const batchLeads = useMemo(() => {
-    const active = leads.filter(l => l.status === 'active');
-    if (!currentBatch) return active;
-    const matched = active.filter(l => l.sourceBatchId === currentBatch.id);
-    return matched.length > 0 ? matched : active;
-  }, [leads, currentBatch]);
+  const batchLeads = useMemo(
+    () => selectAutoFlowBatchLeads(leads, currentBatchId),
+    [leads, currentBatchId],
+  );
 
   const draftByLeadId = useMemo(() => {
     const map = new Map<string, ProspectOutreachDraft>();
@@ -122,29 +144,41 @@ export function ProspectAutoFlowSection({
     return map;
   }, [drafts]);
 
-  const logs = followupsQueue?.logs ?? [];
-
-  const loadBatchDetail = useCallback(async (id: string) => {
-    setBatchLoading(true);
-    try {
-      const loaded = await prospectingClient.batch(id);
-      setBatchDetail(loaded);
-      onBatchUpdated(loaded);
-    } catch {
-      /* keep summary visible */
-    } finally {
-      setBatchLoading(false);
-    }
-  }, [onBatchUpdated]);
+  const logs = useMemo(() => followupsQueue?.logs ?? [], [followupsQueue]);
 
   useEffect(() => {
-    if (!currentBatch) {
-      setBatchDetail(null);
-      return;
-    }
-    if (batchDetail?.id === currentBatch.id) return;
-    void loadBatchDetail(currentBatch.id);
-  }, [currentBatch, batchDetail?.id, loadBatchDetail]);
+    setBucketFilter('all');
+    setExpandedDossier(null);
+    setDetailHit(null);
+  }, [currentBatchId]);
+
+  useEffect(() => {
+    if (!currentBatchId) return;
+    if (loadedTickByBatchRef.current.get(currentBatchId) === detailTick) return;
+    const controller = new AbortController();
+    setBatchLoadingId(currentBatchId);
+    setBatchDetailErrorById(prev => ({...prev, [currentBatchId]: ''}));
+    void prospectingClient
+      .batch(currentBatchId, controller.signal)
+      .then(loaded => {
+        if (controller.signal.aborted) return;
+        loadedTickByBatchRef.current.set(loaded.id, detailTick);
+        setBatchDetailMap(prev => ({...prev, [loaded.id]: loaded}));
+      })
+      .catch(err => {
+        if (controller.signal.aborted) return;
+        setBatchDetailErrorById(prev => ({
+          ...prev,
+          [currentBatchId]: readableError(err instanceof Error ? err.message : '', '读取当前批次命中明细失败，请重试'),
+        }));
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) {
+          setBatchLoadingId(prev => (prev === currentBatchId ? null : prev));
+        }
+      });
+    return () => controller.abort();
+  }, [currentBatchId, detailTick]);
 
   const bouncedLeadIds = useMemo(() => {
     const set = new Set<string>();
@@ -163,51 +197,74 @@ export function ProspectAutoFlowSection({
     return set;
   }, [logs]);
 
-  const repliedLeadIds = useMemo(() => {
-    const set = new Set<string>();
-    for (const log of logs) {
-      if (log.eventKind === 'replied') set.add(log.leadId);
+  const currentBatchRow = useMemo(() => {
+    if (!currentBatch) return null;
+    const bi = buildProspectBiView({
+      batches: [currentBatch],
+      leads,
+      drafts,
+      followupsQueue,
+      analytics,
+      selectedBatchId: currentBatch.id,
+    });
+    return bi.batchRows[0] ?? null;
+  }, [currentBatch, leads, drafts, followupsQueue, analytics]);
+
+  const progress = useMemo(
+    () =>
+      deriveAutoFlowStepProgress({
+        batchRow: currentBatchRow,
+        batchLeads,
+        draftByLeadId,
+        logs,
+        analytics,
+      }),
+    [currentBatchRow, batchLeads, draftByLeadId, logs, analytics],
+  );
+
+  const dataReady = biLoadedOnce && !biRefreshing;
+
+  useEffect(() => {
+    const prev = stepInitRef.current;
+    const batchChanged = prev.batchId !== currentBatchId;
+    if (batchChanged) {
+      stepInitRef.current = {
+        batchId: currentBatchId,
+        userPicked: false,
+        seededWithData: dataReady,
+      };
+      setStep(progress.initialStep);
+      return;
     }
-    for (const item of analytics?.repliedLeads ?? []) set.add(item.leadId);
-    return set;
-  }, [logs, analytics]);
+    if (!prev.userPicked && !prev.seededWithData && dataReady) {
+      stepInitRef.current = {...prev, seededWithData: true};
+      setStep(progress.initialStep);
+    }
+  }, [currentBatchId, progress.initialStep, dataReady]);
 
-  const stepCounts = useMemo(() => {
-    const candidates = batchLeads.length;
-    const verified = batchLeads.filter(l => l.outreachEligibility.eligible).length;
-    const drafted = batchLeads.filter(l => draftByLeadId.has(l.id)).length;
-    const contacted = batchLeads.filter(l => {
-      const d = draftByLeadId.get(l.id);
-      return (
-        Boolean(l.hasContacted) ||
-        d?.status === 'sent' ||
-        d?.status === 'manually_sent' ||
-        logs.some(
-          log =>
-            log.leadId === l.id &&
-            (log.eventKind === 'auto_sent' || log.eventKind === 'manual_first_touch'),
-        )
-      );
-    }).length;
-    const replied = batchLeads.filter(
-      l => l.hasReplied || repliedLeadIds.has(l.id),
-    ).length;
-    return [candidates, verified, drafted, contacted, replied] as const;
-  }, [batchLeads, draftByLeadId, logs, repliedLeadIds]);
+  function selectStep(next: AutoFlowStepIndex) {
+    stepInitRef.current = {...stepInitRef.current, userPicked: true};
+    setStep(next);
+  }
 
-  const completedSteps = useMemo(() => {
-    if (stepCounts[3] > 0) return 4;
-    if (stepCounts[2] > 0) return 3;
-    if (stepCounts[1] > 0) return 2;
-    if (stepCounts[0] > 0) return 1;
-    return 0;
-  }, [stepCounts]);
+  function handleFullRefresh() {
+    if (currentBatchId) {
+      loadedTickByBatchRef.current.delete(currentBatchId);
+      setBatchDetailMap(prev => {
+        const next = {...prev};
+        delete next[currentBatchId];
+        return next;
+      });
+      setDetailTick(prev => prev + 1);
+    }
+    onRefreshAll();
+  }
 
   const filteredHits = useMemo(() => {
-    if (!batchDetail || (currentBatch && batchDetail.id !== currentBatch.id)) return [];
+    if (!batchDetail || !currentBatchId || batchDetail.id !== currentBatchId) return [];
     if (bucketFilter === 'all') return batchDetail.hits;
     return batchDetail.hits.filter(h => h.bucket === bucketFilter);
-  }, [batchDetail, currentBatch, bucketFilter]);
+  }, [batchDetail, currentBatchId, bucketFilter]);
 
   async function handleStep1Exclusion(
     batchId: string,
@@ -219,7 +276,7 @@ export function ProspectAutoFlowSection({
     setBusyId(hitId);
     try {
       const updated = await prospectingClient.changeExclusion(batchId, hitId, action);
-      setBatchDetail(prev => (!prev || prev.id === updated.id || currentBatch?.id === updated.id ? updated : prev));
+      setBatchDetailMap(prev => ({...prev, [updated.id]: updated}));
       onBatchUpdated(updated);
       onRefreshAll();
       notify({
@@ -332,8 +389,10 @@ export function ProspectAutoFlowSection({
     <div className="pr-stack" data-autoflow-workspace="true">
       <section className="pr-box" aria-label="五步自动流推进条">
         <div className="pr-section-head">
-          <div className="pr-row">
-            <h2>{currentBatch ? currentBatch.query : '全部潜客自动流'}</h2>
+          <div className="pr-row pr-heading-wrap">
+            <h2 className="pr-clamp-2 pr-wrap-anywhere" title={currentBatch ? currentBatch.query : undefined}>
+              {currentBatch ? currentBatch.query : '全部潜客自动流'}
+            </h2>
             {currentBatch && (
               <span className="prospecting-chip is-info">
                 {sourceModeLabel(currentBatch.effectiveSource)}
@@ -341,41 +400,27 @@ export function ProspectAutoFlowSection({
             )}
           </div>
           <div className="pr-row">
-            {batches.length > 1 && (
-              <select
-                aria-label="切换自动流批次"
-                className="pr-select"
-                value={currentBatch?.id ?? ''}
-                onChange={e => onSelectBatchId(e.target.value)}
-              >
-                {batches.map(b => (
-                  <option key={b.id} value={b.id}>
-                    {b.query}（{sourceModeLabel(b.effectiveSource)}）
-                  </option>
-                ))}
-              </select>
-            )}
-            <Btn quiet className="prospecting-sm-btn" onClick={onRefreshAll}>
+            <Btn quiet className="prospecting-sm-btn" onClick={handleFullRefresh}>
               <LinearSyncIcon size={13}/>
               刷新
             </Btn>
           </div>
         </div>
 
-        <div className="pr-steps" role="tablist" aria-label="自动流五步">
+        <div className="pr-steps" role="group" aria-label="自动流五步">
           {FLOW_STEPS.map(item => {
-            const isDone = completedSteps > item.index;
-            const isCurrent = completedSteps === item.index;
+            const isDone = progress.completedSteps[item.index];
+            const isCurrent = !isDone && progress.initialStep === item.index;
             const isSelected = step === item.index;
             return (
               <button
                 key={item.index}
                 type="button"
-                role="tab"
-                aria-selected={isSelected}
+                aria-pressed={isSelected}
                 data-flow-step={item.index + 1}
+                data-flow-step-done={isDone ? 'true' : 'false'}
                 className={`pr-step${isDone ? ' is-done' : ''}${isCurrent ? ' is-current' : ''}`}
-                onClick={() => setStep(item.index as FlowStepIndex)}
+                onClick={() => selectStep(item.index as AutoFlowStepIndex)}
               >
                 <i className="pr-step-rule" aria-hidden="true"/>
                 <span className="pr-step-badge">
@@ -383,7 +428,7 @@ export function ProspectAutoFlowSection({
                 </span>
                 <strong>{item.title}</strong>
                 <span className="pr-step-val">
-                  <b className="prospecting-num">{stepCounts[item.index]}</b> {item.unit}
+                  <b className="prospecting-num">{progress.stepCounts[item.index]}</b> {item.unit}
                 </span>
               </button>
             );
@@ -397,7 +442,7 @@ export function ProspectAutoFlowSection({
               <Btn
                 quiet
                 className="prospecting-sm-btn"
-                onClick={() => setStep((step - 1) as FlowStepIndex)}
+                onClick={() => selectStep((step - 1) as AutoFlowStepIndex)}
               >
                 上一步
               </Btn>
@@ -406,7 +451,7 @@ export function ProspectAutoFlowSection({
               <Btn
                 primary
                 className="prospecting-sm-btn"
-                onClick={() => setStep((step + 1) as FlowStepIndex)}
+                onClick={() => selectStep((step + 1) as AutoFlowStepIndex)}
               >
                 进入第 {step + 2} 步 · {FLOW_STEPS[step + 1].title}
                 <LinearChevronRightIcon size={13}/>
@@ -422,7 +467,7 @@ export function ProspectAutoFlowSection({
             <div className="pr-row">
               <h2>1. 获客命中</h2>
               <span className="pr-count prospecting-num">
-                {batchDetail ? `${batchDetail.rawHitCount} 条原始记录` : `${batchLeads.length} 家企业`}
+                {currentBatch ? `${currentBatch.rawHitCount} 条原始记录` : `${batchLeads.length} 家企业`}
               </span>
             </div>
             <Btn quiet className="prospecting-sm-btn" onClick={onJumpToMaps}>
@@ -431,7 +476,7 @@ export function ProspectAutoFlowSection({
             </Btn>
           </div>
 
-          {batchDetail && (
+          {currentBatch && (
             <div className="pr-toolbar" role="group" aria-label="七桶筛选">
               <button
                 type="button"
@@ -439,7 +484,7 @@ export function ProspectAutoFlowSection({
                 aria-pressed={bucketFilter === 'all'}
                 onClick={() => setBucketFilter('all')}
               >
-                全部 <strong className="prospecting-num">{batchDetail.rawHitCount}</strong>
+                全部 <strong className="prospecting-num">{(batchDetail ?? currentBatch).rawHitCount}</strong>
               </button>
               {PROSPECT_BUCKET_META.map(meta => (
                 <button
@@ -449,13 +494,33 @@ export function ProspectAutoFlowSection({
                   aria-pressed={bucketFilter === meta.id}
                   onClick={() => setBucketFilter(meta.id)}
                 >
-                  {meta.label} <strong className="prospecting-num">{batchDetail.counts[meta.id]}</strong>
+                  {meta.label} <strong className="prospecting-num">{(batchDetail ?? currentBatch).counts[meta.id]}</strong>
                 </button>
               ))}
             </div>
           )}
 
-          {batchLoading && !batchDetail ? (
+          {batchDetailError ? (
+            <div className="prospecting-banner is-danger" role="alert" data-flow-step1-error="true">
+              <span>{batchDetailError}</span>
+              <Btn
+                quiet
+                className="prospecting-sm-btn"
+                onClick={() => {
+                  if (!currentBatchId) return;
+                  loadedTickByBatchRef.current.delete(currentBatchId);
+                  setBatchDetailMap(prev => {
+                    const next = {...prev};
+                    delete next[currentBatchId];
+                    return next;
+                  });
+                  setDetailTick(prev => prev + 1);
+                }}
+              >
+                重试
+              </Btn>
+            </div>
+          ) : batchLoading && !batchDetail ? (
             <div className="pr-waiting" role="status">正在读取批次命中明细…</div>
           ) : filteredHits.length === 0 ? (
             <p className="pr-note">当前分桶暂无命中记录，可切换分桶或进入第 2 步查看已入池企业。</p>
@@ -533,7 +598,7 @@ export function ProspectAutoFlowSection({
                               </Btn>
                             )}
                             {hit.leadId && (
-                              <Btn quiet className="prospecting-sm-btn" onClick={() => setStep(1)}>
+                              <Btn quiet className="prospecting-sm-btn" onClick={() => selectStep(1)}>
                                 去背调
                               </Btn>
                             )}
@@ -671,25 +736,43 @@ export function ProspectAutoFlowSection({
 
       {step === 2 && (
         <ProspectAutoFlowDraftStep
+          batchId={currentBatchId}
           batchLeads={batchLeads}
           draftByLeadId={draftByLeadId}
-          onRefreshAll={onRefreshAll}
+          unsavedDrafts={unsavedDrafts}
+          onChangeUnsavedDraft={(key, buf) =>
+            setUnsavedDrafts(prev => ({...prev, [key]: buf}))
+          }
+          onClearUnsavedDraft={key =>
+            setUnsavedDrafts(prev => {
+              if (!(key in prev)) return prev;
+              const next = {...prev};
+              delete next[key];
+              return next;
+            })
+          }
+          onRefreshAll={handleFullRefresh}
           onJumpToOutreach={onJumpToOutreach}
         />
       )}
 
       {step === 3 && (
         <ProspectAutoFlowSendStep
+          batchId={currentBatchId}
           batchLeads={batchLeads}
           draftByLeadId={draftByLeadId}
           mailbox={mailbox}
           bouncedLeadIds={bouncedLeadIds}
           unsubscribedLeadIds={unsubscribedLeadIds}
+          workspaceLoading={workspaceLoading}
+          workspaceError={workspaceError}
+          mailboxError={mailboxError}
           biRefreshing={biRefreshing}
           leadsError={leadsError}
           outreachError={outreachError}
-          onRefreshAll={onRefreshAll}
-          onGoToStep={next => setStep(next)}
+          onRefreshAll={handleFullRefresh}
+          onGoToStep={next => selectStep(next)}
+          onJumpToOutreach={onJumpToOutreach}
         />
       )}
 
@@ -701,9 +784,9 @@ export function ProspectAutoFlowSection({
           followupsError={followupsError}
           analyticsError={analyticsError}
           mailbox={mailbox}
-          contactedCount={stepCounts[3]}
-          repliedCount={stepCounts[4]}
-          onRefreshAll={onRefreshAll}
+          contactedCount={progress.stepCounts[3]}
+          repliedCount={progress.stepCounts[4]}
+          onRefreshAll={handleFullRefresh}
           onJumpToFollowups={onJumpToFollowups}
         />
       )}

@@ -9,10 +9,7 @@ import {
   Warning,
 } from '@phosphor-icons/react';
 import {
-  LinearMailIcon,
-  LinearPhoneIcon,
   LinearPlusIcon,
-  LinearWhatsAppIcon,
 } from '../shared/LinearIcons';
 import type {
   ProspectBatch,
@@ -846,17 +843,13 @@ export function LeadsSection({
                             <div className="prospecting-cell-company">
                               <button type="button" className="pr-cell-btn" onClick={() => setDetailHit(hit)}>
                                 <strong className="pr-clamp-2">{hit.companyName || '（未识别企业名）'}</strong>
-                                <span className="prospecting-cell-sub pr-ellipsis">
-                                  {[hit.domain, hit.contactPerson, !hit.domain ? hit.email : ''].filter(Boolean).join(' · ') || '—'}
+                                <span
+                                  className="prospecting-cell-sub pr-ellipsis"
+                                  title={[hit.domain, hit.contactPerson, hit.email, hit.phone, hit.whatsapp ? `WhatsApp ${hit.whatsapp}` : ''].filter(Boolean).join(' · ') || undefined}
+                                >
+                                  {[hit.domain, hit.email, hit.phone, hit.whatsapp ? `WA ${hit.whatsapp}` : '', hit.contactPerson].filter(Boolean).join(' · ') || '—'}
                                 </span>
                               </button>
-                              {(hit.email || hit.phone || hit.whatsapp) && (
-                                <div className="prospecting-cw-hit-contacts">
-                                  {hit.email && <span className="prospecting-cw-hit-contact pr-ellipsis" title={hit.email}><LinearMailIcon size={12}/>{hit.email}</span>}
-                                  {hit.phone && <span className="prospecting-cw-hit-contact pr-ellipsis" title={hit.phone}><LinearPhoneIcon size={12}/>{hit.phone}</span>}
-                                  {hit.whatsapp && <span className="prospecting-cw-hit-contact pr-ellipsis" title={hit.whatsapp}><LinearWhatsAppIcon size={12}/>{hit.whatsapp}</span>}
-                                </div>
-                              )}
                             </div>
                           </td>
                           <td className="pr-col-country-cell">{hit.country || '—'}</td>

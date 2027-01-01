@@ -20,6 +20,7 @@ import {useRegisterBotContext} from '../shared/shell-chrome';
 import {ShellRightPanelToggle} from '../shared/ShellRightPanelToggle';
 import {Btn, IconBtn, Modal} from '../shared/ui';
 import {readableError} from '../shared/ui-errors';
+import {resolveBatchIdWithFallback} from './autoflow-state';
 import type {GenerationSummary} from './dossier-state';
 import {DossierSection} from './DossierSection';
 import {FollowupsSection} from './FollowupsSection';
@@ -62,6 +63,7 @@ export function ProspectingPage() {
   const [mailbox, setMailbox] = useState<ProspectMailbox | null>(null);
   const [mailboxError, setMailboxError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+  const [workspaceLoadedOnce, setWorkspaceLoadedOnce] = useState(false);
   const [error, setError] = useState('');
 
   // Shared BI & AutoFlow real data (loaded only when overview/flow/search-analytics needs it).
@@ -83,6 +85,7 @@ export function ProspectingPage() {
   const [newTaskOpen, setNewTaskOpen] = useState(false);
   const [newTaskPrefill, setNewTaskPrefill] = useState('');
   const [newTaskSourceMode, setNewTaskSourceMode] = useState<ProspectSource | undefined>(undefined);
+  const [newTaskPreserveQuery, setNewTaskPreserveQuery] = useState(false);
   const [autoOpenMapsBatchId, setAutoOpenMapsBatchId] = useState<string | null>(null);
   const [basisOpen, setBasisOpen] = useState(false);
 
@@ -154,6 +157,7 @@ export function ProspectingPage() {
         setBatches(data.batches);
         setMailbox(data.mailbox ?? null);
         setMailboxError(data.mailboxError ?? null);
+        setWorkspaceLoadedOnce(true);
       })
       .catch(err => {
         if (!mountedRef.current || controller.signal.aborted) return;
@@ -242,9 +246,28 @@ export function ProspectingPage() {
     setReloadTick(prev => prev + 1);
   }, []);
 
+  const handleReloadBi = useCallback(() => {
+    setBiTick(prev => prev + 1);
+  }, []);
+
   const handleEnsureBiData = useCallback(() => {
     setBiTick(prev => (prev === 0 ? 1 : prev));
   }, []);
+
+  const handleSelectBatchId = useCallback(
+    (nextId: string | null, opts?: {replace?: boolean}) => {
+      setSelectedBatchId(nextId);
+      const params = new URLSearchParams(location.search);
+      if (nextId) params.set('batch', nextId);
+      else params.delete('batch');
+      const nextSearch = params.toString();
+      const targetSearch = nextSearch ? `?${nextSearch}` : '';
+      if (targetSearch !== location.search) {
+        navigate({pathname: location.pathname, search: targetSearch}, {replace: opts?.replace ?? true});
+      }
+    },
+    [location.pathname, location.search, navigate],
+  );
 
   const handleReportCreated = useCallback((report: MarketResearchReport) => {
     setReports(prev => [report, ...prev.filter(item => item.id !== report.id)]);
@@ -262,7 +285,8 @@ export function ProspectingPage() {
         ? prev.map(item => (item.id === summary.id ? summary : item))
         : [summary, ...prev];
     });
-  }, []);
+    if (biLoadedOnce) setBiTick(prev => prev + 1);
+  }, [biLoadedOnce]);
 
   const handleJumpToLeads = useCallback(
     (prefillQuery: string) => {
@@ -341,7 +365,11 @@ export function ProspectingPage() {
   useEffect(() => {
     const params = new URLSearchParams(location.search);
     const queryBatch = params.get('batch');
-    if (queryBatch) setSelectedBatchId(queryBatch);
+    if (queryBatch !== null) {
+      setSelectedBatchId(queryBatch || null);
+    } else if (activeTab === 'overview') {
+      setSelectedBatchId(null);
+    }
 
     const queryLead = params.get('lead');
     if (!queryLead) {
@@ -360,6 +388,18 @@ export function ProspectingPage() {
     }
   }, [activeTab, location.search]);
 
+  const batchResolution = useMemo(
+    () => resolveBatchIdWithFallback(selectedBatchId, batches, activeTab === 'overview'),
+    [selectedBatchId, batches, activeTab],
+  );
+  const effectiveActiveBatchId = batchResolution.effectiveId;
+
+  useEffect(() => {
+    if (blocked || loading || !workspaceLoadedOnce || error) return;
+    if (!batchResolution.staleRequestedId) return;
+    handleSelectBatchId(batchResolution.effectiveId, {replace: true});
+  }, [blocked, loading, workspaceLoadedOnce, error, batchResolution, handleSelectBatchId]);
+
   if (blocked) return null;
 
   function selectTab(next: ProspectingTabId) {
@@ -368,10 +408,6 @@ export function ProspectingPage() {
 
   const isBiFramedTab = activeTab === 'overview' || activeTab === 'leads' || activeTab === 'flow';
   const showBatchSelect = activeTab === 'overview' || activeTab === 'leads' || activeTab === 'flow';
-  const effectiveActiveBatchId = useMemo(() => {
-    if (selectedBatchId && batches.some(b => b.id === selectedBatchId)) return selectedBatchId;
-    return batches[0]?.id ?? null;
-  }, [batches, selectedBatchId]);
 
   return (
     <div className="page prospecting-page">
@@ -429,8 +465,8 @@ export function ProspectingPage() {
               <select
                 aria-label={activeTab === 'overview' ? '筛选任务' : '当前任务'}
                 className="pr-select"
-                value={activeTab === 'overview' ? (selectedBatchId ?? '') : (effectiveActiveBatchId ?? '')}
-                onChange={e => setSelectedBatchId(e.target.value || null)}
+                value={effectiveActiveBatchId ?? ''}
+                onChange={e => handleSelectBatchId(e.target.value || null, {replace: false})}
               >
                 {activeTab === 'overview' && <option value="">全部任务</option>}
                 {batches.map(b => (
@@ -449,6 +485,7 @@ export function ProspectingPage() {
               onClick={() => {
                 setNewTaskPrefill('');
                 setNewTaskSourceMode(undefined);
+                setNewTaskPreserveQuery(false);
                 setNewTaskOpen(true);
               }}
             >
@@ -491,13 +528,16 @@ export function ProspectingPage() {
               drafts={biDrafts}
               followupsQueue={biFollowups}
               analytics={biAnalytics}
-              selectedBatchId={selectedBatchId}
+              selectedBatchId={effectiveActiveBatchId}
               loading={loading || biLoading}
+              biLoading={biLoading}
               error={error || biError}
               followupsError={followupsError}
               onReload={handleReload}
               onOpenNewTask={() => {
                 setNewTaskPrefill('');
+                setNewTaskSourceMode(undefined);
+                setNewTaskPreserveQuery(false);
                 setNewTaskOpen(true);
               }}
               onOpenBasis={() => setBasisOpen(true)}
@@ -531,21 +571,26 @@ export function ProspectingPage() {
               onClearAutoOpenMaps={() => setAutoOpenMapsBatchId(null)}
               loadingWorkspace={loading}
               workspaceError={error}
+              leadsError={leadsError}
+              biLoading={biLoading}
+              onReloadBi={handleReloadBi}
               initialQuery={leadPrefillQuery}
               onClearInitialQuery={handleClearPrefill}
               onReloadWorkspace={handleReload}
               onBatchSummaryUpsert={handleBatchSummaryUpsert}
-              onSelectBatchId={id => setSelectedBatchId(id)}
+              onSelectBatchId={id => handleSelectBatchId(id, {replace: false})}
               onJumpToDossier={handleJumpToDossier}
               onJumpToFlow={handleJumpToFlow}
-              onOpenNewTask={prefill => {
+              onOpenNewTask={(prefill, sourceMode) => {
                 setNewTaskPrefill(prefill ?? '');
-                setNewTaskSourceMode(undefined);
+                setNewTaskSourceMode(sourceMode);
+                setNewTaskPreserveQuery(Boolean(prefill));
                 setNewTaskOpen(true);
               }}
               onOpenNewMapsTask={() => {
                 setNewTaskPrefill('');
                 setNewTaskSourceMode('controlled_maps');
+                setNewTaskPreserveQuery(false);
                 setNewTaskOpen(true);
               }}
               onEnsureBiData={handleEnsureBiData}
@@ -560,16 +605,21 @@ export function ProspectingPage() {
               mailbox={mailbox}
               activeBatchId={effectiveActiveBatchId}
               loading={loading || biLoading}
+              workspaceLoading={loading}
+              workspaceError={error}
+              mailboxError={mailboxError ?? ''}
               biRefreshing={biLoading}
+              biLoadedOnce={biLoadedOnce}
               leadsError={leadsError}
               outreachError={outreachError}
               followupsError={followupsError}
               analyticsError={analyticsError}
-              onSelectBatchId={id => setSelectedBatchId(id)}
               onRefreshAll={handleReload}
               onBatchUpdated={handleBatchSummaryUpsert}
               onOpenNewTask={() => {
                 setNewTaskPrefill('');
+                setNewTaskSourceMode(undefined);
+                setNewTaskPreserveQuery(false);
                 setNewTaskOpen(true);
               }}
               onJumpToMaps={() => selectTab('leads')}
@@ -618,20 +668,23 @@ export function ProspectingPage() {
         <NewSearchTaskModal
           initialQuery={newTaskPrefill}
           initialSourceMode={newTaskSourceMode}
+          initialPreserveQuery={newTaskPreserveQuery}
           onClose={() => {
             setNewTaskOpen(false);
             setNewTaskSourceMode(undefined);
+            setNewTaskPreserveQuery(false);
           }}
           onCreated={(batch, openMaps, allCreated) => {
             for (const item of allCreated ?? [batch]) handleBatchSummaryUpsert(item);
             setSelectedBatchId(batch.id);
             setNewTaskOpen(false);
             setNewTaskSourceMode(undefined);
+            setNewTaskPreserveQuery(false);
             if (openMaps) {
               setAutoOpenMapsBatchId(batch.id);
-              selectTab('leads');
+              navigate(`${prospectingTabPath('leads')}?batch=${encodeURIComponent(batch.id)}`, {replace: true});
             } else if (activeTab === 'leads') {
-              selectTab('leads');
+              navigate(`${prospectingTabPath('leads')}?batch=${encodeURIComponent(batch.id)}`, {replace: true});
             } else {
               handleReload();
               handleJumpToFlow(batch.id);
@@ -657,7 +710,7 @@ export function ProspectingPage() {
             </div>
             <div className="pr-pair">
               <dt>通过背调</dt>
-              <dd>四维证据（企业主体、产品匹配、直接进口、联系方式）均核实通过；发信前仍实时校验全部 9 项服务端硬门禁。</dd>
+              <dd>四维证据（企业主体、产品匹配、直接进口、联系方式）均核实通过，按历史口径包含已联系企业；实际发信前仍实时校验全部 9 项服务端硬门禁与最新背调资格。</dd>
             </div>
             <div className="pr-pair">
               <dt>已联系</dt>

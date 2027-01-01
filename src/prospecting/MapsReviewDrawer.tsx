@@ -1,4 +1,4 @@
-import {useEffect, useState, type FormEvent} from 'react';
+import {useEffect, useRef, useState, type FormEvent} from 'react';
 import {ArrowSquareOut, MapPin, X} from '@phosphor-icons/react';
 import {mapsSearch, officialMapsUrl} from '../prospect-rules';
 import type {MapsEntry, MapsReviewInput, ProspectBatch, ProspectHit} from '../prospect-types';
@@ -51,6 +51,16 @@ export function MapsReviewDrawer({
   }));
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
+  const headingRef = useRef<HTMLDivElement>(null);
+  const previousFocusRef = useRef<HTMLElement | null>(null);
+
+  useEffect(() => {
+    previousFocusRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    headingRef.current?.focus({preventScroll: true});
+    return () => {
+      previousFocusRef.current?.focus({preventScroll: true});
+    };
+  }, []);
 
   const targetKey = target.mode === 'review' ? `review:${target.hit.id}` : `add:${batch.id}`;
   useEffect(() => {
@@ -138,7 +148,7 @@ export function MapsReviewDrawer({
   return (
     <aside className="prospecting-maps-drawer" aria-label="受控 Google Maps 人工核对抽屉">
       <header className="prospecting-drawer-head">
-        <div className="prospecting-drawer-title">
+        <div ref={headingRef} tabIndex={-1} className="prospecting-drawer-title">
           <MapPin size={15} aria-hidden="true"/>
           <span>{target.mode === 'add' ? '登记 Maps 人工核对' : 'Google Maps 人工复核'}</span>
         </div>

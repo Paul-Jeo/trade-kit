@@ -424,3 +424,35 @@ test('parseNaturalLanguageBrief deterministically parses Chinese and English bri
   assert.equal(en.product, 'LED floodlight');
   assert.equal(en.exclude, 'retail');
 });
+
+test('B08/B09 leadIdsByMetric matches priority card counts exactly and null followupsQueue yields zero fake trend events', () => {
+  const reviewLead = makeLead('lead-rev', {
+    dimensions: {
+      company_identity: 'verified',
+      product_fit: 'pending',
+      direct_import_signal: 'verified',
+      contact_channel: 'verified',
+    },
+    outreachEligibility: {eligible: false, reason: '产品匹配待核'},
+  });
+  const draftPendingLead = makeLead('lead-dp', {outreachStatus: 'internal_draft'});
+  const repliedLead = makeLead('lead-rep', {hasContacted: true, hasReplied: true, outreachStatus: 'sent'});
+
+  const view = buildProspectBiView({
+    batches: [makeBatch()],
+    leads: [reviewLead, draftPendingLead, repliedLead],
+    drafts: [makeDraft(draftPendingLead, {status: 'internal_draft'})],
+    followupsQueue: null,
+    analytics: null,
+    nowMs: Date.parse('2026-12-31T08:00:00.000Z'),
+  });
+
+  assert.deepEqual(view.leadIdsByMetric.review, ['lead-rev']);
+  assert.equal(view.counts.review, view.leadIdsByMetric.review.length);
+  assert.deepEqual(view.leadIdsByMetric.draft_pending, ['lead-dp']);
+  assert.equal(view.counts.draftPending, view.leadIdsByMetric.draft_pending.length);
+  assert.deepEqual(view.leadIdsByMetric.replied, ['lead-rep']);
+  assert.equal(view.counts.replied, view.leadIdsByMetric.replied.length);
+  assert.deepEqual(view.leadIdsByMetric.due, []);
+  assert.equal(view.trendDays.every(d => d.contactedCount === 0 && d.repliedCount === 0), true);
+});

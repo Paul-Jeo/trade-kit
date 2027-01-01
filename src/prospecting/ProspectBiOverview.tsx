@@ -110,6 +110,7 @@ export function ProspectBiOverview({
   analytics,
   selectedBatchId,
   loading,
+  biLoading = false,
   error,
   followupsError = '',
   onReload,
@@ -117,7 +118,7 @@ export function ProspectBiOverview({
   onOpenBasis,
   onJumpToResearch,
   onJumpToFlow,
-  onJumpToList,
+  onJumpToList: _onJumpToList,
   onJumpToOutreach,
   onJumpToFollowups,
   onJumpToDossierLead,
@@ -129,6 +130,7 @@ export function ProspectBiOverview({
   analytics: ProspectAnalyticsSummary | null;
   selectedBatchId: string | null;
   loading: boolean;
+  biLoading?: boolean;
   error: string;
   followupsError?: string;
   onReload: () => void;
@@ -142,7 +144,7 @@ export function ProspectBiOverview({
   onJumpToDossierLead: (leadId: string) => void;
 }) {
   const [chartTab, setChartTab] = useState<'progress' | 'source'>('progress');
-  const [drilldown, setDrilldown] = useState<{title: string; leadIds: string[]} | null>(null);
+  const [drilldown, setDrilldown] = useState<{title: string; metric?: BiLeadMetricKey; leadIds: string[]} | null>(null);
 
   const view = useMemo(
     () =>
@@ -198,6 +200,8 @@ export function ProspectBiOverview({
   }
 
   const {counts, funnel, trendDays, sourceBreakdown, batchRows} = view;
+  const followupsUnavailable = Boolean(followupsError) || followupsQueue === null;
+  const followupsLoading = Boolean(biLoading) && followupsQueue === null && !followupsError;
   const maxFunnel = Math.max(1, funnel[0].count);
   const riverXs = [1, 168, 335, 502];
   const riverBarW = 8;
@@ -216,6 +220,7 @@ export function ProspectBiOverview({
     sub: string;
     dotColor: string;
     attention?: boolean;
+    disabled?: boolean;
   }[] = [
     {
       key: 'candidates',
@@ -255,19 +260,23 @@ export function ProspectBiOverview({
     {
       key: 'due',
       label: '待跟进',
-      value: followupsError || followupsQueue === null ? '—' : counts.due,
-      sub:
-        followupsError || followupsQueue === null
+      value: followupsUnavailable ? '—' : counts.due,
+      sub: followupsLoading
+        ? '正在加载跟进日志…'
+        : followupsUnavailable
           ? '跟进数据暂不可用'
           : `第 3 天 ${counts.day3Due} 家 · 第 7 天 ${counts.day7Due} 家`,
       dotColor: 'var(--warn)',
-      attention: !followupsError && followupsQueue !== null && counts.due > 0,
+      attention: !followupsUnavailable && counts.due > 0,
+      disabled: followupsUnavailable,
     },
   ];
 
   function openMetricDrilldown(key: BiLeadMetricKey) {
+    if (key === 'due' && followupsUnavailable) return;
     setDrilldown({
       title: METRIC_LABELS[key],
+      metric: key,
       leadIds: view.leadIdsByMetric[key],
     });
   }
@@ -292,6 +301,7 @@ export function ProspectBiOverview({
             type="button"
             className="pr-kpi"
             data-bi-kpi={card.key}
+            disabled={card.disabled}
             onClick={() => openMetricDrilldown(card.key)}
           >
             <span className="pr-key">
@@ -577,7 +587,8 @@ export function ProspectBiOverview({
             <button
               type="button"
               className="pr-act"
-              onClick={() => onJumpToList('pending_review')}
+              data-bi-priority="review"
+              onClick={() => openMetricDrilldown('review')}
             >
               <span className="pr-chip-ic is-warn" aria-hidden="true">
                 <ShieldCheck size={16}/>
@@ -593,7 +604,8 @@ export function ProspectBiOverview({
             <button
               type="button"
               className="pr-act"
-              onClick={() => onJumpToOutreach()}
+              data-bi-priority="draft_pending"
+              onClick={() => openMetricDrilldown('draft_pending')}
             >
               <span className="pr-chip-ic is-brand" aria-hidden="true">
                 <EnvelopeSimple size={16}/>
@@ -609,7 +621,9 @@ export function ProspectBiOverview({
             <button
               type="button"
               className="pr-act"
-              onClick={() => onJumpToFollowups()}
+              data-bi-priority="due"
+              disabled={followupsUnavailable}
+              onClick={() => openMetricDrilldown('due')}
             >
               <span className="pr-chip-ic is-violet" aria-hidden="true">
                 <ClockCountdown size={16}/>
@@ -617,13 +631,15 @@ export function ProspectBiOverview({
               <span className="pr-act-copy">
                 <strong>跟进提醒</strong>
                 <small>
-                  {followupsError || followupsQueue === null
-                    ? '跟进数据暂不可用'
-                    : `第 3 天 ${counts.day3Due} 家 · 第 7 天 ${counts.day7Due} 家`}
+                  {followupsLoading
+                    ? '正在加载跟进日志…'
+                    : followupsUnavailable
+                      ? '跟进数据暂不可用'
+                      : `第 3 天 ${counts.day3Due} 家 · 第 7 天 ${counts.day7Due} 家`}
                 </small>
               </span>
               <b className="prospecting-num">
-                {followupsError || followupsQueue === null ? '—' : counts.due}
+                {followupsUnavailable ? '—' : counts.due}
               </b>
               <LinearChevronRightIcon size={14}/>
             </button>
@@ -631,7 +647,8 @@ export function ProspectBiOverview({
             <button
               type="button"
               className="pr-act"
-              onClick={() => onJumpToList('replied')}
+              data-bi-priority="replied"
+              onClick={() => openMetricDrilldown('replied')}
             >
               <span className="pr-chip-ic is-ok" aria-hidden="true">
                 <UserCheck size={16}/>
@@ -753,40 +770,49 @@ export function ProspectBiOverview({
             </div>
           </div>
 
-          <div className="pr-trend" data-bi-trend="true">
-            {trendDays.map(day => (
-              <button
-                key={day.dateKey}
-                type="button"
-                title={`查看 ${day.dateKey} 首次联系的企业`}
-                onClick={() =>
-                  setDrilldown({
-                    title: `${day.dateKey} 首次联系`,
-                    leadIds: day.contactedLeadIds,
-                  })
-                }
-              >
-                <small className="prospecting-num">
-                  {day.contactedCount} / {day.repliedCount}
-                </small>
-                <div className="pr-bars">
-                  <i
-                    style={{
-                      height: `${(day.contactedCount / trendPeak) * 100}%`,
-                      background: 'var(--brand)',
-                    }}
-                  />
-                  <i
-                    style={{
-                      height: `${(day.repliedCount / trendPeak) * 100}%`,
-                      background: 'var(--tone-teal-bar)',
-                    }}
-                  />
-                </div>
-                <small className="prospecting-num">{day.shortLabel}</small>
-              </button>
-            ))}
-          </div>
+          {followupsError ? (
+            <div className="pr-trend-unavailable" role="alert" data-bi-trend-error="true">
+              <span>跟进日志加载失败（{followupsError}），7 日联系与回复趋势暂不可用。</span>
+              <Btn quiet className="prospecting-sm-btn" onClick={onReload}>重试</Btn>
+            </div>
+          ) : followupsLoading ? (
+            <div className="pr-empty-inline" role="status">正在加载跟进日志…</div>
+          ) : (
+            <div className="pr-trend" data-bi-trend="true">
+              {trendDays.map(day => (
+                <button
+                  key={day.dateKey}
+                  type="button"
+                  title={`查看 ${day.dateKey} 首次联系的企业`}
+                  onClick={() =>
+                    setDrilldown({
+                      title: `${day.dateKey} 首次联系`,
+                      leadIds: day.contactedLeadIds,
+                    })
+                  }
+                >
+                  <small className="prospecting-num">
+                    {day.contactedCount} / {day.repliedCount}
+                  </small>
+                  <div className="pr-bars">
+                    <i
+                      style={{
+                        height: `${(day.contactedCount / trendPeak) * 100}%`,
+                        background: 'var(--brand)',
+                      }}
+                    />
+                    <i
+                      style={{
+                        height: `${(day.repliedCount / trendPeak) * 100}%`,
+                        background: 'var(--tone-teal-bar)',
+                      }}
+                    />
+                  </div>
+                  <small className="prospecting-num">{day.shortLabel}</small>
+                </button>
+              ))}
+            </div>
+          )}
         </section>
 
         <section className="pr-box" aria-label="候选来源">
@@ -821,9 +847,13 @@ export function ProspectBiOverview({
                   key={lead.id}
                   type="button"
                   className="pr-task-row"
+                  data-drilldown-lead={lead.id}
                   onClick={() => {
+                    const metric = drilldown.metric;
                     setDrilldown(null);
-                    onJumpToDossierLead(lead.id);
+                    if (metric === 'draft_pending') onJumpToOutreach(lead.id);
+                    else if (metric === 'due') onJumpToFollowups(lead.id);
+                    else onJumpToDossierLead(lead.id);
                   }}
                 >
                   <b>{lead.companyName}</b>

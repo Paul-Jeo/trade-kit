@@ -134,14 +134,26 @@ test('expandable groups and subnav item maps cover chat, prospecting, customers,
     {to: '/prospecting/followups', label: '线索跟进'},
   ]);
   assert.equal(activeProspectingSubnav('/prospecting'), '/prospecting');
+  assert.equal(activeProspectingSubnav('/prospecting/home'), '/prospecting');
   assert.equal(activeProspectingSubnav('/prospecting/leads'), '/prospecting/leads');
+  assert.equal(activeProspectingSubnav('/prospecting/search'), '/prospecting/leads');
   assert.equal(activeProspectingSubnav('/prospecting/flow'), '/prospecting/flow');
+  assert.equal(activeProspectingSubnav('/prospecting/auto'), '/prospecting/flow');
+  assert.equal(activeProspectingSubnav('/prospecting/autopilot'), '/prospecting/flow');
   assert.equal(activeProspectingSubnav('/prospecting/list'), '/prospecting/list');
   assert.equal(activeProspectingSubnav('/prospecting/dossier'), '/prospecting/list');
   assert.equal(activeProspectingSubnav('/prospecting/followups'), '/prospecting/followups');
+  assert.equal(activeProspectingSubnav('/prospecting/follow'), '/prospecting/followups');
   assert.equal(activeProspectingSubnav('/prospecting', '?tab=flow'), '/prospecting/flow');
+  assert.equal(activeProspectingSubnav('/prospecting', '?tab=auto'), '/prospecting/flow');
+  assert.equal(activeProspectingSubnav('/prospecting', '?tab=search'), '/prospecting/leads');
+  assert.equal(activeProspectingSubnav('/prospecting', '?tab=follow'), '/prospecting/followups');
+  assert.equal(activeProspectingSubnav('/prospecting', '?tab=list'), '/prospecting/list');
+  assert.equal(activeProspectingSubnav('/prospecting', '?tab=dossier'), '/prospecting/list');
   assert.equal(activeProspectingSubnav('/prospecting/research'), null);
   assert.equal(activeProspectingSubnav('/prospecting/outreach'), null);
+  assert.equal(activeProspectingSubnav('/prospecting', '?tab=research'), null);
+  assert.equal(activeProspectingSubnav('/prospecting', '?tab=outreach'), null);
   assert.equal(activeProspectingSubnav('/customers'), null);
 
   assert.deepEqual(chatPlatformItems, [

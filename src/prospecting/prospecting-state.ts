@@ -1,4 +1,8 @@
 import {
+  resolveProspectingRouteTab,
+  resolveProspectingTab,
+} from '../shared/prospecting-routes.ts';
+import {
   changeExclusion,
   identityKeys,
   officialMapsUrl,
@@ -73,35 +77,7 @@ export const PROSPECTING_TABS = [
 export type ProspectingPrimaryTabId = (typeof PROSPECTING_PRIMARY_TABS)[number]['id'];
 export type ProspectingTabId = (typeof PROSPECTING_TABS)[number]['id'];
 
-const TAB_ALIASES: Record<string, ProspectingTabId> = {
-  overview: 'overview',
-  home: 'overview',
-  leads: 'leads',
-  search: 'leads',
-  flow: 'flow',
-  auto: 'flow',
-  autopilot: 'flow',
-  dossier: 'dossier',
-  list: 'dossier',
-  followups: 'followups',
-  follow: 'followups',
-  research: 'research',
-  outreach: 'outreach',
-};
-
-export function resolveProspectingTab(raw: string | null | undefined): ProspectingTabId {
-  const clean = (raw ?? '').trim().toLowerCase();
-  return TAB_ALIASES[clean] ?? 'overview';
-}
-
-export function resolveProspectingRouteTab(pathname: string, search = ''): ProspectingTabId {
-  const clean = pathname.split(/[?#]/)[0].replace(/\/+$/, '').toLowerCase();
-  if (clean.startsWith('/prospecting/')) {
-    const segment = clean.slice('/prospecting/'.length).split('/')[0];
-    if (segment) return resolveProspectingTab(segment);
-  }
-  return resolveProspectingTab(new URLSearchParams(search).get('tab'));
-}
+export {resolveProspectingRouteTab, resolveProspectingTab};
 
 export function prospectingTabPath(tab: ProspectingTabId): string {
   return tab === 'overview' ? '/prospecting' : `/prospecting/${tab}`;

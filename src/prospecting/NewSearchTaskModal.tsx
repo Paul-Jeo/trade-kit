@@ -5,6 +5,7 @@ import {prospectingClient} from '../shared/prospecting-client';
 import {useStore} from '../shared/store-context';
 import {Btn, Modal, preventImeSubmit} from '../shared/ui';
 import {readableError} from '../shared/ui-errors';
+import {buildStructuredSearchQuery} from './autoflow-state';
 import {
   BRIEF_CUSTOMER_TYPES,
   parseNaturalLanguageBrief,
@@ -28,11 +29,13 @@ const REAL_SOURCE_OPTIONS: readonly {
 export function NewSearchTaskModal({
   initialQuery = '',
   initialSourceMode,
+  initialPreserveQuery = false,
   onClose,
   onCreated,
 }: {
   initialQuery?: string;
   initialSourceMode?: ProspectSource;
+  initialPreserveQuery?: boolean;
   onClose: () => void;
   onCreated: (primary: ProspectBatch, openMapsDrawer: boolean, allCreated?: ProspectBatch[]) => void;
 }) {
@@ -47,7 +50,9 @@ export function NewSearchTaskModal({
   const [projectName, setProjectName] = useState(initialQuery);
   const [market, setMarket] = useState('');
   const [product, setProduct] = useState(initialQuery);
-  const [customerType, setCustomerType] = useState<string>(BRIEF_CUSTOMER_TYPES[0]);
+  const [customerType, setCustomerType] = useState<string>(
+    initialPreserveQuery || initialSourceMode === 'controlled_maps' ? '' : BRIEF_CUSTOMER_TYPES[0],
+  );
   const [exclude, setExclude] = useState('');
 
   const [selectedSources, setSelectedSources] = useState<ProspectSource[]>(
@@ -57,6 +62,8 @@ export function NewSearchTaskModal({
   const [error, setError] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const mountedRef = useRef(true);
+  const productInputRef = useRef<HTMLInputElement>(null);
+  const goalInputRef = useRef<HTMLTextAreaElement>(null);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -116,6 +123,7 @@ export function NewSearchTaskModal({
       const trimmed = goalText.trim();
       if (!trimmed) {
         setError('请先写下想找的产品和目标市场。');
+        goalInputRef.current?.focus();
         return;
       }
       const parsed = parseNaturalLanguageBrief(trimmed);
@@ -130,10 +138,20 @@ export function NewSearchTaskModal({
       setParsedOnce(true);
     }
 
-    const queryParts = [effProduct || projectName.trim(), effType, effMarket].filter(Boolean);
-    const finalQuery = queryParts.join(' ').trim().slice(0, 200);
+    if (!effProduct) {
+      setError('请填写产品关键词或搜客条件。');
+      productInputRef.current?.focus();
+      return;
+    }
+
+    const finalQuery = buildStructuredSearchQuery({
+      product: effProduct,
+      customerType: effType,
+      market: effMarket,
+    });
     if (!finalQuery) {
       setError('请填写产品关键词或搜客条件。');
+      productInputRef.current?.focus();
       return;
     }
     if (selectedSources.length === 0) {
@@ -277,6 +295,7 @@ export function NewSearchTaskModal({
                 <label className="form-field">
                   <span>想找什么客户？</span>
                   <textarea
+                    ref={goalInputRef}
                     name="goal"
                     rows={2}
                     disabled={submitting}
@@ -308,15 +327,21 @@ export function NewSearchTaskModal({
             {(briefFormat === 'form' || parsedOnce) && (
               <div className="pr-formgrid">
                 <label className="form-field">
-                  <span>任务名称</span>
+                  <span>产品 / 关键词<b className="required"> *</b></span>
                   <input
+                    ref={productInputRef}
                     type="text"
-                    name="projectName"
+                    name="product"
+                    aria-required="true"
+                    aria-invalid={Boolean(error && !product.trim())}
                     autoComplete="off"
                     disabled={submitting}
-                    value={projectName}
-                    onChange={e => setProjectName(e.target.value)}
-                    placeholder="例如：包装设备经销商…"
+                    value={product}
+                    onChange={e => {
+                      setProduct(e.target.value);
+                      if (error) setError('');
+                    }}
+                    placeholder="例如：LED floodlight、包装设备…"
                   />
                 </label>
                 <label className="form-field">
@@ -332,21 +357,6 @@ export function NewSearchTaskModal({
                   />
                 </label>
                 <label className="form-field">
-                  <span>产品 / 关键词<b className="required"> *</b></span>
-                  <input
-                    type="text"
-                    name="product"
-                    autoComplete="off"
-                    disabled={submitting}
-                    value={product}
-                    onChange={e => {
-                      setProduct(e.target.value);
-                      if (error) setError('');
-                    }}
-                    placeholder="例如：LED floodlight、包装设备…"
-                  />
-                </label>
-                <label className="form-field">
                   <span>客户类型</span>
                   <select
                     name="customerType"
@@ -355,13 +365,26 @@ export function NewSearchTaskModal({
                     value={customerType}
                     onChange={e => setCustomerType(e.target.value)}
                   >
+                    <option value="">不追加类型</option>
                     {BRIEF_CUSTOMER_TYPES.map(t => (
                       <option key={t} value={t}>{t}</option>
                     ))}
                   </select>
                 </label>
+                <label className="form-field">
+                  <span>任务备注（本地辅助，不单独落库）</span>
+                  <input
+                    type="text"
+                    name="projectName"
+                    autoComplete="off"
+                    disabled={submitting}
+                    value={projectName}
+                    onChange={e => setProjectName(e.target.value)}
+                    placeholder="仅用于本次拆解参考…"
+                  />
+                </label>
                 <label className="form-field pr-wide">
-                  <span>排除词（记录于本次条件说明，选填）</span>
+                  <span>排除词（本地辅助，后端暂不单独保存）</span>
                   <input
                     type="text"
                     name="exclude"
@@ -372,6 +395,12 @@ export function NewSearchTaskModal({
                     placeholder="例如：零售门店…"
                   />
                 </label>
+                <div className="pr-wide pr-note" data-new-task-query-preview="true">
+                  <strong>本次实际提交检索词：</strong>
+                  <span>
+                    {buildStructuredSearchQuery({product, customerType, market}) || '（请先填写产品 / 关键词）'}
+                  </span>
+                </div>
               </div>
             )}
 

@@ -1,6 +1,10 @@
 import {normalizeChatPlatform, type ChatPlatform} from '../chat-types.ts';
 import {documentSections, orderSection} from '../orders/disclosure.ts';
 import {
+  prospectingSubnavPathForTab,
+  resolveProspectingRouteTab,
+} from '../shared/prospecting-routes.ts';
+import {
   resolveTradeGuideSection,
   type TradeGuideSectionId,
 } from '../trade-guide/manifest.ts';
@@ -116,21 +120,9 @@ export function activeTradeGuideSection(pathname: string): TradeGuideSectionId |
 }
 
 export function activeProspectingSubnav(pathname: string, search = ''): string | null {
-  const path = normalizePath(pathname).toLowerCase();
+  const path = normalizePath(pathname);
   if (!matchesPrefix(path, '/prospecting')) return null;
-  const rest = path.slice('/prospecting'.length).replace(/^\/+/, '').split('/')[0] ?? '';
-  if (rest === 'leads') return '/prospecting/leads';
-  if (rest === 'flow') return '/prospecting/flow';
-  if (rest === 'list' || rest === 'dossier') return '/prospecting/list';
-  if (rest === 'followups') return '/prospecting/followups';
-  if (rest === 'research' || rest === 'outreach') return null;
-  const tab = new URLSearchParams(search).get('tab')?.toLowerCase() ?? '';
-  if (tab === 'leads') return '/prospecting/leads';
-  if (tab === 'flow') return '/prospecting/flow';
-  if (tab === 'list' || tab === 'dossier') return '/prospecting/list';
-  if (tab === 'followups') return '/prospecting/followups';
-  if (tab === 'research' || tab === 'outreach') return null;
-  return '/prospecting';
+  return prospectingSubnavPathForTab(resolveProspectingRouteTab(pathname, search));
 }
 
 export function primaryNavItems({

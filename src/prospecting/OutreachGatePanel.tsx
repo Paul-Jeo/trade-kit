@@ -92,7 +92,7 @@ export function OutreachGateTopStrip({
             </>
           ) : (
             <>
-              展开全部 8 项
+              展开全部 {summary.total} 项
               <CaretDown size={12} aria-hidden="true"/>
             </>
           )}

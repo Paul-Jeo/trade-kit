@@ -1,4 +1,4 @@
-import {useState} from 'react';
+import {useEffect, useMemo, useRef, useState} from 'react';
 import {
   ArrowsClockwise,
   CheckCircle,
@@ -20,8 +20,13 @@ import {prospectingClient} from '../shared/prospecting-client';
 import {useStore} from '../shared/store-context';
 import {Btn} from '../shared/ui';
 import {readableError} from '../shared/ui-errors';
+import {evaluateAutoFlowSendControls} from './autoflow-state';
 import {formatSyncRepliesFeedback} from './followups-state';
-import {isMailboxCompanyAligned, mailChannelLabel} from './outreach-send-state';
+import {
+  isMailboxCompanyAligned,
+  isOutreachDraftReadOnly,
+  mailChannelLabel,
+} from './outreach-send-state';
 import {createOutreachOpId, outreachStatusMeta} from './outreach-state';
 import {
   NINE_OUTREACH_GATE_LABELS,
@@ -29,14 +34,33 @@ import {
   deriveLeadFollowupStopState,
 } from './prospect-bi-view';
 
+export interface DraftEditBuffer {
+  recipientName: string;
+  recipientEmail: string;
+  editedSubject: string;
+  editedBody: string;
+}
+
+function draftEditKey(leadId: string, version: number | undefined): string {
+  return `${leadId}:v${version ?? 0}`;
+}
+
 export function ProspectAutoFlowDraftStep({
+  batchId,
   batchLeads,
   draftByLeadId,
+  unsavedDrafts,
+  onChangeUnsavedDraft,
+  onClearUnsavedDraft,
   onRefreshAll,
   onJumpToOutreach,
 }: {
+  batchId: string | null;
   batchLeads: readonly LeadSummary[];
   draftByLeadId: ReadonlyMap<string, ProspectOutreachDraft>;
+  unsavedDrafts: Readonly<Record<string, DraftEditBuffer>>;
+  onChangeUnsavedDraft: (key: string, next: DraftEditBuffer) => void;
+  onClearUnsavedDraft: (key: string) => void;
   onRefreshAll: () => void;
   onJumpToOutreach: (leadId?: string) => void;
 }) {
@@ -45,31 +69,70 @@ export function ProspectAutoFlowDraftStep({
   const [busyId, setBusyId] = useState<string | null>(null);
   const [selectedLeadIds, setSelectedLeadIds] = useState<Set<string>>(() => new Set());
   const [editingLeadId, setEditingLeadId] = useState<string | null>(null);
-  const [editRecipientName, setEditRecipientName] = useState('');
-  const [editRecipientEmail, setEditRecipientEmail] = useState('');
-  const [editSubject, setEditSubject] = useState('');
-  const [editBody, setEditBody] = useState('');
   const [showModelCompare, setShowModelCompare] = useState(false);
 
-  const editingDraft = editingLeadId ? (draftByLeadId.get(editingLeadId) ?? null) : null;
+  useEffect(() => {
+    setSelectedLeadIds(new Set());
+    setEditingLeadId(null);
+    setShowModelCompare(false);
+  }, [batchId]);
+
+  const selectableLeadIdSet = useMemo(() => {
+    const set = new Set<string>();
+    for (const lead of batchLeads) {
+      const d = draftByLeadId.get(lead.id) ?? null;
+      if (!lead.dnc && !isOutreachDraftReadOnly(d, Boolean(d))) set.add(lead.id);
+    }
+    return set;
+  }, [batchLeads, draftByLeadId]);
+
+  const activeSelectedIds = useMemo(
+    () => [...selectedLeadIds].filter(id => selectableLeadIdSet.has(id)),
+    [selectedLeadIds, selectableLeadIdSet],
+  );
+
+  const editingLead = editingLeadId ? (batchLeads.find(l => l.id === editingLeadId) ?? null) : null;
+  const editingDraft = editingLead ? (draftByLeadId.get(editingLead.id) ?? null) : null;
+  const editingKey = editingLead ? draftEditKey(editingLead.id, editingDraft?.version) : null;
+
+  function baseBufferFor(lead: LeadSummary, existing: ProspectOutreachDraft | null): DraftEditBuffer {
+    return {
+      recipientName: existing?.recipientName ?? lead.contactPerson ?? '',
+      recipientEmail: existing?.recipientEmail ?? lead.email ?? '',
+      editedSubject: existing?.editedSubject ?? '',
+      editedBody: existing?.editedBody ?? '',
+    };
+  }
+
+  function currentBufferFor(lead: LeadSummary, existing: ProspectOutreachDraft | null): DraftEditBuffer {
+    const key = draftEditKey(lead.id, existing?.version);
+    return unsavedDrafts[key] ?? baseBufferFor(lead, existing);
+  }
+
+  function isBufferDirty(lead: LeadSummary, existing: ProspectOutreachDraft | null): boolean {
+    const key = draftEditKey(lead.id, existing?.version);
+    const saved = unsavedDrafts[key];
+    if (!saved) return false;
+    const base = baseBufferFor(lead, existing);
+    return (
+      saved.recipientName !== base.recipientName ||
+      saved.recipientEmail !== base.recipientEmail ||
+      saved.editedSubject !== base.editedSubject ||
+      saved.editedBody !== base.editedBody
+    );
+  }
 
   function openDraftEditor(lead: LeadSummary) {
-    const existing = draftByLeadId.get(lead.id);
     setEditingLeadId(lead.id);
-    setEditRecipientName(existing?.recipientName ?? lead.contactPerson ?? '');
-    setEditRecipientEmail(existing?.recipientEmail ?? lead.email ?? '');
-    setEditSubject(existing?.editedSubject ?? '');
-    setEditBody(existing?.editedBody ?? '');
     setShowModelCompare(false);
   }
 
   async function handleBatchGenerateDrafts() {
-    const ids = [...selectedLeadIds].filter(id => batchLeads.some(l => l.id === id && !l.dnc));
-    if (ids.length === 0 || busyId) return;
+    if (activeSelectedIds.length === 0 || busyId) return;
     setBusyId('batch-draft');
     try {
       const res = await prospectingClient.batchGenerateOutreachDrafts({
-        leadIds: ids,
+        leadIds: activeSelectedIds,
         senderCompanyId: company.id,
         currentCompanyId: company.id,
       });
@@ -88,24 +151,28 @@ export function ProspectAutoFlowDraftStep({
     }
   }
 
-  async function handleSaveDraft(leadId: string) {
+  async function handleSaveDraft(lead: LeadSummary) {
     if (busyId) return;
-    const existing = draftByLeadId.get(leadId);
-    setBusyId(`save:${leadId}`);
+    const existing = draftByLeadId.get(lead.id) ?? null;
+    if (isOutreachDraftReadOnly(existing, Boolean(existing))) return;
+    const key = draftEditKey(lead.id, existing?.version);
+    const buf = currentBufferFor(lead, existing);
+    setBusyId(`save:${lead.id}`);
     try {
-      await prospectingClient.saveOutreachDraft(leadId, {
+      await prospectingClient.saveOutreachDraft(lead.id, {
         senderCompanyId: existing?.senderCompanyId || company.id,
         currentCompanyId: company.id,
-        recipientName: editRecipientName.trim(),
-        recipientEmail: editRecipientEmail.trim().toLowerCase(),
-        editedSubject: editSubject,
-        editedBody: editBody,
+        recipientName: buf.recipientName.trim(),
+        recipientEmail: buf.recipientEmail.trim().toLowerCase(),
+        editedSubject: buf.editedSubject,
+        editedBody: buf.editedBody,
         ...(existing ? {version: existing.version} : {}),
       });
+      onClearUnsavedDraft(key);
       onRefreshAll();
       notify({text: '已保存为内部草稿（草稿绝不计为已联系）', kind: 'success'});
     } catch (err) {
-      notify({text: readableError(err instanceof Error ? err.message : '', '保存草稿失败'), kind: 'error'});
+      notify({text: readableError(err instanceof Error ? err.message : '', '保存草稿失败，未保存修改已保留'), kind: 'error'});
     } finally {
       setBusyId(null);
     }
@@ -120,197 +187,242 @@ export function ProspectAutoFlowDraftStep({
         </div>
         <div className="pr-row">
           <Btn
-            primary={selectedLeadIds.size > 0}
-            quiet={selectedLeadIds.size === 0}
+            primary={activeSelectedIds.length > 0}
+            quiet={activeSelectedIds.length === 0}
             className="prospecting-sm-btn"
-            disabled={selectedLeadIds.size === 0 || Boolean(busyId)}
+            disabled={activeSelectedIds.length === 0 || Boolean(busyId)}
             onClick={() => void handleBatchGenerateDrafts()}
           >
             {busyId === 'batch-draft'
               ? '正在生成草稿…'
-              : `批量生成草稿${selectedLeadIds.size > 0 ? ` (${selectedLeadIds.size})` : ''}`}
+              : `批量生成草稿${activeSelectedIds.length > 0 ? ` (${activeSelectedIds.length})` : ''}`}
           </Btn>
         </div>
       </div>
 
-      <div className="pr-flow-list">
-        {batchLeads.map(lead => {
-          const draft = draftByLeadId.get(lead.id) ?? null;
-          const statusMeta = draft
-            ? outreachStatusMeta(draft.status, draft.gates)
-            : {label: '未生成草稿', tone: 'muted' as const};
-          const isEditing = editingLeadId === lead.id;
-          return (
-            <div key={lead.id} className="pr-flow-item">
-              <div className="pr-flow-item-head">
-                <label className="pr-check">
-                  <input
-                    type="checkbox"
-                    disabled={lead.dnc || Boolean(busyId)}
-                    checked={selectedLeadIds.has(lead.id)}
-                    onChange={e => {
-                      const next = new Set(selectedLeadIds);
-                      if (e.target.checked) next.add(lead.id);
-                      else next.delete(lead.id);
-                      setSelectedLeadIds(next);
-                    }}
-                  />
-                  <span className="pr-label">
-                    <strong>{lead.companyName}</strong>
-                    <span className="pr-dim">{draft?.recipientEmail || lead.email || '缺邮箱（仅可存内部草稿）'}</span>
-                  </span>
-                </label>
+      {batchLeads.length === 0 ? (
+        <p className="pr-note">当前批次尚无活跃潜客，请先在「搜客」或第 1 步获取企业后再起草开发信。</p>
+      ) : (
+        <div className="pr-flow-list">
+          {batchLeads.map(lead => {
+            const draft = draftByLeadId.get(lead.id) ?? null;
+            const readOnly = lead.dnc || isOutreachDraftReadOnly(draft, Boolean(draft));
+            const pendingLock = Boolean(draft && (draft.status === 'sending' || draft.pendingSendOpId));
+            const statusMeta = draft
+              ? outreachStatusMeta(draft.status, draft.gates)
+              : {label: '未生成草稿', tone: 'muted' as const};
+            const isEditing = !readOnly && editingLeadId === lead.id;
+            const dirty = isBufferDirty(lead, draft);
+            const buf = currentBufferFor(lead, draft);
+            const rowKey = draftEditKey(lead.id, draft?.version);
 
-                <div className="pr-row">
-                  <span className={`prospecting-chip is-${statusMeta.tone}`}>{statusMeta.label}</span>
-                  <Btn
-                    quiet
-                    className="prospecting-sm-btn"
-                    disabled={lead.dnc}
-                    onClick={() => (isEditing ? setEditingLeadId(null) : openDraftEditor(lead))}
-                  >
-                    {isEditing ? '收起编辑器' : draft ? '编辑草稿' : '起草开发信'}
-                  </Btn>
-                  <Btn quiet className="prospecting-sm-btn" onClick={() => onJumpToOutreach(lead.id)}>
-                    完整开发信页
-                  </Btn>
-                </div>
-              </div>
+            return (
+              <div key={lead.id} className="pr-flow-item" data-flow-draft-lead={lead.id}>
+                <div className="pr-flow-item-head">
+                  <label className="pr-check">
+                    <input
+                      type="checkbox"
+                      disabled={readOnly || Boolean(busyId)}
+                      checked={!readOnly && selectedLeadIds.has(lead.id)}
+                      onChange={e => {
+                        const next = new Set(selectedLeadIds);
+                        if (e.target.checked) next.add(lead.id);
+                        else next.delete(lead.id);
+                        setSelectedLeadIds(next);
+                      }}
+                    />
+                    <span className="pr-label">
+                      <strong>{lead.companyName}</strong>
+                      <span className="pr-dim">{draft?.recipientEmail || lead.email || '缺邮箱（仅可存内部草稿）'}</span>
+                    </span>
+                  </label>
 
-              {isEditing && (
-                <div className="pr-ev-inline-box">
-                  <div className="pr-formgrid">
-                    <label className="form-field">
-                      <span>收件人姓名</span>
-                      <input
-                        type="text"
-                        name="flowRecipientName"
-                        autoComplete="off"
-                        value={editRecipientName}
-                        onChange={e => setEditRecipientName(e.target.value)}
-                        placeholder="例如：Mr. Minh…"
-                      />
-                    </label>
-                    <label className="form-field">
-                      <span>收件邮箱</span>
-                      <input
-                        type="email"
-                        name="flowRecipientEmail"
-                        autoComplete="off"
-                        spellCheck={false}
-                        value={editRecipientEmail}
-                        onChange={e => setEditRecipientEmail(e.target.value)}
-                        placeholder="purchasing@company.com…"
-                      />
-                    </label>
-                    <label className="form-field pr-wide">
-                      <span>主题</span>
-                      <input
-                        type="text"
-                        name="flowSubject"
-                        autoComplete="off"
-                        value={editSubject}
-                        onChange={e => setEditSubject(e.target.value)}
-                        placeholder="开发信主题…"
-                      />
-                    </label>
-                    <label className="form-field pr-wide">
-                      <span>正文</span>
-                      <textarea
-                        name="flowBody"
-                        rows={5}
-                        value={editBody}
-                        onChange={e => setEditBody(e.target.value)}
-                        placeholder="基于背调证据撰写英文开发信…"
-                      />
-                    </label>
-                  </div>
-
-                  {editingDraft && showModelCompare && (
-                    <div className="pr-note">
-                      <strong>模型初稿（只读对照）</strong>
-                      <div>主题：{editingDraft.modelSubject}</div>
-                      <pre className="pr-pre">{editingDraft.modelBody}</pre>
-                    </div>
-                  )}
-
-                  <div className="pr-between pr-wrap">
-                    <div className="pr-row">
-                      {editingDraft && (
-                        <>
-                          <Btn
-                            quiet
-                            className="prospecting-sm-btn"
-                            onClick={() => setShowModelCompare(prev => !prev)}
-                          >
-                            <GitDiff size={13} aria-hidden="true"/>
-                            {showModelCompare ? '隐藏初稿对照' : '对照模型初稿'}
-                          </Btn>
-                          <Btn
-                            quiet
-                            className="prospecting-sm-btn"
-                            onClick={() => {
-                              setEditSubject(editingDraft.modelSubject);
-                              setEditBody(editingDraft.modelBody);
-                            }}
-                          >
-                            恢复初稿
-                          </Btn>
-                        </>
-                      )}
-                    </div>
+                  <div className="pr-row pr-wrap">
+                    <span className={`prospecting-chip is-${statusMeta.tone}`}>{statusMeta.label}</span>
+                    {dirty && <span className="prospecting-chip is-warn">有未保存修改</span>}
+                    {pendingLock && (
+                      <span className="prospecting-chip is-warn">待核对回执 · 只读</span>
+                    )}
                     <Btn
-                      primary
+                      quiet
                       className="prospecting-sm-btn"
-                      disabled={busyId === `save:${lead.id}`}
-                      onClick={() => void handleSaveDraft(lead.id)}
+                      disabled={readOnly}
+                      onClick={() => (isEditing ? setEditingLeadId(null) : openDraftEditor(lead))}
                     >
-                      {busyId === `save:${lead.id}` ? '保存中…' : '保存内部草稿'}
+                      {isEditing ? '收起编辑器' : draft ? '编辑草稿' : '起草开发信'}
+                    </Btn>
+                    <Btn quiet className="prospecting-sm-btn" onClick={() => onJumpToOutreach(lead.id)}>
+                      {pendingLock ? '去核对回执' : '完整开发信页'}
                     </Btn>
                   </div>
                 </div>
-              )}
-            </div>
-          );
-        })}
-      </div>
+
+                {isEditing && editingKey === rowKey && (
+                  <div className="pr-ev-inline-box">
+                    <div className="pr-formgrid">
+                      <label className="form-field">
+                        <span>收件人姓名</span>
+                        <input
+                          type="text"
+                          name="flowRecipientName"
+                          autoComplete="off"
+                          value={buf.recipientName}
+                          onChange={e =>
+                            onChangeUnsavedDraft(rowKey, {...buf, recipientName: e.target.value})
+                          }
+                          placeholder="例如：Mr. Minh…"
+                        />
+                      </label>
+                      <label className="form-field">
+                        <span>收件邮箱</span>
+                        <input
+                          type="email"
+                          name="flowRecipientEmail"
+                          autoComplete="off"
+                          spellCheck={false}
+                          value={buf.recipientEmail}
+                          onChange={e =>
+                            onChangeUnsavedDraft(rowKey, {...buf, recipientEmail: e.target.value})
+                          }
+                          placeholder="purchasing@company.com…"
+                        />
+                      </label>
+                      <label className="form-field pr-wide">
+                        <span>主题</span>
+                        <input
+                          type="text"
+                          name="flowSubject"
+                          autoComplete="off"
+                          value={buf.editedSubject}
+                          onChange={e =>
+                            onChangeUnsavedDraft(rowKey, {...buf, editedSubject: e.target.value})
+                          }
+                          placeholder="开发信主题…"
+                        />
+                      </label>
+                      <label className="form-field pr-wide">
+                        <span>正文</span>
+                        <textarea
+                          name="flowBody"
+                          rows={5}
+                          value={buf.editedBody}
+                          onChange={e =>
+                            onChangeUnsavedDraft(rowKey, {...buf, editedBody: e.target.value})
+                          }
+                          placeholder="基于背调证据撰写英文开发信…"
+                        />
+                      </label>
+                    </div>
+
+                    {editingDraft && showModelCompare && (
+                      <div className="pr-note">
+                        <strong>模型初稿（只读对照）</strong>
+                        <div>主题：{editingDraft.modelSubject}</div>
+                        <pre className="pr-pre">{editingDraft.modelBody}</pre>
+                      </div>
+                    )}
+
+                    <div className="pr-between pr-wrap">
+                      <div className="pr-row">
+                        {editingDraft && (
+                          <>
+                            <Btn
+                              quiet
+                              className="prospecting-sm-btn"
+                              onClick={() => setShowModelCompare(prev => !prev)}
+                            >
+                              <GitDiff size={13} aria-hidden="true"/>
+                              {showModelCompare ? '隐藏初稿对照' : '对照模型初稿'}
+                            </Btn>
+                            <Btn
+                              quiet
+                              className="prospecting-sm-btn"
+                              onClick={() =>
+                                onChangeUnsavedDraft(rowKey, {
+                                  ...buf,
+                                  editedSubject: editingDraft.modelSubject,
+                                  editedBody: editingDraft.modelBody,
+                                })
+                              }
+                            >
+                              恢复初稿
+                            </Btn>
+                          </>
+                        )}
+                        {dirty && (
+                          <Btn
+                            quiet
+                            className="prospecting-sm-btn"
+                            onClick={() => onClearUnsavedDraft(rowKey)}
+                          >
+                            放弃修改
+                          </Btn>
+                        )}
+                      </div>
+                      <Btn
+                        primary
+                        className="prospecting-sm-btn"
+                        disabled={busyId === `save:${lead.id}`}
+                        onClick={() => void handleSaveDraft(lead)}
+                      >
+                        {busyId === `save:${lead.id}` ? '保存中…' : '保存内部草稿'}
+                      </Btn>
+                    </div>
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      )}
     </section>
   );
 }
 
 export function ProspectAutoFlowSendStep({
+  batchId,
   batchLeads,
   draftByLeadId,
   mailbox,
   bouncedLeadIds,
   unsubscribedLeadIds,
+  workspaceLoading,
+  workspaceError,
+  mailboxError,
   biRefreshing,
   leadsError,
   outreachError,
   onRefreshAll,
   onGoToStep,
+  onJumpToOutreach,
 }: {
+  batchId: string | null;
   batchLeads: readonly LeadSummary[];
   draftByLeadId: ReadonlyMap<string, ProspectOutreachDraft>;
   mailbox: ProspectMailbox | null;
   bouncedLeadIds: ReadonlySet<string>;
   unsubscribedLeadIds: ReadonlySet<string>;
+  workspaceLoading: boolean;
+  workspaceError: string;
+  mailboxError: string;
   biRefreshing: boolean;
   leadsError: string;
   outreachError: string;
   onRefreshAll: () => void;
   onGoToStep: (next: 2 | 4) => void;
+  onJumpToOutreach: (leadId?: string) => void;
 }) {
   const {notify} = useStore();
   const {company} = useCompany();
   const [busyId, setBusyId] = useState<string | null>(null);
-  const [confirmedSendDraftIds, setConfirmedSendDraftIds] = useState<Set<string>>(() => new Set());
+  const [confirmedKeys, setConfirmedKeys] = useState<Map<string, string>>(() => new Map());
+  const sendOpRef = useRef<{key: string; opId: string} | null>(null);
 
   const mailboxAligned = isMailboxCompanyAligned(mailbox, company.id);
-  const sendSafetyBlocked = biRefreshing || Boolean(leadsError) || Boolean(outreachError);
+  const manualSafetyBlocked = biRefreshing || Boolean(leadsError) || Boolean(outreachError);
 
   async function handleFinalizeDraft(draft: ProspectOutreachDraft) {
-    if (busyId || sendSafetyBlocked) return;
+    if (busyId || manualSafetyBlocked || draft.status === 'sending' || draft.pendingSendOpId) return;
     setBusyId(`finalize:${draft.id}`);
     try {
       await prospectingClient.finalizeOutreachDraft(draft.id, {
@@ -320,6 +432,7 @@ export function ProspectAutoFlowSendStep({
       onRefreshAll();
       notify({text: `「${draft.lead.companyName}」已通过门禁并定稿`, kind: 'success'});
     } catch (err) {
+      onRefreshAll();
       notify({text: readableError(err instanceof Error ? err.message : '', '门禁校验未通过，无法定稿'), kind: 'error'});
     } finally {
       setBusyId(null);
@@ -327,7 +440,7 @@ export function ProspectAutoFlowSendStep({
   }
 
   async function handleMarkSent(draft: ProspectOutreachDraft) {
-    if (busyId || sendSafetyBlocked) return;
+    if (busyId || manualSafetyBlocked || draft.status === 'sending' || draft.pendingSendOpId) return;
     setBusyId(`mark:${draft.id}`);
     try {
       await prospectingClient.markOutreachSent(draft.id, {
@@ -338,34 +451,45 @@ export function ProspectAutoFlowSendStep({
       onRefreshAll();
       notify({text: `已为「${draft.lead.companyName}」登记手工联系，并排定 D+3/D+7 跟进`, kind: 'success'});
     } catch (err) {
+      onRefreshAll();
       notify({text: readableError(err instanceof Error ? err.message : '', '登记联系失败'), kind: 'error'});
     } finally {
       setBusyId(null);
     }
   }
 
-  async function handleConfirmedMailboxSend(draft: ProspectOutreachDraft) {
-    if (!mailbox || !mailboxAligned || !confirmedSendDraftIds.has(draft.id) || busyId || sendSafetyBlocked) return;
+  async function handleConfirmedMailboxSend(draft: ProspectOutreachDraft, expectedConfirmKey: string) {
+    if (!mailbox || !mailboxAligned || confirmedKeys.get(draft.id) !== expectedConfirmKey || busyId) return;
+    if (manualSafetyBlocked || workspaceLoading || workspaceError || mailboxError) return;
+    if (draft.status === 'sending' || draft.pendingSendOpId) return;
     setBusyId(`send:${draft.id}`);
     try {
+      const opKey = `${draft.id}:v${draft.version}`;
+      const opId =
+        sendOpRef.current?.key === opKey
+          ? sendOpRef.current.opId
+          : createOutreachOpId('one-click-send');
+      sendOpRef.current = {key: opKey, opId};
       await prospectingClient.sendOutreachDraft({
         draftId: draft.id,
-        opId: createOutreachOpId('one-click-send'),
+        opId,
         version: draft.version,
         currentCompanyId: company.id,
         finalizeAndSend: true,
         mailChannel: mailbox.mailChannel,
         senderEmail: mailbox.senderEmail,
       });
-      setConfirmedSendDraftIds(prev => {
-        const next = new Set(prev);
+      sendOpRef.current = null;
+      setConfirmedKeys(prev => {
+        const next = new Map(prev);
         next.delete(draft.id);
         return next;
       });
       onRefreshAll();
       notify({text: `已通过 ${mailChannelLabel(mailbox.mailChannel)} 发出给「${draft.lead.companyName}」`, kind: 'success'});
     } catch (err) {
-      notify({text: readableError(err instanceof Error ? err.message : '', '发送未完成，请核对门禁与邮箱'), kind: 'error'});
+      onRefreshAll();
+      notify({text: readableError(err instanceof Error ? err.message : '', '发送未完成，已刷新当前草稿状态，请核对回执与门禁'), kind: 'error'});
     } finally {
       setBusyId(null);
     }
@@ -389,14 +513,23 @@ export function ProspectAutoFlowSendStep({
         </div>
       )}
 
-      {biRefreshing && !leadsError && !outreachError && (
+      {(workspaceError || mailboxError) && (
+        <div className="prospecting-banner is-danger" role="alert" data-flow-workspace-error="true">
+          <span>
+            工作区或发件邮箱状态异常（{[workspaceError, mailboxError].filter(Boolean).join('；')}），已暂停邮箱直发确认，请重试后再核对。
+          </span>
+          <Btn quiet className="prospecting-sm-btn" onClick={onRefreshAll}>重试</Btn>
+        </div>
+      )}
+
+      {(biRefreshing || workspaceLoading) && !leadsError && !outreachError && !workspaceError && (
         <div className="prospecting-banner is-info" role="status" data-flow-send-refreshing="true">
-          <span>正在刷新最新潜客资格与发信门禁，刷新完成后方可定稿或发送…</span>
+          <span>正在刷新最新工作区邮箱、潜客资格与发信门禁，刷新完成后方可确认发送…</span>
         </div>
       )}
 
       {batchLeads.length === 0 ? (
-        <p className="pr-note">当前批次尚无待核查企业。</p>
+        <p className="pr-note">当前批次尚无待核查企业，请先在「搜客」或第 1 步获取企业。</p>
       ) : (
         <div className="pr-flow-list">
           {batchLeads.map(lead => {
@@ -405,23 +538,27 @@ export function ProspectAutoFlowSendStep({
               bounced: bouncedLeadIds.has(lead.id),
               unsubscribedOrRefused: unsubscribedLeadIds.has(lead.id),
             });
-            const isSent = draft?.status === 'sent' || draft?.status === 'manually_sent';
-            const canFinalize = Boolean(
-              !sendSafetyBlocked && draft && !isSent && draft.status !== 'ready_for_manual_send' && eval9.allPassed,
-            );
-            const canMark = Boolean(
-              !sendSafetyBlocked && draft && draft.status === 'ready_for_manual_send' && eval9.allPassed,
-            );
-            const canMailboxSend = Boolean(
-              !sendSafetyBlocked && draft && !isSent && mailbox && mailboxAligned && eval9.allPassed,
-            );
-            const isConfirmed = Boolean(draft && confirmedSendDraftIds.has(draft.id));
+            const ctrl = evaluateAutoFlowSendControls({
+              batchId,
+              draft,
+              eval9,
+              mailbox,
+              companyId: company.id,
+              confirmedKeys,
+              workspaceLoading,
+              workspaceError,
+              mailboxError,
+              biRefreshing,
+              leadsError,
+              outreachError,
+              busy: Boolean(busyId),
+            });
 
             return (
               <div key={lead.id} className="pr-flow-item" data-flow-send-lead={lead.id}>
                 <div className="pr-flow-item-head">
                   <div className="pr-label">
-                    <div className="pr-row">
+                    <div className="pr-row pr-wrap">
                       <strong>{lead.companyName}</strong>
                       <span
                         className={`prospecting-chip prospecting-num ${eval9.allPassed ? 'is-ok' : 'is-danger'}`}
@@ -430,7 +567,13 @@ export function ProspectAutoFlowSendStep({
                         <ShieldCheck size={13} aria-hidden="true"/>
                         {eval9.passed} / {eval9.total} 通过
                       </span>
-                      {isSent && <span className="prospecting-chip is-ok">已联系</span>}
+                      {ctrl.isSent && <span className="prospecting-chip is-ok">已联系</span>}
+                      {ctrl.isPendingReceiptLock && (
+                        <span className="prospecting-chip is-warn" data-flow-pending-lock="true">
+                          发送中 / 待核对回执
+                        </span>
+                      )}
+                      {draft && <span className="pr-dim prospecting-num">v{draft.version}</span>}
                     </div>
                     <span className="pr-dim">
                       {draft?.recipientEmail || lead.email || '未核实邮箱'} · {draft?.editedSubject || '尚未生成草稿'}
@@ -442,16 +585,20 @@ export function ProspectAutoFlowSendStep({
                       <Btn quiet className="prospecting-sm-btn" onClick={() => onGoToStep(2)}>
                         返回第 3 步起草
                       </Btn>
-                    ) : isSent ? (
+                    ) : ctrl.isSent ? (
                       <Btn quiet className="prospecting-sm-btn" onClick={() => onGoToStep(4)}>
                         查看监控
+                      </Btn>
+                    ) : ctrl.isPendingReceiptLock ? (
+                      <Btn quiet className="prospecting-sm-btn" onClick={() => onJumpToOutreach(lead.id)}>
+                        前往开发信页核对回执
                       </Btn>
                     ) : (
                       <>
                         <Btn
                           quiet
                           className="prospecting-sm-btn"
-                          disabled={!canFinalize || Boolean(busyId)}
+                          disabled={!ctrl.canFinalize}
                           onClick={() => void handleFinalizeDraft(draft)}
                         >
                           {busyId === `finalize:${draft.id}` ? '定稿中…' : '通过门禁并定稿'}
@@ -459,7 +606,7 @@ export function ProspectAutoFlowSendStep({
                         <Btn
                           quiet
                           className="prospecting-sm-btn"
-                          disabled={!canMark || Boolean(busyId)}
+                          disabled={!ctrl.canMark}
                           onClick={() => void handleMarkSent(draft)}
                         >
                           <PaperPlaneTilt size={13} aria-hidden="true"/>
@@ -469,6 +616,16 @@ export function ProspectAutoFlowSendStep({
                     )}
                   </div>
                 </div>
+
+                {draft && !ctrl.isSent && (
+                  <div className="pr-body-preview" data-flow-body-preview={draft.id}>
+                    <div className="pr-between">
+                      <strong>当前待发内容预览（v{draft.version}）</strong>
+                      <span className="pr-dim">{draft.editedSubject || '（未填主题）'}</span>
+                    </div>
+                    <pre className="pr-pre">{draft.editedBody || '（正文为空）'}</pre>
+                  </div>
+                )}
 
                 <ul className="pr-nine-gates" aria-label={`${lead.companyName} 9 项发前门禁`}>
                   {eval9.gates.map(g => (
@@ -491,29 +648,39 @@ export function ProspectAutoFlowSendStep({
                   ))}
                 </ul>
 
-                {draft && !isSent && mailbox && mailboxAligned && (
+                {ctrl.isPendingReceiptLock && (
+                  <div className="prospecting-banner is-warn" role="status">
+                    <span>该草稿已有发送中或待核对回执记录，已锁定禁止重复定稿或重新发送，请前往完整开发信页核对回执。</span>
+                    <Btn quiet className="prospecting-sm-btn" onClick={() => onJumpToOutreach(lead.id)}>
+                      前往核对回执
+                    </Btn>
+                  </div>
+                )}
+
+                {draft && !ctrl.isSent && !ctrl.isPendingReceiptLock && mailbox && mailboxAligned && (
                   <div className="pr-confirm-send-bar">
                     <label className="pr-check">
                       <input
                         type="checkbox"
-                        disabled={!canMailboxSend || Boolean(busyId)}
-                        checked={isConfirmed}
+                        disabled={!ctrl.canToggleConfirm}
+                        checked={ctrl.isConfirmed}
                         onChange={e => {
-                          const next = new Set(confirmedSendDraftIds);
-                          if (e.target.checked) next.add(draft.id);
+                          if (!ctrl.confirmKey) return;
+                          const next = new Map(confirmedKeys);
+                          if (e.target.checked) next.set(draft.id, ctrl.confirmKey);
                           else next.delete(draft.id);
-                          setConfirmedSendDraftIds(next);
+                          setConfirmedKeys(next);
                         }}
                       />
                       <span>
-                        我已核对收件人（{draft.recipientEmail || '—'}）与正文，确认由绑定邮箱 {mailbox.senderEmail} 发出
+                        我已核对第 v{draft.version} 版收件人（{draft.recipientEmail || '—'}）与上方正文，确认由绑定邮箱 {mailbox.senderEmail} 发出
                       </span>
                     </label>
                     <Btn
                       primary
                       className="prospecting-sm-btn"
-                      disabled={!canMailboxSend || !isConfirmed || Boolean(busyId)}
-                      onClick={() => void handleConfirmedMailboxSend(draft)}
+                      disabled={!ctrl.canMailboxSend}
+                      onClick={() => ctrl.confirmKey && void handleConfirmedMailboxSend(draft, ctrl.confirmKey)}
                     >
                       <PaperPlaneRight size={13} aria-hidden="true"/>
                       {busyId === `send:${draft.id}` ? '发送中…' : '确认发送此封'}
@@ -649,56 +816,60 @@ export function ProspectAutoFlowMonitorStep({
         打开与点击追踪像素尚未接入后端，统一显示 —。收到回复、发生退信或登记退订/拒联后，系统会自动停止关联企业的 D+3 / D+7 跟进提醒。
       </p>
 
-      <div className="prospecting-table-wrap">
-        <table className="prospecting-table">
-          <thead>
-            <tr>
-              <th>企业</th>
-              <th>联系邮箱</th>
-              <th>D+3 / D+7 提醒状态</th>
-              <th className="prospecting-col-actions">操作</th>
-            </tr>
-          </thead>
-          <tbody>
-            {batchLeads.map(lead => {
-              const stopState = deriveLeadFollowupStopState(lead, followups, logs, {
-                bounced: analyticsBouncedSet.has(lead.id),
-                replied: analyticsRepliedSet.has(lead.id),
-              });
-              const tone =
-                stopState.status === 'stopped_dnc'
-                  ? 'danger'
-                  : stopState.status === 'stopped_event' || stopState.status === 'unavailable'
-                    ? 'warn'
-                    : stopState.status === 'completed'
-                      ? 'ok'
-                      : stopState.status === 'active'
-                        ? 'info'
-                        : 'muted';
-              return (
-                <tr key={lead.id} data-flow-monitor-lead={lead.id}>
-                  <td><strong>{lead.companyName}</strong></td>
-                  <td className="prospecting-mono">{lead.email || '—'}</td>
-                  <td>
-                    <span className={`prospecting-chip is-${tone}`} data-flow-monitor-status={stopState.status}>
-                      {stopState.reason}
-                    </span>
-                  </td>
-                  <td className="prospecting-col-actions">
-                    <Btn
-                      quiet
-                      className="prospecting-sm-btn"
-                      onClick={() => onJumpToFollowups(lead.id)}
-                    >
-                      跟进详情
-                    </Btn>
-                  </td>
-                </tr>
-              );
-            })}
-          </tbody>
-        </table>
-      </div>
+      {batchLeads.length === 0 ? (
+        <p className="pr-note">当前批次尚无活跃潜客，请先在「搜客」或第 1 步获取企业后再查看数据监控。</p>
+      ) : (
+        <div className="prospecting-table-wrap">
+          <table className="prospecting-table">
+            <thead>
+              <tr>
+                <th>企业</th>
+                <th>联系邮箱</th>
+                <th>D+3 / D+7 提醒状态</th>
+                <th className="prospecting-col-actions">操作</th>
+              </tr>
+            </thead>
+            <tbody>
+              {batchLeads.map(lead => {
+                const stopState = deriveLeadFollowupStopState(lead, followups, logs, {
+                  bounced: analyticsBouncedSet.has(lead.id),
+                  replied: analyticsRepliedSet.has(lead.id),
+                });
+                const tone =
+                  stopState.status === 'stopped_dnc'
+                    ? 'danger'
+                    : stopState.status === 'stopped_event' || stopState.status === 'unavailable'
+                      ? 'warn'
+                      : stopState.status === 'completed'
+                        ? 'ok'
+                        : stopState.status === 'active'
+                          ? 'info'
+                          : 'muted';
+                return (
+                  <tr key={lead.id} data-flow-monitor-lead={lead.id}>
+                    <td><strong>{lead.companyName}</strong></td>
+                    <td className="prospecting-mono">{lead.email || '—'}</td>
+                    <td>
+                      <span className={`prospecting-chip is-${tone}`} data-flow-monitor-status={stopState.status}>
+                        {stopState.reason}
+                      </span>
+                    </td>
+                    <td className="prospecting-col-actions">
+                      <Btn
+                        quiet
+                        className="prospecting-sm-btn"
+                        onClick={() => onJumpToFollowups(lead.id)}
+                      >
+                        跟进详情
+                      </Btn>
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
     </section>
   );
 }

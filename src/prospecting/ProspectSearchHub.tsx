@@ -1,4 +1,4 @@
-import {useEffect, useMemo, useState} from 'react';
+import {useEffect, useMemo, useRef, useState} from 'react';
 import {ArrowCounterClockwise, ArrowSquareOut} from '@phosphor-icons/react';
 import type {
   FollowupQueue,
@@ -9,6 +9,7 @@ import type {
   ProspectBatchSummary,
   ProspectHit,
   ProspectOutreachDraft,
+  ProspectSource,
 } from '../prospect-types';
 import {LinearChevronRightIcon} from '../shared/LinearIcons';
 import {prospectingClient} from '../shared/prospecting-client';
@@ -51,6 +52,9 @@ export function ProspectSearchHub({
   onClearAutoOpenMaps,
   loadingWorkspace,
   workspaceError,
+  leadsError = '',
+  biLoading = false,
+  onReloadBi,
   initialQuery,
   onClearInitialQuery,
   onReloadWorkspace,
@@ -73,6 +77,9 @@ export function ProspectSearchHub({
   onClearAutoOpenMaps?: () => void;
   loadingWorkspace: boolean;
   workspaceError: string;
+  leadsError?: string;
+  biLoading?: boolean;
+  onReloadBi?: () => void;
   initialQuery: string;
   onClearInitialQuery: () => void;
   onReloadWorkspace: () => void;
@@ -80,20 +87,31 @@ export function ProspectSearchHub({
   onSelectBatchId: (batchId: string | null) => void;
   onJumpToDossier: (leadId: string) => void;
   onJumpToFlow: (batchId: string) => void;
-  onOpenNewTask: (prefillQuery?: string) => void;
+  onOpenNewTask: (prefillQuery?: string, sourceMode?: ProspectSource) => void;
   onOpenNewMapsTask: () => void;
   onEnsureBiData: () => void;
 }) {
   const {notify} = useStore();
   const [subTab, setSubTab] = useState<SearchSubTab>('results');
-  const [batchDetail, setBatchDetail] = useState<ProspectBatch | null>(null);
-  const [detailLoading, setDetailLoading] = useState(false);
+  const [batchDetailMap, setBatchDetailMap] = useState<Record<string, ProspectBatch>>({});
+  const [detailLoadingId, setDetailLoadingId] = useState<string | null>(null);
+  const [detailErrorByBatch, setDetailErrorByBatch] = useState<Record<string, string>>({});
+  const [detailRetryTick, setDetailRetryTick] = useState(0);
+  const loadedTickByBatchRef = useRef<Map<string, number>>(new Map());
   const [busyHitId, setBusyHitId] = useState<string | null>(null);
 
   const currentBatch = useMemo(
     () => batches.find(b => b.id === activeBatchId) ?? batches[0] ?? null,
     [batches, activeBatchId],
   );
+  const currentBatchId = currentBatch?.id ?? null;
+  const batchDetail = currentBatchId ? (batchDetailMap[currentBatchId] ?? null) : null;
+  const detailLoading = Boolean(currentBatchId && detailLoadingId === currentBatchId);
+  const detailError = currentBatchId ? (detailErrorByBatch[currentBatchId] ?? '') : '';
+
+  useEffect(() => {
+    if (autoOpenMapsBatchId) setSubTab('results');
+  }, [autoOpenMapsBatchId]);
 
   useEffect(() => {
     if (subTab === 'sources' || subTab === 'review') {
@@ -102,30 +120,35 @@ export function ProspectSearchHub({
   }, [subTab, onEnsureBiData]);
 
   useEffect(() => {
-    setBatchDetail(prev => (prev && currentBatch && prev.id === currentBatch.id ? prev : null));
-  }, [currentBatch]);
-
-  useEffect(() => {
-    if (subTab !== 'cleaning' || !currentBatch) return;
-    if (batchDetail?.id === currentBatch.id) return;
+    if (subTab !== 'cleaning' || !currentBatchId) return;
+    if (loadedTickByBatchRef.current.get(currentBatchId) === detailRetryTick) return;
     const controller = new AbortController();
-    setDetailLoading(true);
+    setDetailLoadingId(currentBatchId);
+    setDetailErrorByBatch(prev => ({...prev, [currentBatchId]: ''}));
     void prospectingClient
-      .batch(currentBatch.id, controller.signal)
+      .batch(currentBatchId, controller.signal)
       .then(loaded => {
-        if (!controller.signal.aborted) setBatchDetail(loaded);
+        if (controller.signal.aborted) return;
+        loadedTickByBatchRef.current.set(loaded.id, detailRetryTick);
+        setBatchDetailMap(prev => ({...prev, [loaded.id]: loaded}));
       })
-      .catch(() => {
-        /* keep summary counts visible */
+      .catch(err => {
+        if (controller.signal.aborted) return;
+        setDetailErrorByBatch(prev => ({
+          ...prev,
+          [currentBatchId]: readableError(err instanceof Error ? err.message : '', '读取批次清洗明细失败，请重试'),
+        }));
       })
       .finally(() => {
-        if (!controller.signal.aborted) setDetailLoading(false);
+        if (!controller.signal.aborted) {
+          setDetailLoadingId(prev => (prev === currentBatchId ? null : prev));
+        }
       });
     return () => controller.abort();
-  }, [subTab, currentBatch, batchDetail?.id]);
+  }, [subTab, currentBatchId, detailRetryTick]);
 
   const cleaning = useMemo(
-    () => (currentBatch ? summarizeCleaningBuckets(batchDetail?.id === currentBatch.id ? batchDetail : currentBatch) : null),
+    () => (currentBatch ? summarizeCleaningBuckets(batchDetail ?? currentBatch) : null),
     [currentBatch, batchDetail],
   );
 
@@ -137,24 +160,24 @@ export function ProspectSearchHub({
         drafts,
         followupsQueue,
         analytics,
-        selectedBatchId: currentBatch?.id ?? null,
+        selectedBatchId: currentBatchId,
       }),
-    [batches, leads, drafts, followupsQueue, analytics, currentBatch?.id],
+    [batches, leads, drafts, followupsQueue, analytics, currentBatchId],
   );
 
   const cleaningHits: ProspectHit[] = useMemo(() => {
-    if (!batchDetail || !currentBatch || batchDetail.id !== currentBatch.id) return [];
+    if (!batchDetail || !currentBatchId || batchDetail.id !== currentBatchId) return [];
     return batchDetail.hits.filter(
       h => h.bucket === 'excluded' || h.bucket === 'pending_review' || h.restoredFromExcluded,
     );
-  }, [batchDetail, currentBatch]);
+  }, [batchDetail, currentBatchId]);
 
   async function handleCleaningAction(batchId: string, hit: ProspectHit, action: 'restore' | 'undo') {
     if (busyHitId) return;
     setBusyHitId(hit.id);
     try {
       const updated = await prospectingClient.changeExclusion(batchId, hit.id, action);
-      setBatchDetail(prev => (!prev || prev.id === updated.id || currentBatch?.id === updated.id ? updated : prev));
+      setBatchDetailMap(prev => ({...prev, [updated.id]: updated}));
       onBatchSummaryUpsert(updated);
       notify({
         text:
@@ -184,8 +207,8 @@ export function ProspectSearchHub({
       {currentBatch && (
         <section className="pr-box pr-batch-summary-card" aria-label="当前搜客任务摘要">
           <div className="pr-section-head">
-            <div className="pr-row">
-              <h2>{currentBatch.query}</h2>
+            <div className="pr-row pr-heading-wrap">
+              <h2 className="pr-clamp-2 pr-wrap-anywhere" title={currentBatch.query}>{currentBatch.query}</h2>
               <span className="prospecting-chip is-info">
                 {sourceModeLabel(currentBatch.effectiveSource)}
               </span>
@@ -194,7 +217,7 @@ export function ProspectSearchHub({
               <Btn
                 quiet
                 className="prospecting-sm-btn"
-                onClick={() => onOpenNewTask(currentBatch.query)}
+                onClick={() => onOpenNewTask(currentBatch.query, currentBatch.effectiveSource)}
               >
                 按此条件新建
               </Btn>
@@ -241,7 +264,7 @@ export function ProspectSearchHub({
             autoOpenMapsBatchId={autoOpenMapsBatchId}
             onClearAutoOpenMaps={onClearAutoOpenMaps}
             onSelectBatch={id => onSelectBatchId(id)}
-            onOpenNewTask={() => onOpenNewTask(currentBatch?.query)}
+            onOpenNewTask={() => onOpenNewTask(currentBatch?.query, currentBatch?.effectiveSource)}
             onOpenNewMapsTask={onOpenNewMapsTask}
             loadingWorkspace={loadingWorkspace}
             workspaceError={workspaceError}
@@ -249,7 +272,8 @@ export function ProspectSearchHub({
             onClearInitialQuery={onClearInitialQuery}
             onReloadWorkspace={onReloadWorkspace}
             onBatchSummaryUpsert={batch => {
-              setBatchDetail(batch);
+              loadedTickByBatchRef.current.set(batch.id, detailRetryTick);
+              setBatchDetailMap(prev => ({...prev, [batch.id]: batch}));
               onBatchSummaryUpsert(batch);
             }}
             onJumpToDossier={onJumpToDossier}
@@ -261,12 +285,6 @@ export function ProspectSearchHub({
             <div className="pr-row">
               <h2>搜索简报</h2>
             </div>
-            <Btn
-              className="prospecting-sm-btn"
-              onClick={() => onOpenNewTask(currentBatch?.query ?? '')}
-            >
-              按此条件新建
-            </Btn>
           </div>
           {currentBatch ? (
             <dl className="pr-dl">
@@ -344,8 +362,28 @@ export function ProspectSearchHub({
                 </span>
               </div>
 
-              {detailLoading ? (
-                <p className="pr-dim">正在加载可复核/捞回记录…</p>
+              {detailError ? (
+                <div className="prospecting-banner is-danger" role="alert" data-cleaning-detail-error="true">
+                  <span>{detailError}</span>
+                  <Btn
+                    quiet
+                    className="prospecting-sm-btn"
+                    onClick={() => {
+                      if (!currentBatchId) return;
+                      loadedTickByBatchRef.current.delete(currentBatchId);
+                      setBatchDetailMap(prev => {
+                        const next = {...prev};
+                        delete next[currentBatchId];
+                        return next;
+                      });
+                      setDetailRetryTick(prev => prev + 1);
+                    }}
+                  >
+                    重试
+                  </Btn>
+                </div>
+              ) : detailLoading ? (
+                <p className="pr-dim" role="status">正在加载可复核/捞回记录…</p>
               ) : cleaningHits.length > 0 ? (
                 <div className="pr-cleaning-ops">
                   <h3>待核与可捞回条目（{cleaningHits.length}）</h3>
@@ -418,7 +456,14 @@ export function ProspectSearchHub({
               <span className="pr-count">按同批去重企业统计</span>
             </div>
           </div>
-          {biView.sourceBreakdown.length === 0 ? (
+          {leadsError ? (
+            <div className="prospecting-banner is-danger" role="alert" data-search-sources-error="true">
+              <span>线索数据加载失败（{leadsError}），暂无法统计有效来源，请重试。</span>
+              {onReloadBi && <Btn quiet className="prospecting-sm-btn" onClick={onReloadBi}>重试</Btn>}
+            </div>
+          ) : biLoading && leads.length === 0 ? (
+            <p className="pr-dim" role="status">正在加载来源表现…</p>
+          ) : biView.sourceBreakdown.length === 0 ? (
             <p className="pr-note">当前批次尚无已入池去重企业。</p>
           ) : (
             <div>
@@ -458,38 +503,47 @@ export function ProspectSearchHub({
               </Btn>
             )}
           </div>
-          <dl className="pr-dl">
-            <div className="pr-pair">
-              <dt>原始返回记录</dt>
-              <dd className="prospecting-num">{currentBatch?.rawHitCount ?? 0} 条</dd>
+          {leadsError ? (
+            <div className="prospecting-banner is-danger" role="alert" data-search-review-error="true">
+              <span>线索数据加载失败（{leadsError}），暂无法汇总任务复盘指标，请重试。</span>
+              {onReloadBi && <Btn quiet className="prospecting-sm-btn" onClick={onReloadBi}>重试</Btn>}
             </div>
-            <div className="pr-pair">
-              <dt>去重候选企业</dt>
-              <dd className="prospecting-num">{biView.counts.candidates} 家</dd>
-            </div>
-            <div className="pr-pair">
-              <dt>有效线索（已入清单）</dt>
-              <dd className="prospecting-num">{biView.counts.listed} 家</dd>
-            </div>
-            <div className="pr-pair">
-              <dt>背调通过</dt>
-              <dd className="prospecting-num">{biView.counts.verified} 家</dd>
-            </div>
-            <div className="pr-pair">
-              <dt>已联系</dt>
-              <dd className="prospecting-num">{biView.counts.contacted} 家</dd>
-            </div>
-            <div className="pr-pair">
-              <dt>有回复 / 回复率</dt>
-              <dd className="prospecting-num">
-                {biView.counts.replied} 家 · {biView.replyRateLabel}
-              </dd>
-            </div>
-            <div className="pr-pair">
-              <dt>打开 / 点击</dt>
-              <dd className="pr-dim">—（未接入）</dd>
-            </div>
-          </dl>
+          ) : biLoading && leads.length === 0 ? (
+            <p className="pr-dim" role="status">正在加载任务复盘统计…</p>
+          ) : (
+            <dl className="pr-dl">
+              <div className="pr-pair">
+                <dt>原始返回记录</dt>
+                <dd className="prospecting-num">{currentBatch?.rawHitCount ?? 0} 条</dd>
+              </div>
+              <div className="pr-pair">
+                <dt>去重候选企业</dt>
+                <dd className="prospecting-num">{biView.counts.candidates} 家</dd>
+              </div>
+              <div className="pr-pair">
+                <dt>有效线索（已入清单）</dt>
+                <dd className="prospecting-num">{biView.counts.listed} 家</dd>
+              </div>
+              <div className="pr-pair">
+                <dt>背调通过</dt>
+                <dd className="prospecting-num">{biView.counts.verified} 家</dd>
+              </div>
+              <div className="pr-pair">
+                <dt>已联系</dt>
+                <dd className="prospecting-num">{biView.counts.contacted} 家</dd>
+              </div>
+              <div className="pr-pair">
+                <dt>有回复 / 回复率</dt>
+                <dd className="prospecting-num">
+                  {biView.counts.replied} 家 · {biView.replyRateLabel}
+                </dd>
+              </div>
+              <div className="pr-pair">
+                <dt>打开 / 点击</dt>
+                <dd className="pr-dim">—（未接入）</dd>
+              </div>
+            </dl>
+          )}
         </section>
       )}
 
@@ -505,7 +559,7 @@ export function ProspectSearchHub({
             <div className="pr-tr pr-th">
               <span>搜索词 / 来源</span>
               <span className="pr-num">原始命中</span>
-              <span className="pr-num">新增</span>
+              <span className="pr-num pr-mobile-hide">新增</span>
               <span className="pr-num pr-mobile-hide">待核</span>
               <span className="pr-right">操作</span>
             </div>
@@ -524,7 +578,7 @@ export function ProspectSearchHub({
                   </span>
                 </span>
                 <span className="pr-num prospecting-num">{b.rawHitCount}</span>
-                <span className="pr-num prospecting-num">{b.counts.new_company}</span>
+                <span className="pr-num pr-mobile-hide prospecting-num">{b.counts.new_company}</span>
                 <span className="pr-num pr-mobile-hide prospecting-num">{b.counts.pending_review}</span>
                 <button
                   type="button"

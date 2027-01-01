@@ -9673,8 +9673,10 @@ test('Prospecting BI R1 regressions: controlled batch sync, stale-gate live over
   await page.locator('.pr-batch-summary-card').getByRole('button', {name: '进入自动流'}).click();
   await page.waitForURL(new RegExp(`/prospecting/flow\\?batch=${batchBId}`));
 
-  // 2. NIT: Step 1 restore triggers Toast with Undo button bound to original (batchBId, hitId)
+  // 2. NIT + B05: Batch B (监控中) lands directly on Step 5; switching to Step 1 restore triggers Toast with Undo button bound to original (batchBId, hitId)
   await page.locator('[data-autoflow-workspace="true"]').waitFor();
+  await page.locator('[data-flow-step="5"][aria-pressed="true"]').waitFor();
+  await page.locator('[data-flow-step="1"]').click();
   await page.getByRole('button', {name: '捞回新增'}).click();
   const undoToastBtn = page.locator('.toast').getByRole('button', {name: '撤销'});
   await undoToastBtn.waitFor();
@@ -9729,4 +9731,386 @@ test('Prospecting BI R1 regressions: controlled batch sync, stale-gate live over
   await page.locator('[data-flow-monitor-error="true"]').getByRole('button', {name: '重试'}).click();
   await page.locator('[data-flow-monitor-error="true"]').waitFor({state: 'detached'});
   await page.locator('[data-flow-monitor-bounced="true"]', {hasText: /^1 家$/}).waitFor();
+});
+
+test('Prospecting Astra Ultra B01-B17 regressions: empty-batch isolation, version-bound send confirm, sending lock, workspace 500 brake, URL/alias sync, followups failure, batch detail failure, draft persistence, narrow jobgrid, long-text overflow, multi-channel row height & active segment hover', async context => {
+  const nowIso = '2026-12-31T08:00:00.000Z';
+  const data = qaWorkspace();
+  const companyId = data.companies[0].id;
+  const batchEmptyId = 'ba100001-1111-4111-8111-111111111111';
+  const batchMainId = 'bb100002-2222-4222-8222-222222222222';
+  const leadReadyId = 'la100001-1111-4111-8111-111111111111';
+  const leadSendingId = 'la100002-2222-4222-8222-222222222222';
+  const leadReviewId = 'la100003-3333-4333-8333-333333333333';
+
+  const longUnbrokenQuery = 'IndustrialAutomationHydraulicPrecisionValvesAndPackagingEquipmentDistributorsInHoChiMinhCityVietnamSoutheastAsiaWholesaleSupplyChainB2B2027UltraLongQueryStringWithoutAnySpacesAtAll';
+  assert.ok(longUnbrokenQuery.length >= 180);
+  const spacelessExcerpt = 'A'.repeat(640);
+
+  const batches = [
+    {
+      id: batchEmptyId,
+      query: longUnbrokenQuery,
+      sourceMode: 'public_web',
+      effectiveSource: 'public_web',
+      fallbackReason: null,
+      rawHitCount: 1,
+      counts: {new_company: 0, known_new_evidence: 0, unchanged: 0, duplicate: 0, excluded: 1, pending_review: 0, error: 0},
+      mapsUrl: null,
+      createdAt: '2026-12-29T09:00:00.000Z',
+    },
+    {
+      id: batchMainId,
+      query: '精密零件 德国',
+      sourceMode: 'public_web',
+      effectiveSource: 'public_web',
+      fallbackReason: null,
+      rawHitCount: 2,
+      counts: {new_company: 2, known_new_evidence: 0, unchanged: 0, duplicate: 0, excluded: 0, pending_review: 0, error: 0},
+      mapsUrl: null,
+      createdAt: '2026-12-28T09:00:00.000Z',
+    },
+  ];
+
+  const batchEmptyDetail = {
+    ...batches[0],
+    hits: [
+      {
+        id: 'hit-empty-1',
+        companyName: 'UltraLongUnbrokenEnterpriseSupplyChainCorporationInternationalHoldingsLimitedVietnamBranch2027',
+        domain: 'verylongsubdomain.industrial-automation-distributors-vietnam.example.com',
+        email: 'procurement.department.international@industrial-automation-vietnam.example.com',
+        phone: '+84-28-3822-9999-ext-405',
+        whatsapp: '+8490123456789',
+        contactPerson: 'Nguyen Van Minh',
+        country: '越南',
+        url: 'https://industrial-automation-vietnam.example.com/catalogue',
+        excerpt: spacelessExcerpt,
+        lineRef: '官网目录',
+        bucket: 'new_company',
+        leadId: leadReviewId,
+        crmCustomerId: null,
+        duplicateOf: null,
+        restoredFromExcluded: true,
+        audit: [],
+        mapsReviews: [],
+        mapsUrl: 'https://www.google.com/maps/search/?api=1&query=UltraLong',
+      },
+    ],
+  };
+
+  const batchMainDetail = {
+    ...batches[1],
+    hits: [
+      {
+        id: 'hit-main-1', companyName: 'Munich Parts GmbH', domain: 'munichparts.de', email: 'info@munichparts.de',
+        country: '德国', url: 'https://munichparts.de', excerpt: 'Precision CNC distributor', lineRef: '官网',
+        bucket: 'new_company', leadId: leadReadyId, crmCustomerId: null, duplicateOf: null, restoredFromExcluded: false,
+        audit: [], mapsReviews: [], mapsUrl: null,
+      },
+      {
+        id: 'hit-main-2', companyName: 'Stuttgart Valve AG', domain: 'stuttgartvalve.de', email: 'buy@stuttgartvalve.de',
+        country: '德国', url: 'https://stuttgartvalve.de', excerpt: 'Hydraulic valve buyer', lineRef: '官网',
+        bucket: 'new_company', leadId: leadSendingId, crmCustomerId: null, duplicateOf: null, restoredFromExcluded: false,
+        audit: [], mapsReviews: [], mapsUrl: null,
+      },
+    ],
+  };
+
+  const leadReady = {
+    id: leadReadyId, companyName: 'Munich Parts GmbH', domain: 'munichparts.de', email: 'info@munichparts.de',
+    country: '德国', sourceBatchId: batchMainId, sourceTypes: ['public_web'], crmCustomerId: null,
+    linkedCrmCustomerId: null, linkedCrm: null, convertedAt: null, dossierUpdatedAt: nowIso,
+    status: 'active', dnc: false, hasContacted: true, outreachStatus: 'internal_draft',
+    dimensions: {company_identity: 'verified', product_fit: 'verified', direct_import_signal: 'verified', contact_channel: 'verified'},
+    outreachEligibility: {eligible: true, reason: null},
+  };
+  const leadSending = {
+    id: leadSendingId, companyName: 'Stuttgart Valve AG', domain: 'stuttgartvalve.de', email: 'buy@stuttgartvalve.de',
+    country: '德国', sourceBatchId: batchMainId, sourceTypes: ['public_web'], crmCustomerId: null,
+    linkedCrmCustomerId: null, linkedCrm: null, convertedAt: null, dossierUpdatedAt: nowIso,
+    status: 'active', dnc: false, hasContacted: false, outreachStatus: 'sending',
+    dimensions: {company_identity: 'verified', product_fit: 'verified', direct_import_signal: 'verified', contact_channel: 'verified'},
+    outreachEligibility: {eligible: true, reason: null},
+  };
+  const leadReview = {
+    id: leadReviewId, companyName: 'Berlin Review GmbH', domain: 'berlinreview.de', email: '',
+    country: '德国', sourceBatchId: batchMainId, sourceTypes: ['public_web'], crmCustomerId: null,
+    linkedCrmCustomerId: null, linkedCrm: null, convertedAt: null, dossierUpdatedAt: nowIso,
+    status: 'active', dnc: false, hasContacted: false, outreachStatus: null,
+    dimensions: {company_identity: 'verified', product_fit: 'pending', direct_import_signal: 'not_found', contact_channel: 'not_found'},
+    outreachEligibility: {eligible: false, reason: '产品匹配待核'},
+  };
+
+  const allPassedGates = [
+    {code: 'dnc', status: 'passed', reason: '未命中禁联名单'},
+    {code: 'historical_bounce', status: 'passed', reason: '无硬退信记录'},
+    {code: 'unsubscribed_or_refused', status: 'passed', reason: '无退订或拒联记录'},
+    {code: 'sender_company_mismatch', status: 'passed', reason: '发件公司有效且一致'},
+    {code: 'dossier_not_eligible', status: 'passed', reason: '背调四维均已核实'},
+    {code: 'evidence_revoked', status: 'passed', reason: '无关键证据撤销记录'},
+    {code: 'over_commitment', status: 'passed', reason: '未发现越权承诺'},
+    {code: 'unresolved_placeholder', status: 'passed', reason: '主题与正文齐备'},
+    {code: 'missing_recipient_or_email', status: 'passed', reason: '收件人和邮箱已核对'},
+  ];
+
+  let draftVersion = 1;
+  const makeDraftReady = () => ({
+    id: 'draft-astra-ready', leadId: leadReadyId, senderCompanyId: companyId, recipientName: 'Frau Weber', recipientEmail: 'info@munichparts.de',
+    modelSubject: `Subject v${draftVersion}`, modelBody: `Body preview version ${draftVersion} for Munich Parts`,
+    editedSubject: `Subject v${draftVersion}`, editedBody: `Body preview version ${draftVersion} for Munich Parts`,
+    status: 'internal_draft', senderEmail: '', mailChannel: '', providerMessageId: null, providerThreadId: null,
+    sentAt: null, sendError: null, invalidatedReason: null, version: draftVersion, createdAt: nowIso, updatedAt: nowIso,
+    lead: leadReady,
+    gates: allPassedGates,
+  });
+  const draftSending = {
+    id: 'draft-astra-sending', leadId: leadSendingId, senderCompanyId: companyId, recipientName: 'Herr Klein', recipientEmail: 'buy@stuttgartvalve.de',
+    modelSubject: 'Valve Quote', modelBody: 'Sending body', editedSubject: 'Valve Quote', editedBody: 'Sending body',
+    status: 'sending', pendingSendOpId: 'op-sending-1', senderEmail: 'sales@company.test', mailChannel: 'gmail_oauth',
+    providerMessageId: null, providerThreadId: null, sentAt: null, sendError: null, invalidatedReason: null,
+    version: 1, createdAt: nowIso, updatedAt: nowIso,
+    lead: leadSending,
+    gates: allPassedGates,
+  };
+
+  const mailbox = {
+    id: 'mb-astra', companyId, mailChannel: 'gmail_oauth', senderEmail: 'sales@company.test',
+    displayName: 'Sales', status: 'active', connectedAt: nowIso, updatedAt: nowIso,
+  };
+
+  let failWorkspace = false;
+  let failFollowups = true;
+  let failMainBatchDetail = false;
+  let batchCreateCalls = 0;
+
+  const page = await browser.newPage({viewport: {width: 1440, height: 900}});
+  const errors = [];
+  context.after(async () => {
+    await page.close();
+    assert.deepEqual(errors, []);
+  });
+  page.setDefaultTimeout(6000);
+  page.on('pageerror', err => errors.push(err.message));
+  await page.addInitScript(id => localStorage.setItem('trade-kit-current-company', id), companyId);
+
+  await page.route('**/*', route => {
+    const req = route.request();
+    const {pathname} = new URL(req.url());
+    if (req.isNavigationRequest()) return route.fulfill({path: 'dist/index.html'});
+    if (pathname.startsWith('/assets/')) return route.fulfill({path: join('dist/assets', basename(pathname))});
+    if (pathname === '/favicon.ico' || pathname === '/favicon.svg') return route.fulfill({status: 204});
+    if (pathname === '/api/session') return route.fulfill({json: {configured: true, openAccess: false, standalone: false, user: {id: 'qa', role: 'admin', name: '测试员'}}});
+    if (pathname === '/api/state' && req.method() === 'GET') return route.fulfill({json: {revision: 1, data}});
+    if (pathname === '/api/bots/me') return route.fulfill({json: {pendingReviewCount: 0, policy: {enabled: false}, activeRun: null, killSwitch: {disabled: false, reason: ''}}});
+    if (pathname === '/api/bots/workspace') return route.fulfill({json: {bots: [], chats: [], automations: []}});
+    if (pathname === '/api/bots/chats/by-scope') return route.fulfill({json: {chat: null, messages: []}});
+    if (pathname === '/api/crm/snapshot') return route.fulfill({json: makeBrowserCrmSnapshot([])});
+    if (pathname === '/api/prospecting/workspace') {
+      if (failWorkspace) return route.fulfill({status: 500, json: {error: 'workspace unavailable'}});
+      return route.fulfill({json: {permissions: {canResearch: true, canProspect: true}, reports: [], batches, mailbox, mailboxError: null}});
+    }
+    if (pathname === '/api/prospecting/leads') return route.fulfill({json: [leadReady, leadSending, leadReview]});
+    if (pathname === '/api/prospecting/outreach') return route.fulfill({json: [makeDraftReady(), draftSending]});
+    if (pathname === '/api/prospecting/followups') {
+      if (failFollowups) return route.fulfill({status: 500, json: {error: 'followups unavailable'}});
+      return route.fulfill({json: {followups: [], logs: [{id: 'log-1', leadId: leadReadyId, draftId: 'draft-astra-ready', opId: 'op-1', eventKind: 'auto_sent', contactEmail: leadReady.email, occurredAt: nowIso, createdAt: nowIso}]}});
+    }
+    if (pathname === '/api/prospecting/analytics') {
+      return route.fulfill({json: {totalLeads: 3, draftCount: 2, sentCount: 1, unbouncedCount: 1, repliedCount: 0, bouncedCount: 0, unsubscribedCount: 0, replyRate: 0, repliedLeads: [], bouncedLeads: [], recentLogs: []}});
+    }
+    if (pathname === `/api/prospecting/batches/${batchEmptyId}`) return route.fulfill({json: batchEmptyDetail});
+    if (pathname === `/api/prospecting/batches/${batchMainId}`) {
+      if (failMainBatchDetail) return route.fulfill({status: 500, json: {error: 'batch detail unavailable'}});
+      return route.fulfill({json: batchMainDetail});
+    }
+    if (pathname === '/api/prospecting/batches' && req.method() === 'POST') {
+      batchCreateCalls += 1;
+      return route.fulfill({status: 201, json: batchMainDetail});
+    }
+    errors.push(`unexpected route: ${req.method()} ${pathname}`);
+    return route.fulfill({status: 404, json: {error: 'unexpected'}});
+  });
+
+  // B06 (stale ?batch= on overview falls back to all tasks, not empty state) + B09 (followups 500 disables due KPI/priority & shows trend error)
+  await page.goto('https://vela.test/prospecting?batch=nonexistent-batch-id');
+  await page.locator('[data-bi-kpi="candidates"]').waitFor();
+  assert.equal(await page.locator('[data-bi-kpi="candidates"] b').textContent(), '3');
+  assert.equal(await page.locator('[data-bi-kpi="due"]').isDisabled(), true, 'B09: due KPI must be disabled when followups fails');
+  assert.equal(await page.locator('[data-bi-priority="due"]').isDisabled(), true, 'B09: due priority must be disabled when followups fails');
+  await page.locator('[data-bi-trend-error="true"]').waitFor();
+
+  // Recover followups -> B08 priority 'review' drilldown matches exact cohort count (1)
+  failFollowups = false;
+  await page.locator('[data-bi-trend-error="true"]').getByRole('button', {name: '重试'}).click();
+  await page.locator('[data-bi-trend="true"]').waitFor();
+  await page.locator('[data-bi-priority="review"]').click();
+  const drillDialog = page.getByRole('dialog');
+  await drillDialog.waitFor();
+  await drillDialog.getByText('Berlin Review GmbH').waitFor();
+  assert.equal(await drillDialog.locator('[data-drilldown-lead]').count(), 1, 'B08: review drilldown must show exact cohort lead count');
+  await page.keyboard.press('Escape');
+  await drillDialog.waitFor({state: 'detached'});
+
+  // B17: Hovering active segmented button in .pr-tabset preserves --brand text & --surface bg
+  const activeTabBtn = page.locator('.pr-tabset button[aria-pressed="true"]').first();
+  await activeTabBtn.hover();
+  const hoverStyles = await activeTabBtn.evaluate(el => {
+    const probe = document.createElement('span');
+    probe.style.color = 'var(--brand)';
+    probe.style.backgroundColor = 'var(--surface)';
+    document.body.appendChild(probe);
+    const p = getComputedStyle(probe);
+    const s = getComputedStyle(el);
+    const result = {color: s.color, bg: s.backgroundColor, brand: p.color, surface: p.backgroundColor};
+    probe.remove();
+    return result;
+  });
+  assert.equal(hoverStyles.color, hoverStyles.brand, 'B17: hovered active segment must keep --brand text');
+  assert.equal(hoverStyles.bg, hoverStyles.surface, 'B17: hovered active segment must keep --surface bg');
+
+  // B13: Structured new task modal blocks empty product keyword and focuses input without POST
+  await page.getByRole('button', {name: '新建搜客任务'}).click();
+  const newModal = page.getByRole('dialog', {name: '新建搜客任务'});
+  await newModal.getByRole('button', {name: '结构化表单'}).click();
+  await newModal.getByRole('button', {name: '开始搜客'}).click();
+  await newModal.getByRole('alert').waitFor();
+  assert.equal(batchCreateCalls, 0, 'B13: empty product must never fire POST /api/prospecting/batches');
+  const focusedProduct = await page.evaluate(() => document.activeElement?.getAttribute('name'));
+  assert.equal(focusedProduct, 'product', 'B13: empty product submit must focus product input');
+  await page.keyboard.press('Escape');
+  await newModal.waitFor({state: 'detached'});
+
+  // B05: Clicking '看监控' on monitored Batch B opens AutoFlow directly on Step 5
+  await page.locator(`[data-bi-batch-id="${batchMainId}"]`).getByRole('button', {name: '看监控'}).click();
+  await page.waitForURL(new RegExp(`/prospecting/flow\\?batch=${batchMainId}`));
+  await page.locator('[data-flow-step="5"][aria-pressed="true"]').waitFor();
+  assert.equal(await page.locator('select[aria-label="当前任务"]').count(), 1, 'N01: single topbar task selector on AutoFlow');
+
+  // B07: Route alias /prospecting/auto highlights 自动流获客 in left sidebar
+  await page.goto(`https://vela.test/prospecting/auto?batch=${batchEmptyId}`);
+  await page.locator('[data-autoflow-workspace="true"]').waitFor();
+  const activeSidebarLeaf = await page.locator('#app-sidebar a.sb-leaf.is-active').evaluate(el => ({
+    text: el.textContent?.trim(),
+    current: el.getAttribute('aria-current'),
+  }));
+  assert.equal(activeSidebarLeaf.text, '自动流获客', 'B07: /prospecting/auto must highlight 自动流获客');
+  assert.equal(activeSidebarLeaf.current, 'page');
+
+  // B01: Empty Batch A (0 matching active leads) in AutoFlow Steps 2-5 must show 0 leads from Batch B
+  for (const stepNum of ['2', '3', '4', '5']) {
+    await page.locator(`[data-flow-step="${stepNum}"]`).click();
+    assert.equal(await page.getByText('Munich Parts GmbH').count(), 0, `B01: empty Batch A Step ${stepNum} must never leak Batch B leads`);
+  }
+
+  // B06: Switching batch in topbar select updates URL ?batch=
+  // B10: When Batch B detail returns 500, Step 1 displays explicit error + Retry and Batch B summary count (2), NOT Batch A's (1)
+  failMainBatchDetail = true;
+  await page.getByLabel('当前任务').selectOption(batchMainId);
+  await page.waitForURL(new RegExp(`batch=${batchMainId}`));
+  await page.locator('[data-flow-step="1"]').click();
+  await page.locator('[data-flow-step1-error="true"]').waitFor();
+  const step1HeaderText = await page.locator('.pr-section-head .pr-count').first().textContent();
+  assert.match(step1HeaderText || '', /2 条原始记录/, 'B10: failed Batch B detail must never show Batch A count');
+  failMainBatchDetail = false;
+  await page.locator('[data-flow-step1-error="true"]').getByRole('button', {name: '重试'}).click();
+  await page.locator('[data-flow-step1-error="true"]').waitFor({state: 'detached'});
+
+  // B12: Step 3 preserves unsaved draft across step switches & resets selection on batch switch
+  await page.locator('[data-flow-step="3"]').click();
+  const readyEditorCard = page.locator(`[data-flow-draft-lead="${leadReadyId}"]`);
+  await readyEditorCard.waitFor();
+  await readyEditorCard.locator('input[type="checkbox"]').check();
+  await readyEditorCard.getByRole('button', {name: '编辑草稿'}).click();
+  await readyEditorCard.getByLabel('主题').fill('UNSAVED EDIT B12');
+  await page.locator('[data-flow-step="2"]').click();
+  await page.locator('[data-flow-step="3"]').click();
+  await readyEditorCard.getByText('有未保存修改').waitFor();
+  await readyEditorCard.getByRole('button', {name: '编辑草稿'}).click();
+  assert.equal(await readyEditorCard.getByLabel('主题').inputValue(), 'UNSAVED EDIT B12', 'B12: unsaved subject must persist across step switches');
+  // Switching to empty batch clears ghost selection count
+  await page.getByLabel('当前任务').selectOption(batchEmptyId);
+  await page.locator('[data-flow-step="3"]').click();
+  const genBtnText = await page.getByRole('button', {name: /批量生成草稿/}).textContent();
+  assert.equal((genBtnText || '').includes('1'), false, 'B12: batch switch must clear previous batch selection count');
+  assert.equal(await page.getByRole('button', {name: /批量生成草稿/}).isDisabled(), true);
+
+  // Switch back to Batch B -> Step 4 checks B02 (body preview + version-bound confirmation), B03 (sending lock), B04 (workspace 500 brake)
+  await page.getByLabel('当前任务').selectOption(batchMainId);
+  await page.locator('[data-flow-step="4"]').click();
+  const readySendCard = page.locator(`[data-flow-send-lead="${leadReadyId}"]`);
+  const sendingCard = page.locator(`[data-flow-send-lead="${leadSendingId}"]`);
+  await readySendCard.waitFor();
+
+  // B03: sending draft is locked with pending receipt alert
+  await sendingCard.locator('[data-flow-pending-lock="true"]').waitFor();
+  assert.equal(await sendingCard.getByRole('button', {name: '确认发送此封'}).count(), 0);
+  assert.equal(await sendingCard.getByRole('button', {name: '通过门禁并定稿'}).count(), 0);
+
+  // B02: body preview shows v1, checkbox enables send, bumping to v2 + refresh resets confirmation
+  await readySendCard.locator('[data-flow-body-preview="draft-astra-ready"]').getByText('Body preview version 1').waitFor();
+  const confirmCb = readySendCard.locator('input[type="checkbox"]');
+  const sendBtn = readySendCard.getByRole('button', {name: '确认发送此封'});
+  assert.equal(await sendBtn.isDisabled(), true);
+  await confirmCb.check();
+  assert.equal(await sendBtn.isDisabled(), false);
+  draftVersion = 2;
+  await page.getByRole('button', {name: '刷新'}).click();
+  await readySendCard.locator('[data-flow-body-preview="draft-astra-ready"]').getByText('Body preview version 2').waitFor();
+  assert.equal(await confirmCb.isChecked(), false, 'B02: version bump must invalidate previous confirmation checkbox');
+  assert.equal(await sendBtn.isDisabled(), true, 'B02: send button must re-disable after version bump');
+
+  // B04: workspace 500 disables mailbox confirm & send and shows explicit alert + Retry
+  failWorkspace = true;
+  await page.getByRole('button', {name: '刷新'}).click();
+  await page.locator('[data-flow-workspace-error="true"]').waitFor();
+  assert.equal(await confirmCb.isDisabled(), true, 'B04: workspace 500 must disable mailbox confirm checkbox');
+  assert.equal(await sendBtn.isDisabled(), true, 'B04: workspace 500 must disable mailbox send button');
+  failWorkspace = false;
+  await page.locator('[data-flow-workspace-error="true"]').getByRole('button', {name: '重试'}).click();
+  await page.locator('[data-flow-workspace-error="true"]').waitFor({state: 'detached'});
+
+  // B15 + B16: Search Hub long unbroken query, multi-channel long hit <= 110px row height, HitDetailModal zero overflow
+  await page.goto(`https://vela.test/prospecting/leads?batch=${batchEmptyId}`);
+  await page.locator('tr[data-candidate-hit="hit-empty-1"]').waitFor();
+  const multiRow = page.locator('tr[data-candidate-hit="hit-empty-1"]');
+  const multiBox = await multiRow.boundingBox();
+  assert.ok(multiBox && multiBox.height <= 110, `B16: multi-channel hit row height must be <=110px, got ${multiBox?.height}`);
+  const summaryOverflow = await page.locator('.pr-batch-summary-card').evaluate(el => el.scrollWidth - el.clientWidth);
+  assert.ok(summaryOverflow <= 1, `B15: batch summary card overflow=${summaryOverflow}`);
+
+  await multiRow.locator('.pr-cell-btn').first().click();
+  const hitModal = page.locator('.pr-hit-detail-modal');
+  await hitModal.waitFor();
+  const modalOverflow = await hitModal.evaluate(el => {
+    const pre = el.querySelector('.pr-excerpt-scroll');
+    return {
+      modal: el.scrollWidth - el.clientWidth,
+      pre: pre ? pre.scrollWidth - pre.clientWidth : 0,
+    };
+  });
+  assert.ok(modalOverflow.modal <= 1 && modalOverflow.pre <= 1, `B15: HitDetailModal overflow=${JSON.stringify(modalOverflow)}`);
+  await page.keyboard.press('Escape');
+  await hitModal.waitFor({state: 'detached'});
+
+  // B14 + B15: 768px & 390px compact jobgrid headers & actions stay on same row + 0 page horizontal overflow
+  for (const vp of [{width: 768, height: 900}, {width: 390, height: 844}]) {
+    await page.setViewportSize(vp);
+    await page.waitForTimeout(80);
+    const pageOverflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+    assert.equal(pageOverflow, 0, `B15: ${vp.width}px page overflow=${pageOverflow}`);
+    const jobgridCheck = await page.locator('.pr-jobgrid-compact').evaluate(grid => {
+      const ths = Array.from(grid.querySelectorAll('.pr-tr.pr-th > span')).filter(el => getComputedStyle(el).display !== 'none');
+      const ys = ths.map(el => Math.round(el.getBoundingClientRect().y));
+      const maxThDelta = ys.length ? Math.max(...ys) - Math.min(...ys) : 0;
+      const firstRow = grid.querySelector('.pr-tr:not(.pr-th)');
+      const firstName = firstRow?.querySelector('.pr-label')?.getBoundingClientRect();
+      const firstBtn = firstRow?.querySelector('button.pr-go')?.getBoundingClientRect();
+      const actionDelta = firstName && firstBtn ? Math.abs((firstBtn.top + firstBtn.height / 2) - (firstName.top + firstName.height / 2)) : 999;
+      return {visibleCols: ths.length, maxThDelta, actionDelta};
+    });
+    assert.equal(jobgridCheck.visibleCols, 3, `B14: ${vp.width}px compact jobgrid must show 3 aligned columns`);
+    assert.ok(jobgridCheck.maxThDelta <= 4, `B14: ${vp.width}px compact jobgrid headers wrapped (delta=${jobgridCheck.maxThDelta})`);
+    assert.ok(jobgridCheck.actionDelta <= 12, `B14: ${vp.width}px compact jobgrid action button dropped row (delta=${jobgridCheck.actionDelta})`);
+  }
 });
