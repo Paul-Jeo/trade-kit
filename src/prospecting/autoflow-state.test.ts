@@ -11,9 +11,14 @@ import {
   buildSendConfirmKey,
   buildStructuredSearchQuery,
   deriveAutoFlowStepProgress,
+  evaluateAutoFlowDraftEligibility,
   evaluateAutoFlowSendControls,
+  hasDraftVersionConflict,
+  isSameDraftBuffer,
+  resolveAutoFlowBatchScope,
   resolveBatchIdWithFallback,
   selectAutoFlowBatchLeads,
+  selectAutoFlowScopedLeads,
 } from './autoflow-state.ts';
 import {buildNineOutreachGates, buildProspectBiView} from './prospect-bi-view.ts';
 
@@ -328,4 +333,126 @@ test('B13 buildStructuredSearchQuery blocks empty product and avoids duplicating
     buildStructuredSearchQuery({product: '包装设备 越南', customerType: '', market: ''}),
     '包装设备 越南',
   );
+});
+
+test('R2-1 resolveAutoFlowBatchScope & selectAutoFlowScopedLeads never leak other batches while pending or on initial workspace error', () => {
+  const leadB = makeLead('lead-b', {sourceBatchId: 'batch-b'});
+  const batches = [makeBatch('batch-a'), makeBatch('batch-b')];
+
+  const pending = resolveAutoFlowBatchScope({
+    requestedBatchId: 'batch-a',
+    batches: [],
+    workspaceLoadedOnce: false,
+    workspaceLoading: true,
+    workspaceError: '',
+    allowAll: false,
+  });
+  assert.equal(pending.kind, 'pending');
+  assert.deepEqual(selectAutoFlowScopedLeads([leadB], pending), []);
+
+  const errScope = resolveAutoFlowBatchScope({
+    requestedBatchId: 'batch-a',
+    batches: [],
+    workspaceLoadedOnce: false,
+    workspaceLoading: false,
+    workspaceError: '工作区加载失败',
+    allowAll: false,
+  });
+  assert.equal(errScope.kind, 'error');
+  assert.deepEqual(selectAutoFlowScopedLeads([leadB], errScope), []);
+
+  const resolvedA = resolveAutoFlowBatchScope({
+    requestedBatchId: 'batch-a',
+    batches,
+    workspaceLoadedOnce: true,
+    workspaceLoading: false,
+    workspaceError: '',
+    allowAll: false,
+  });
+  assert.deepEqual(resolvedA, {kind: 'batch', batchId: 'batch-a'});
+  assert.deepEqual(selectAutoFlowScopedLeads([leadB], resolvedA), []);
+});
+
+test('R2-2 evaluateAutoFlowDraftEligibility allows drafting from scratch (including missing email) while blocking sending/DNC/unloaded', () => {
+  const verifiedLead = makeLead('lead-new', {sourceBatchId: 'batch-b'});
+  const noEmailLead = makeLead('lead-no-email', {sourceBatchId: 'batch-b', email: ''});
+  const dncLead = makeLead('lead-dnc', {sourceBatchId: 'batch-b', dnc: true});
+  const sendingDraft = makeDraft(verifiedLead, {status: 'sending', pendingSendOpId: 'op-1'});
+
+  // Outreach loaded + draft === null -> eligible to draft and batch-generate
+  const fresh = evaluateAutoFlowDraftEligibility({
+    lead: verifiedLead,
+    draft: null,
+    outreachLoaded: true,
+    outreachError: '',
+    biRefreshing: false,
+  });
+  assert.equal(fresh.canDraftOrEdit, true);
+  assert.equal(fresh.canBatchGenerate, true);
+
+  // Missing email + draft === null -> still allowed to draft internal draft
+  const missingEmail = evaluateAutoFlowDraftEligibility({
+    lead: noEmailLead,
+    draft: null,
+    outreachLoaded: true,
+    outreachError: '',
+    biRefreshing: false,
+  });
+  assert.equal(missingEmail.canDraftOrEdit, true);
+  assert.equal(missingEmail.canBatchGenerate, true);
+
+  // Outreach not yet loaded or failed -> locked
+  const unloaded = evaluateAutoFlowDraftEligibility({
+    lead: verifiedLead,
+    draft: null,
+    outreachLoaded: false,
+    outreachError: '',
+    biRefreshing: false,
+  });
+  assert.equal(unloaded.canDraftOrEdit, false);
+
+  const errored = evaluateAutoFlowDraftEligibility({
+    lead: verifiedLead,
+    draft: null,
+    outreachLoaded: true,
+    outreachError: '500',
+    biRefreshing: false,
+  });
+  assert.equal(errored.canDraftOrEdit, false);
+
+  // DNC & sending lock -> locked
+  const dncRes = evaluateAutoFlowDraftEligibility({
+    lead: dncLead,
+    draft: null,
+    outreachLoaded: true,
+    outreachError: '',
+    biRefreshing: false,
+  });
+  assert.equal(dncRes.canDraftOrEdit, false);
+
+  const sendingRes = evaluateAutoFlowDraftEligibility({
+    lead: verifiedLead,
+    draft: sendingDraft,
+    outreachLoaded: true,
+    outreachError: '',
+    biRefreshing: false,
+  });
+  assert.equal(sendingRes.canDraftOrEdit, false);
+  assert.equal(sendingRes.isPendingReceiptLock, true);
+});
+
+test('R2-4 hasDraftVersionConflict and isSameDraftBuffer detect remote upgrades and guard snapshot clearing', () => {
+  const buf = {
+    baseVersion: 1,
+    recipientName: 'Mr. Minh',
+    recipientEmail: 'buyer@example.com',
+    editedSubject: 'KEEP_ME',
+    editedBody: 'Body',
+  };
+  assert.equal(hasDraftVersionConflict(buf, {version: 1}), false);
+  assert.equal(hasDraftVersionConflict(buf, {version: 2}), true);
+  assert.equal(hasDraftVersionConflict(undefined, {version: 2}), false);
+
+  assert.equal(isSameDraftBuffer(buf, {...buf}), true);
+  assert.equal(isSameDraftBuffer(buf, {...buf, editedSubject: 'LATER_LOCAL_EDIT'}), false);
 });

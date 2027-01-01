@@ -147,7 +147,8 @@
   min-height: 32px; padding: 0 2px; width: 100%; background: transparent; color: var(--ink); font-size: var(--fs-12);
 }
 .pr-stats button { cursor: pointer; transition: background-color var(--t-quick) linear; }
-.pr-stats button:hover { background: var(--surface-hover); }
+.pr-stats button:hover:not(:disabled) { background: var(--surface-hover); }
+.pr-stats button:disabled { opacity: 0.6; cursor: not-allowed; }
 
 .pr-todos { flex: 1; display: grid; }
 .pr-act {
@@ -252,9 +253,10 @@
 .pr-action-bar .pr-subline { flex: 1 1 200px; }
 .pr-toolbar { display: flex; align-items: center; gap: 6px 10px; flex-wrap: wrap; }
 .pr-flow-list { display: flex; flex-direction: column; }
-.pr-flow-item { padding: 12px 0; border-top: 1px solid var(--sep); display: flex; flex-direction: column; gap: 10px; }
+.pr-flow-item { padding: 12px 0; border-top: 1px solid var(--sep); display: flex; flex-direction: column; gap: 10px; min-width: 0; max-width: 100%; }
 .pr-flow-item:first-child { border-top: 0; padding-top: 4px; }
-.pr-flow-item-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.pr-flow-item-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; flex-wrap: wrap; min-width: 0; max-width: 100%; }
+.pr-flow-item-head > .pr-label { flex: 1 1 200px; min-width: 0; max-width: 100%; }
 .pr-dim-inline { display: flex; align-items: center; gap: 8px 14px; flex-wrap: wrap; }
 .pr-ev-inline-box {
   padding: 12px; border-radius: var(--r-md); background: var(--bg); border: 1px solid var(--sep);
@@ -280,8 +282,9 @@
 .pr-body-preview {
   padding: 8px 10px; border-radius: var(--r-sm); background: var(--bg); border: 1px solid var(--sep);
   font-size: var(--fs-12); display: flex; flex-direction: column; gap: 4px; max-height: 150px;
-  overflow-y: auto; overscroll-behavior: contain; min-width: 0;
+  overflow-y: auto; overscroll-behavior: contain; min-width: 0; max-width: 100%;
 }
+.pr-preview-head { display: flex; flex-direction: column; gap: 3px; min-width: 0; max-width: 100%; }
 
 .pr-dl { margin: 0; padding: 0; }
 .pr-pair {
@@ -487,7 +490,7 @@
 .pr-col-country { width: 88px; }
 .pr-col-bucket { width: 118px; }
 .pr-col-summary { width: auto; }
-.pr-col-actions { width: 236px; }
+.pr-col-actions { width: 272px; }
 .pr-col-country-cell { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--ink-2); }
 .prospecting-leads-workspace.has-maps-drawer .pr-cand-table { table-layout: fixed; min-width: 720px; }
 .pr-cell-btn {
@@ -543,7 +546,7 @@
 .prospecting-cw-filters { padding: var(--sp-2) var(--sp-1); display: flex; flex-direction: column; gap: var(--sp-1); min-width: 0; }
 .prospecting-cw-filter-head { display: flex; align-items: center; justify-content: space-between; padding: 0 4px; font-size: var(--fs-12); font-weight: 600; color: var(--muted); }
 .prospecting-cw-quick-toggles { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
-.prospecting-cw-toggle-btn { height: var(--ctrl-h); padding: 0 8px; border: 1px solid var(--sep); border-radius: var(--r-sm); background: var(--surface); color: var(--ink-2); font-size: var(--fs-12); font-weight: 500; display: inline-flex; align-items: center; justify-content: center; gap: 4px; cursor: pointer; }
+.prospecting-cw-toggle-btn { height: var(--ctrl-h); padding: 0 10px; border: 1px solid var(--sep-strong); border-radius: 15px; background: var(--surface); color: var(--ink-2); font-size: var(--fs-12); font-weight: 500; display: inline-flex; align-items: center; justify-content: center; gap: 4px; cursor: pointer; }
 .prospecting-cw-toggle-btn:hover { background: var(--surface-hover); color: var(--ink); border-color: var(--sep-strong); }
 .prospecting-cw-toggle-btn.is-active { border-color: var(--brand); background: var(--brand-soft); color: var(--brand-hover); font-weight: 600; }
 .prospecting-cw-select-field { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
@@ -688,6 +691,7 @@
 .prospecting-mailbox-pill.is-warn { border-color: var(--warn); color: var(--warn); background: var(--warn-soft); }
 .prospecting-batch-send-bar { padding: 8px 12px; border-bottom: 1px solid var(--sep); background: var(--surface-2); display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
 .prospecting-batch-check { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--ink-2); cursor: pointer; }
+.prospecting-batch-check input { width: 15px; height: 15px; flex: 0 0 15px; margin: 0; accent-color: var(--brand); cursor: pointer; }
 .prospecting-queue-item-row { display: flex; align-items: stretch; border-bottom: 1px solid var(--sep); min-width: 0; }
 .prospecting-queue-item-row .prospecting-report-item { flex: 1 1 auto; border-bottom: 0; }
 .prospecting-queue-checkbox { width: 15px; height: 15px; flex: 0 0 15px; margin: 12px 0 12px 10px; align-self: flex-start; cursor: pointer; accent-color: var(--brand); }

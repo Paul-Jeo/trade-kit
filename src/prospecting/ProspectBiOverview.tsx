@@ -201,6 +201,7 @@ export function ProspectBiOverview({
 
   const {counts, funnel, trendDays, sourceBreakdown, batchRows} = view;
   const followupsUnavailable = Boolean(followupsError) || followupsQueue === null;
+  const bouncedUnavailable = followupsUnavailable && counts.bounced === 0;
   const followupsLoading = Boolean(biLoading) && followupsQueue === null && !followupsError;
   const maxFunnel = Math.max(1, funnel[0].count);
   const riverXs = [1, 168, 335, 502];
@@ -545,7 +546,15 @@ export function ProspectBiOverview({
               </span>
               <span className="prospecting-num">{counts.replied} 家</span>
             </button>
-            <button type="button" onClick={() => openMetricDrilldown('bounced')}>
+            <button
+              type="button"
+              data-bi-bounced="true"
+              disabled={bouncedUnavailable}
+              onClick={() => {
+                if (bouncedUnavailable) return;
+                openMetricDrilldown('bounced');
+              }}
+            >
               <span className="pr-tag">
                 <i className="pr-dot" style={{background: 'var(--warn)'}} aria-hidden="true"/>
                 退信

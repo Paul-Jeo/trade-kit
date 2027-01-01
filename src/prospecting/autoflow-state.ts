@@ -16,6 +16,45 @@ import type {BiBatchRow, NineGateEvaluation} from './prospect-bi-view.ts';
 
 export type AutoFlowStepIndex = 0 | 1 | 2 | 3 | 4;
 
+export type AutoFlowBatchScope =
+  | {kind: 'pending'; requestedBatchId: string | null}
+  | {kind: 'error'; requestedBatchId: string | null; message: string}
+  | {kind: 'batch'; batchId: string}
+  | {kind: 'all'};
+
+export function resolveAutoFlowBatchScope({
+  requestedBatchId,
+  batches,
+  workspaceLoadedOnce,
+  workspaceLoading,
+  workspaceError,
+  allowAll,
+}: {
+  requestedBatchId: string | null;
+  batches: readonly Pick<ProspectBatchSummary, 'id'>[];
+  workspaceLoadedOnce: boolean;
+  workspaceLoading: boolean;
+  workspaceError: string;
+  allowAll: boolean;
+}): AutoFlowBatchScope {
+  if (!workspaceLoadedOnce) {
+    if (workspaceError) {
+      return {kind: 'error', requestedBatchId, message: workspaceError};
+    }
+    return {kind: 'pending', requestedBatchId};
+  }
+  if (workspaceLoading && requestedBatchId && !batches.some(b => b.id === requestedBatchId)) {
+    return {kind: 'pending', requestedBatchId};
+  }
+  if (requestedBatchId && batches.some(b => b.id === requestedBatchId)) {
+    return {kind: 'batch', batchId: requestedBatchId};
+  }
+  if (allowAll || batches.length === 0) {
+    return {kind: 'all'};
+  }
+  return {kind: 'batch', batchId: batches[0].id};
+}
+
 /**
  * Strictly select deduplicated active leads belonging to batchId.
  * Never falls back to other batches' leads when a specific batch has 0 matching leads.
@@ -34,6 +73,132 @@ export function selectAutoFlowBatchLeads(
     out.push(lead);
   }
   return out;
+}
+
+export function selectAutoFlowScopedLeads(
+  leads: readonly LeadSummary[],
+  scope: AutoFlowBatchScope,
+): LeadSummary[] {
+  if (scope.kind === 'pending' || scope.kind === 'error') return [];
+  if (scope.kind === 'batch') return selectAutoFlowBatchLeads(leads, scope.batchId);
+  return selectAutoFlowBatchLeads(leads, null);
+}
+
+export interface AutoFlowDraftEligibility {
+  canDraftOrEdit: boolean;
+  canBatchGenerate: boolean;
+  isPendingReceiptLock: boolean;
+  isTerminalSent: boolean;
+  reason: string | null;
+}
+
+export function evaluateAutoFlowDraftEligibility({
+  lead,
+  draft,
+  outreachLoaded,
+  outreachError,
+  biRefreshing,
+  bounced = false,
+  unsubscribedOrRefused = false,
+}: {
+  lead: LeadSummary;
+  draft: ProspectOutreachDraft | null;
+  outreachLoaded: boolean;
+  outreachError: string;
+  biRefreshing: boolean;
+  bounced?: boolean;
+  unsubscribedOrRefused?: boolean;
+}): AutoFlowDraftEligibility {
+  const isTerminalSent = isOutreachDraftTerminal(draft?.status);
+  const isPendingReceiptLock = Boolean(
+    draft && !isTerminalSent && (draft.status === 'sending' || Boolean(draft.pendingSendOpId)),
+  );
+  if (!outreachLoaded || Boolean(outreachError) || biRefreshing) {
+    return {
+      canDraftOrEdit: false,
+      canBatchGenerate: false,
+      isPendingReceiptLock,
+      isTerminalSent,
+      reason: outreachError || '正在同步开发信状态…',
+    };
+  }
+  if (lead.dnc) {
+    return {
+      canDraftOrEdit: false,
+      canBatchGenerate: false,
+      isPendingReceiptLock,
+      isTerminalSent,
+      reason: '已永久禁联',
+    };
+  }
+  if (draft !== null) {
+    const readOnly = isOutreachDraftReadOnly(draft, true);
+    return {
+      canDraftOrEdit: !readOnly,
+      canBatchGenerate: !readOnly,
+      isPendingReceiptLock,
+      isTerminalSent,
+      reason: isTerminalSent
+        ? '已发送'
+        : isPendingReceiptLock
+          ? '待核对回执'
+          : null,
+    };
+  }
+  if (bounced) {
+    return {
+      canDraftOrEdit: false,
+      canBatchGenerate: false,
+      isPendingReceiptLock: false,
+      isTerminalSent: false,
+      reason: '存在硬退信记录',
+    };
+  }
+  if (unsubscribedOrRefused) {
+    return {
+      canDraftOrEdit: false,
+      canBatchGenerate: false,
+      isPendingReceiptLock: false,
+      isTerminalSent: false,
+      reason: '已退订或拒联',
+    };
+  }
+  return {
+    canDraftOrEdit: true,
+    canBatchGenerate: true,
+    isPendingReceiptLock: false,
+    isTerminalSent: false,
+    reason: null,
+  };
+}
+
+export interface AutoFlowDraftBufferSnapshot {
+  baseVersion: number | null;
+  recipientName: string;
+  recipientEmail: string;
+  editedSubject: string;
+  editedBody: string;
+}
+
+export function hasDraftVersionConflict(
+  buffer: AutoFlowDraftBufferSnapshot | undefined,
+  remoteDraft: Pick<ProspectOutreachDraft, 'version'> | null,
+): boolean {
+  if (!buffer || !remoteDraft) return false;
+  return buffer.baseVersion !== remoteDraft.version;
+}
+
+export function isSameDraftBuffer(
+  a: AutoFlowDraftBufferSnapshot | undefined,
+  b: AutoFlowDraftBufferSnapshot,
+): boolean {
+  if (!a) return false;
+  return (
+    a.recipientName === b.recipientName &&
+    a.recipientEmail === b.recipientEmail &&
+    a.editedSubject === b.editedSubject &&
+    a.editedBody === b.editedBody
+  );
 }
 
 export function buildSendConfirmKey({

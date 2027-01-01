@@ -79,8 +79,9 @@ export function ProspectingPage() {
   const [analyticsError, setAnalyticsError] = useState('');
   const [biLoadedOnce, setBiLoadedOnce] = useState(false);
 
-  const [selectedBatchId, setSelectedBatchId] = useState<string | null>(() =>
-    new URLSearchParams(location.search).get('batch'),
+  const requestedBatchId = useMemo(
+    () => new URLSearchParams(location.search).get('batch')?.trim() || null,
+    [location.search],
   );
   const [newTaskOpen, setNewTaskOpen] = useState(false);
   const [newTaskPrefill, setNewTaskPrefill] = useState('');
@@ -256,7 +257,6 @@ export function ProspectingPage() {
 
   const handleSelectBatchId = useCallback(
     (nextId: string | null, opts?: {replace?: boolean}) => {
-      setSelectedBatchId(nextId);
       const params = new URLSearchParams(location.search);
       if (nextId) params.set('batch', nextId);
       else params.delete('batch');
@@ -307,7 +307,6 @@ export function ProspectingPage() {
 
   const handleJumpToFlow = useCallback(
     (batchId: string) => {
-      setSelectedBatchId(batchId);
       navigate(`${prospectingTabPath('flow')}?batch=${encodeURIComponent(batchId)}`);
     },
     [navigate],
@@ -364,13 +363,6 @@ export function ProspectingPage() {
 
   useEffect(() => {
     const params = new URLSearchParams(location.search);
-    const queryBatch = params.get('batch');
-    if (queryBatch !== null) {
-      setSelectedBatchId(queryBatch || null);
-    } else if (activeTab === 'overview') {
-      setSelectedBatchId(null);
-    }
-
     const queryLead = params.get('lead');
     if (!queryLead) {
       lastQueryLeadKeyRef.current = '';
@@ -389,8 +381,8 @@ export function ProspectingPage() {
   }, [activeTab, location.search]);
 
   const batchResolution = useMemo(
-    () => resolveBatchIdWithFallback(selectedBatchId, batches, activeTab === 'overview'),
-    [selectedBatchId, batches, activeTab],
+    () => resolveBatchIdWithFallback(requestedBatchId, batches, activeTab === 'overview'),
+    [requestedBatchId, batches, activeTab],
   );
   const effectiveActiveBatchId = batchResolution.effectiveId;
 
@@ -604,6 +596,8 @@ export function ProspectingPage() {
               analytics={biAnalytics}
               mailbox={mailbox}
               activeBatchId={effectiveActiveBatchId}
+              requestedBatchId={requestedBatchId}
+              workspaceLoadedOnce={workspaceLoadedOnce}
               loading={loading || biLoading}
               workspaceLoading={loading}
               workspaceError={error}
@@ -676,7 +670,6 @@ export function ProspectingPage() {
           }}
           onCreated={(batch, openMaps, allCreated) => {
             for (const item of allCreated ?? [batch]) handleBatchSummaryUpsert(item);
-            setSelectedBatchId(batch.id);
             setNewTaskOpen(false);
             setNewTaskSourceMode(undefined);
             setNewTaskPreserveQuery(false);

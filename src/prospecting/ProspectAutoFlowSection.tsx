@@ -19,7 +19,9 @@ import {Btn, Empty} from '../shared/ui';
 import {readableError} from '../shared/ui-errors';
 import {
   deriveAutoFlowStepProgress,
-  selectAutoFlowBatchLeads,
+  isSameDraftBuffer,
+  resolveAutoFlowBatchScope,
+  selectAutoFlowScopedLeads,
   type AutoFlowStepIndex,
 } from './autoflow-state';
 import {ConvertCrmModal} from './ConvertCrmModal';
@@ -62,6 +64,8 @@ export function ProspectAutoFlowSection({
   analytics,
   mailbox,
   activeBatchId,
+  requestedBatchId = null,
+  workspaceLoadedOnce = true,
   loading,
   workspaceLoading = false,
   workspaceError = '',
@@ -87,6 +91,8 @@ export function ProspectAutoFlowSection({
   analytics: ProspectAnalyticsSummary | null;
   mailbox: ProspectMailbox | null;
   activeBatchId: string | null;
+  requestedBatchId?: string | null;
+  workspaceLoadedOnce?: boolean;
   loading: boolean;
   workspaceLoading?: boolean;
   workspaceError?: string;
@@ -124,18 +130,31 @@ export function ProspectAutoFlowSection({
     seededWithData: false,
   });
 
-  const currentBatch = useMemo(
-    () => batches.find(b => b.id === activeBatchId) ?? batches[0] ?? null,
-    [batches, activeBatchId],
+  const batchScope = useMemo(
+    () =>
+      resolveAutoFlowBatchScope({
+        requestedBatchId: requestedBatchId ?? activeBatchId,
+        batches,
+        workspaceLoadedOnce,
+        workspaceLoading,
+        workspaceError,
+        allowAll: false,
+      }),
+    [requestedBatchId, activeBatchId, batches, workspaceLoadedOnce, workspaceLoading, workspaceError],
   );
-  const currentBatchId = currentBatch?.id ?? null;
+
+  const currentBatch = useMemo(() => {
+    if (batchScope.kind !== 'batch') return null;
+    return batches.find(b => b.id === batchScope.batchId) ?? null;
+  }, [batches, batchScope]);
+  const currentBatchId = batchScope.kind === 'batch' ? batchScope.batchId : null;
   const batchDetail = currentBatchId ? (batchDetailMap[currentBatchId] ?? null) : null;
   const batchLoading = Boolean(currentBatchId && batchLoadingId === currentBatchId);
   const batchDetailError = currentBatchId ? (batchDetailErrorById[currentBatchId] ?? '') : '';
 
   const batchLeads = useMemo(
-    () => selectAutoFlowBatchLeads(leads, currentBatchId),
-    [leads, currentBatchId],
+    () => selectAutoFlowScopedLeads(leads, batchScope),
+    [leads, batchScope],
   );
 
   const draftByLeadId = useMemo(() => {
@@ -222,9 +241,16 @@ export function ProspectAutoFlowSection({
     [currentBatchRow, batchLeads, draftByLeadId, logs, analytics],
   );
 
-  const dataReady = biLoadedOnce && !biRefreshing;
+  const dataReady =
+    workspaceLoadedOnce &&
+    biLoadedOnce &&
+    !workspaceLoading &&
+    !biRefreshing &&
+    batchScope.kind !== 'pending' &&
+    batchScope.kind !== 'error';
 
   useEffect(() => {
+    if (batchScope.kind === 'pending' || batchScope.kind === 'error') return;
     const prev = stepInitRef.current;
     const batchChanged = prev.batchId !== currentBatchId;
     if (batchChanged) {
@@ -240,7 +266,7 @@ export function ProspectAutoFlowSection({
       stepInitRef.current = {...prev, seededWithData: true};
       setStep(progress.initialStep);
     }
-  }, [currentBatchId, progress.initialStep, dataReady]);
+  }, [batchScope.kind, currentBatchId, progress.initialStep, dataReady]);
 
   function selectStep(next: AutoFlowStepIndex) {
     stepInitRef.current = {...stepInitRef.current, userPicked: true};
@@ -362,6 +388,27 @@ export function ProspectAutoFlowSection({
     } finally {
       setBusyId(null);
     }
+  }
+
+  if (batchScope.kind === 'pending') {
+    return (
+      <div className="pr-box pr-waiting" role="status" data-autoflow-scope="pending">
+        正在确认当前搜客任务范围，请稍候…
+      </div>
+    );
+  }
+
+  if (batchScope.kind === 'error') {
+    return (
+      <section className="pr-box" aria-label="自动流工作区加载失败" data-autoflow-scope="error">
+        <div className="prospecting-banner is-danger" role="alert">
+          <span>
+            无法确认当前搜客任务范围（{batchScope.message}），为防止误操作其他批次企业已暂停自动流，请重试。
+          </span>
+          <Btn quiet className="prospecting-sm-btn" onClick={onRefreshAll}>重试</Btn>
+        </div>
+      </section>
+    );
   }
 
   if (loading && batches.length === 0 && leads.length === 0) {
@@ -739,15 +786,23 @@ export function ProspectAutoFlowSection({
           batchId={currentBatchId}
           batchLeads={batchLeads}
           draftByLeadId={draftByLeadId}
+          outreachLoaded={biLoadedOnce}
+          outreachError={outreachError}
+          biRefreshing={biRefreshing}
+          bouncedLeadIds={bouncedLeadIds}
+          unsubscribedLeadIds={unsubscribedLeadIds}
           unsavedDrafts={unsavedDrafts}
-          onChangeUnsavedDraft={(key, buf) =>
-            setUnsavedDrafts(prev => ({...prev, [key]: buf}))
+          onChangeUnsavedDraft={(leadId, buf) =>
+            setUnsavedDrafts(prev => ({...prev, [leadId]: buf}))
           }
-          onClearUnsavedDraft={key =>
+          onClearUnsavedDraft={(leadId, expectedSnapshot) =>
             setUnsavedDrafts(prev => {
-              if (!(key in prev)) return prev;
+              if (!(leadId in prev)) return prev;
+              if (expectedSnapshot && !isSameDraftBuffer(prev[leadId], expectedSnapshot)) {
+                return prev;
+              }
               const next = {...prev};
-              delete next[key];
+              delete next[leadId];
               return next;
             })
           }

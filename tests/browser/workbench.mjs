@@ -10114,3 +10114,328 @@ test('Prospecting Astra Ultra B01-B17 regressions: empty-batch isolation, versio
     assert.ok(jobgridCheck.actionDelta <= 12, `B14: ${vp.width}px compact jobgrid action button dropped row (delta=${jobgridCheck.actionDelta})`);
   }
 });
+
+test('Prospecting Astra Ultra R2 regressions (R2-1 to R2-6): pending/error scope isolation, draft-from-scratch, goBack batch reset, version-conflict & saving lock, bounced 500 disable, and 390px long-subject preview', async context => {
+  const nowIso = '2026-12-31T08:00:00.000Z';
+  const data = qaWorkspace();
+  const companyId = data.companies[0].id;
+  const batchAId = 'ba200001-1111-4111-8111-111111111111';
+  const batchBId = 'bb200002-2222-4222-8222-222222222222';
+  const leadFreshId = 'lb200001-1111-4111-8111-111111111111';
+  const leadNoEmailId = 'lb200002-2222-4222-8222-222222222222';
+  const leadSendingId = 'lb200003-3333-4333-8333-333333333333';
+
+  const longSubject96 = 'PrecisionHydraulicValveAssemblyDistributorInquiryForSoutheastAsiaIndustrialSupplyChainPartners96';
+  assert.equal(longSubject96.length, 96);
+
+  const batches = [
+    {
+      id: batchAId,
+      query: '空批次任务 A',
+      sourceMode: 'public_web',
+      effectiveSource: 'public_web',
+      fallbackReason: null,
+      rawHitCount: 0,
+      counts: {new_company: 0, known_new_evidence: 0, unchanged: 0, duplicate: 0, excluded: 0, pending_review: 0, error: 0},
+      mapsUrl: null,
+      createdAt: '2026-12-29T09:00:00.000Z',
+    },
+    {
+      id: batchBId,
+      query: '德国液压阀 B',
+      sourceMode: 'public_web',
+      effectiveSource: 'public_web',
+      fallbackReason: null,
+      rawHitCount: 2,
+      counts: {new_company: 2, known_new_evidence: 0, unchanged: 0, duplicate: 0, excluded: 0, pending_review: 0, error: 0},
+      mapsUrl: null,
+      createdAt: '2026-12-28T09:00:00.000Z',
+    },
+  ];
+
+  const leadFresh = {
+    id: leadFreshId, companyName: 'Munich Fresh Valve GmbH', domain: 'munichfresh.de', email: 'buy@munichfresh.de',
+    country: '德国', sourceBatchId: batchBId, sourceTypes: ['public_web'], crmCustomerId: null,
+    linkedCrmCustomerId: null, linkedCrm: null, convertedAt: null, dossierUpdatedAt: nowIso,
+    status: 'active', dnc: false, hasContacted: false, outreachStatus: null,
+    dimensions: {company_identity: 'verified', product_fit: 'verified', direct_import_signal: 'verified', contact_channel: 'verified'},
+    outreachEligibility: {eligible: true, reason: null},
+  };
+  const leadNoEmail = {
+    id: leadNoEmailId, companyName: 'Dresden NoEmail GmbH', domain: 'dresdennoemail.de', email: '',
+    country: '德国', sourceBatchId: batchBId, sourceTypes: ['public_web'], crmCustomerId: null,
+    linkedCrmCustomerId: null, linkedCrm: null, convertedAt: null, dossierUpdatedAt: nowIso,
+    status: 'active', dnc: false, hasContacted: false, outreachStatus: null,
+    dimensions: {company_identity: 'verified', product_fit: 'verified', direct_import_signal: 'verified', contact_channel: 'not_found'},
+    outreachEligibility: {eligible: false, reason: '联系方式未查到'},
+  };
+  const leadSending = {
+    id: leadSendingId, companyName: 'Stuttgart Sending AG', domain: 'stuttgartsending.de', email: 'ops@stuttgartsending.de',
+    country: '德国', sourceBatchId: batchBId, sourceTypes: ['public_web'], crmCustomerId: null,
+    linkedCrmCustomerId: null, linkedCrm: null, convertedAt: null, dossierUpdatedAt: nowIso,
+    status: 'active', dnc: false, hasContacted: false, outreachStatus: 'sending',
+    dimensions: {company_identity: 'verified', product_fit: 'verified', direct_import_signal: 'verified', contact_channel: 'verified'},
+    outreachEligibility: {eligible: true, reason: null},
+  };
+
+  const allPassedGates = [
+    {code: 'dnc', status: 'passed', reason: '未命中禁联名单'},
+    {code: 'historical_bounce', status: 'passed', reason: '无硬退信记录'},
+    {code: 'unsubscribed_or_refused', status: 'passed', reason: '无退订或拒联记录'},
+    {code: 'sender_company_mismatch', status: 'passed', reason: '发件公司有效且一致'},
+    {code: 'dossier_not_eligible', status: 'passed', reason: '背调四维均已核实'},
+    {code: 'evidence_revoked', status: 'passed', reason: '无关键证据撤销记录'},
+    {code: 'over_commitment', status: 'passed', reason: '未发现越权承诺'},
+    {code: 'unresolved_placeholder', status: 'passed', reason: '主题与正文齐备'},
+    {code: 'missing_recipient_or_email', status: 'passed', reason: '收件人和邮箱已核对'},
+  ];
+
+  const draftSending = {
+    id: 'draft-r2-sending', leadId: leadSendingId, senderCompanyId: companyId, recipientName: 'Herr Klein', recipientEmail: 'ops@stuttgartsending.de',
+    modelSubject: 'Valve Quote', modelBody: 'Sending body', editedSubject: 'Valve Quote', editedBody: 'Sending body',
+    status: 'sending', pendingSendOpId: 'op-r2-sending-1', senderEmail: 'sales@company.test', mailChannel: 'gmail',
+    providerMessageId: null, providerThreadId: null, sentAt: null, sendError: null, invalidatedReason: null,
+    version: 1, createdAt: nowIso, updatedAt: nowIso, lead: leadSending, gates: allPassedGates,
+  };
+
+  let draftsList = [draftSending];
+  let workspaceMode = 'delay'; // 'delay' | 'error' | 'ok'
+  let releaseWorkspace = null;
+  let holdSaveDraft = false;
+  let releaseSaveDraft = null;
+  let failFollowups = true;
+  let failAnalytics = false;
+  let analyticsBounced = [];
+  const savedRequests = [];
+
+  const page = await browser.newPage({viewport: {width: 1440, height: 900}});
+  const errors = [];
+  context.after(async () => {
+    await page.close();
+    assert.deepEqual(errors, []);
+  });
+  page.setDefaultTimeout(6000);
+  page.on('pageerror', err => errors.push(err.message));
+  await page.addInitScript(id => localStorage.setItem('trade-kit-current-company', id), companyId);
+
+  await page.route('**/*', async route => {
+    const req = route.request();
+    const {pathname} = new URL(req.url());
+    if (req.isNavigationRequest()) return route.fulfill({path: 'dist/index.html'});
+    if (pathname.startsWith('/assets/')) return route.fulfill({path: join('dist/assets', basename(pathname))});
+    if (pathname === '/favicon.ico' || pathname === '/favicon.svg') return route.fulfill({status: 204});
+    if (pathname === '/api/session') return route.fulfill({json: {configured: true, openAccess: false, standalone: false, user: {id: 'qa', role: 'admin', name: '测试员'}}});
+    if (pathname === '/api/state' && req.method() === 'GET') return route.fulfill({json: {revision: 1, data}});
+    if (pathname === '/api/bots/me') return route.fulfill({json: {pendingReviewCount: 0, policy: {enabled: false}, activeRun: null, killSwitch: {disabled: false, reason: ''}}});
+    if (pathname === '/api/bots/workspace') return route.fulfill({json: {bots: [], chats: [], automations: []}});
+    if (pathname === '/api/bots/chats/by-scope') return route.fulfill({json: {chat: null, messages: []}});
+    if (pathname === '/api/crm/snapshot') return route.fulfill({json: makeBrowserCrmSnapshot([])});
+    if (pathname === '/api/prospecting/workspace') {
+      if (workspaceMode === 'delay') {
+        await new Promise(resolve => { releaseWorkspace = resolve; });
+      }
+      if (workspaceMode === 'error') {
+        return route.fulfill({status: 500, json: {error: 'workspace temporarily down'}});
+      }
+      return route.fulfill({json: {permissions: {canResearch: true, canProspect: true}, reports: [], batches, mailbox: null, mailboxError: null}});
+    }
+    if (pathname === '/api/prospecting/leads') return route.fulfill({json: [leadFresh, leadNoEmail, leadSending]});
+    if (pathname === '/api/prospecting/outreach') return route.fulfill({json: draftsList});
+    if (pathname === '/api/prospecting/followups') {
+      if (failFollowups) return route.fulfill({status: 500, json: {error: 'followups down'}});
+      return route.fulfill({json: {followups: [], logs: []}});
+    }
+    if (pathname === '/api/prospecting/analytics') {
+      if (failAnalytics) return route.fulfill({status: 500, json: {error: 'analytics down'}});
+      return route.fulfill({json: {totalLeads: 3, draftCount: draftsList.length, sentCount: 0, unbouncedCount: 0, repliedCount: 0, bouncedCount: analyticsBounced.length, unsubscribedCount: 0, replyRate: 0, repliedLeads: [], bouncedLeads: analyticsBounced, recentLogs: []}});
+    }
+    if (pathname === `/api/prospecting/batches/${batchAId}`) return route.fulfill({json: {...batches[0], hits: []}});
+    if (pathname === `/api/prospecting/batches/${batchBId}`) return route.fulfill({json: {...batches[1], hits: []}});
+    const saveMatch = pathname.match(/^\/api\/prospecting\/leads\/([^/]+)\/outreach\/draft$/);
+    if (saveMatch && req.method() === 'POST') {
+      const leadId = saveMatch[1];
+      const body = req.postDataJSON();
+      savedRequests.push({leadId, body});
+      if (holdSaveDraft) {
+        await new Promise(resolve => { releaseSaveDraft = resolve; });
+      }
+      const leadObj = [leadFresh, leadNoEmail, leadSending].find(l => l.id === leadId) || leadFresh;
+      const prev = draftsList.find(d => d.leadId === leadId);
+      const nextDraft = {
+        id: prev?.id ?? `draft-${leadId}`,
+        leadId,
+        senderCompanyId: companyId,
+        recipientName: body.recipientName ?? '',
+        recipientEmail: body.recipientEmail ?? '',
+        modelSubject: prev?.modelSubject ?? body.editedSubject ?? '',
+        modelBody: prev?.modelBody ?? body.editedBody ?? '',
+        editedSubject: body.editedSubject ?? '',
+        editedBody: body.editedBody ?? '',
+        status: 'internal_draft',
+        senderEmail: '',
+        mailChannel: '',
+        providerMessageId: null,
+        providerThreadId: null,
+        sentAt: null,
+        sendError: null,
+        invalidatedReason: null,
+        version: (prev?.version ?? 0) + 1,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+        lead: leadObj,
+        gates: allPassedGates,
+      };
+      draftsList = [...draftsList.filter(d => d.leadId !== leadId), nextDraft];
+      return route.fulfill({json: nextDraft});
+    }
+    errors.push(`unexpected route: ${req.method()} ${pathname}`);
+    return route.fulfill({status: 404, json: {error: 'unexpected'}});
+  });
+
+  // R2-1a: Delayed workspace on /prospecting/flow?batch=A must stay in pending scope with 0 Batch B leads & 0 write actions
+  await page.goto(`https://vela.test/prospecting/flow?batch=${batchAId}`);
+  await page.locator('[data-autoflow-scope="pending"]').waitFor();
+  assert.equal(await page.getByText('Munich Fresh Valve GmbH').count(), 0, 'R2-1: pending workspace must never leak Batch B leads');
+  assert.equal(await page.getByRole('button', {name: '通过门禁并定稿'}).count(), 0);
+  // Release workspace -> resolves to empty Batch A with 0 Batch B cards
+  workspaceMode = 'ok';
+  releaseWorkspace();
+  await page.locator('[data-autoflow-workspace="true"]').waitFor();
+  await page.locator('[data-flow-step="4"]').click();
+  assert.equal(await page.getByText('Munich Fresh Valve GmbH').count(), 0, 'R2-1: resolved empty Batch A must have 0 Batch B leads');
+
+  // R2-1b: Initial workspace 500 on /prospecting/flow?batch=A must show error scope + Retry (0 Batch B leads), then recover on Retry
+  workspaceMode = 'error';
+  await page.goto(`https://vela.test/prospecting/flow?batch=${batchAId}`);
+  await page.locator('[data-autoflow-scope="error"]').waitFor();
+  assert.equal(await page.getByText('Munich Fresh Valve GmbH').count(), 0, 'R2-1: workspace 500 must never leak Batch B leads');
+  assert.equal(await page.getByRole('button', {name: '通过门禁并定稿'}).count(), 0);
+  workspaceMode = 'ok';
+  await page.locator('[data-autoflow-scope="error"]').getByRole('button', {name: '重试'}).click();
+  await page.locator('[data-autoflow-workspace="true"]').waitFor();
+  assert.equal(await page.getByText('Munich Fresh Valve GmbH').count(), 0);
+
+  // R2-2: Step 3 allows drafting from scratch (verified lead AND missing-email lead) while keeping sending draft locked
+  await page.getByLabel('当前任务').selectOption(batchBId);
+  await page.waitForURL(new RegExp(`batch=${batchBId}`));
+  await page.locator('[data-flow-step="3"]').click();
+  const freshRow = page.locator(`[data-flow-draft-lead="${leadFreshId}"]`);
+  const noEmailRow = page.locator(`[data-flow-draft-lead="${leadNoEmailId}"]`);
+  const sendingRow = page.locator(`[data-flow-draft-lead="${leadSendingId}"]`);
+  await freshRow.waitFor();
+  assert.equal(await freshRow.locator('input[type="checkbox"]').isDisabled(), false, 'R2-2: fresh lead without draft must be selectable');
+  assert.equal(await freshRow.getByRole('button', {name: '起草开发信'}).isDisabled(), false, 'R2-2: fresh lead without draft must allow drafting');
+  assert.equal(await noEmailRow.locator('input[type="checkbox"]').isDisabled(), false, 'R2-2: missing-email lead without draft must be selectable');
+  assert.equal(await noEmailRow.getByRole('button', {name: '起草开发信'}).isDisabled(), false, 'R2-2: missing-email lead must allow saving internal draft');
+  assert.equal(await sendingRow.locator('input[type="checkbox"]').isDisabled(), true, 'R2-2: sending draft must stay read-only');
+  assert.equal(await sendingRow.getByRole('button', {name: '编辑草稿'}).isDisabled(), true, 'R2-2: sending draft edit button must stay disabled');
+
+  // Draft from scratch for missing-email lead -> saves internal draft cleanly
+  await noEmailRow.getByRole('button', {name: '起草开发信'}).click();
+  await noEmailRow.getByLabel('主题').fill('Internal Draft No Email');
+  await noEmailRow.getByLabel('正文').fill('Draft body without email');
+  await noEmailRow.getByRole('button', {name: '保存内部草稿'}).click();
+  await noEmailRow.getByRole('button', {name: '收起编辑器'}).click();
+  await noEmailRow.getByRole('button', {name: '编辑草稿'}).waitFor();
+  assert.equal(savedRequests.at(-1)?.leadId, leadNoEmailId);
+
+  // Draft from scratch for fresh lead -> creates v1 with 96-char spaceless subject for R2-4 & R2-6
+  await freshRow.getByRole('button', {name: '起草开发信'}).click();
+  await freshRow.getByLabel('主题').fill(longSubject96);
+  await freshRow.getByLabel('正文').fill('Initial body v1');
+  await freshRow.getByRole('button', {name: '保存内部草稿'}).click();
+  await freshRow.getByRole('button', {name: '对照模型初稿'}).waitFor();
+
+  // R2-4a: External version upgrade while local edits exist -> keeps KEEP_ME and shows version-conflict alert with 采纳新版
+  await freshRow.getByLabel('主题').fill('KEEP_ME');
+  draftsList = draftsList.map(d =>
+    d.leadId === leadFreshId ? {...d, version: d.version + 1, editedSubject: 'Remote Subject v2'} : d,
+  );
+  await page.getByRole('button', {name: '刷新'}).click();
+  await freshRow.locator(`[data-flow-draft-conflict="${leadFreshId}"]`).waitFor();
+  assert.equal(await freshRow.getByLabel('主题').inputValue(), 'KEEP_ME', 'R2-4: remote version upgrade must preserve local unsaved edit');
+  await freshRow.locator(`[data-flow-draft-conflict="${leadFreshId}"]`).getByRole('button', {name: '采纳新版'}).click();
+  assert.equal(await freshRow.getByLabel('主题').inputValue(), 'Remote Subject v2', 'R2-4: 采纳新版 adopts remote subject');
+
+  // R2-4b: Delayed save locks editor inputs while in flight so edits cannot be silently dropped
+  await freshRow.getByLabel('主题').fill(longSubject96);
+  holdSaveDraft = true;
+  await freshRow.getByRole('button', {name: '保存内部草稿'}).click();
+  assert.equal(await freshRow.getByLabel('主题').isDisabled(), true, 'R2-4: subject input must be disabled while save is in flight');
+  assert.equal(await freshRow.getByLabel('正文').isDisabled(), true, 'R2-4: body textarea must be disabled while save is in flight');
+  holdSaveDraft = false;
+  releaseSaveDraft();
+  await page.locator(`[data-flow-draft-lead="${leadFreshId}"] button:has-text("保存内部草稿"):enabled`).waitFor();
+
+  // R2-6: 390x844 Step 4 preview with 96-char spaceless Latin subject -> 0 horizontal overflow on preview, head, pr-app, root
+  await page.locator('[data-flow-step="4"]').click();
+  await page.setViewportSize({width: 390, height: 844});
+  await page.waitForTimeout(80);
+  const r26Overflow = await page.evaluate(leadId => {
+    const card = document.querySelector(`[data-flow-send-lead="${leadId}"]`);
+    const head = card?.querySelector('.pr-flow-item-head');
+    const preview = card?.querySelector('[data-flow-body-preview]');
+    const app = document.querySelector('.pr-app');
+    return {
+      preview: preview ? preview.scrollWidth - preview.clientWidth : -1,
+      head: head ? head.scrollWidth - head.clientWidth : -1,
+      app: app ? app.scrollWidth - app.clientWidth : -1,
+      root: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+    };
+  }, leadFreshId);
+  assert.equal(r26Overflow.preview, 0, `R2-6: 390px preview overflow=${r26Overflow.preview}`);
+  assert.equal(r26Overflow.head, 0, `R2-6: 390px card head overflow=${r26Overflow.head}`);
+  assert.equal(r26Overflow.app, 0, `R2-6: 390px pr-app overflow=${r26Overflow.app}`);
+  assert.equal(r26Overflow.root, 0, `R2-6: 390px root overflow=${r26Overflow.root}`);
+
+  // R2-3: Browser goBack/goForward/reload consistency on /prospecting/leads and /prospecting/flow
+  await page.setViewportSize({width: 1440, height: 900});
+  await page.goto('https://vela.test/prospecting/leads');
+  await page.locator('.pr-batch-summary-card h2', {hasText: '空批次任务 A'}).waitFor();
+  assert.equal(await page.getByLabel('当前任务').inputValue(), batchAId);
+  await page.getByLabel('当前任务').selectOption(batchBId);
+  await page.waitForURL(new RegExp(`batch=${batchBId}`));
+  await page.locator('.pr-batch-summary-card h2', {hasText: '德国液压阀 B'}).waitFor();
+  await page.goBack();
+  await page.waitForURL(/^https:\/\/vela\.test\/prospecting\/leads$/);
+  await page.locator('.pr-batch-summary-card h2', {hasText: '空批次任务 A'}).waitFor();
+  assert.equal(await page.getByLabel('当前任务').inputValue(), batchAId, 'R2-3: goBack on /leads must reset select to default Batch A');
+  await page.reload();
+  await page.locator('.pr-batch-summary-card h2', {hasText: '空批次任务 A'}).waitFor();
+  assert.equal(await page.getByLabel('当前任务').inputValue(), batchAId);
+  await page.goForward();
+  await page.waitForURL(new RegExp(`batch=${batchBId}`));
+  await page.locator('.pr-batch-summary-card h2', {hasText: '德国液压阀 B'}).waitFor();
+
+  await page.goto('https://vela.test/prospecting/flow');
+  await page.locator('.pr-heading-wrap h2', {hasText: '空批次任务 A'}).waitFor();
+  await page.getByLabel('当前任务').selectOption(batchBId);
+  await page.waitForURL(new RegExp(`batch=${batchBId}`));
+  await page.locator('.pr-heading-wrap h2', {hasText: '德国液压阀 B'}).waitFor();
+  await page.goBack();
+  await page.waitForURL(/^https:\/\/vela\.test\/prospecting\/flow$/);
+  await page.locator('.pr-heading-wrap h2', {hasText: '空批次任务 A'}).waitFor();
+  assert.equal(await page.getByLabel('当前任务').inputValue(), batchAId, 'R2-3: goBack on /flow must reset select to default Batch A');
+
+  // R2-5: Overview bounced button disabled when followups 500 & known bounced=0 (and when analytics also 500); enabled with '至少 1 家' when analytics has bouncedLeads
+  failFollowups = true;
+  failAnalytics = false;
+  analyticsBounced = [];
+  await page.goto('https://vela.test/prospecting');
+  const bouncedBtn = page.locator('[data-bi-bounced="true"]');
+  await bouncedBtn.waitFor();
+  assert.equal(await bouncedBtn.isDisabled(), true, 'R2-5: bounced button must be disabled when followups 500 & known bounced=0');
+  assert.match((await bouncedBtn.textContent()) || '', /—/);
+
+  failAnalytics = true;
+  await page.reload();
+  await bouncedBtn.waitFor();
+  assert.equal(await bouncedBtn.isDisabled(), true, 'R2-5: bounced button must stay disabled when both followups and analytics return 500');
+
+  failAnalytics = false;
+  analyticsBounced = [{leadId: leadFreshId, companyName: leadFresh.companyName, email: leadFresh.email, occurredAt: nowIso}];
+  await page.reload();
+  await bouncedBtn.waitFor();
+  assert.equal(await bouncedBtn.isDisabled(), false, 'R2-5: bounced button stays enabled when analytics has known bounced leads');
+  assert.match((await bouncedBtn.textContent()) || '', /至少 1 家/);
+});

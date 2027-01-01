@@ -20,11 +20,15 @@ import {prospectingClient} from '../shared/prospecting-client';
 import {useStore} from '../shared/store-context';
 import {Btn} from '../shared/ui';
 import {readableError} from '../shared/ui-errors';
-import {evaluateAutoFlowSendControls} from './autoflow-state';
+import {
+  type AutoFlowDraftBufferSnapshot,
+  evaluateAutoFlowDraftEligibility,
+  evaluateAutoFlowSendControls,
+  hasDraftVersionConflict,
+} from './autoflow-state';
 import {formatSyncRepliesFeedback} from './followups-state';
 import {
   isMailboxCompanyAligned,
-  isOutreachDraftReadOnly,
   mailChannelLabel,
 } from './outreach-send-state';
 import {createOutreachOpId, outreachStatusMeta} from './outreach-state';
@@ -34,21 +38,17 @@ import {
   deriveLeadFollowupStopState,
 } from './prospect-bi-view';
 
-export interface DraftEditBuffer {
-  recipientName: string;
-  recipientEmail: string;
-  editedSubject: string;
-  editedBody: string;
-}
-
-function draftEditKey(leadId: string, version: number | undefined): string {
-  return `${leadId}:v${version ?? 0}`;
-}
+export type DraftEditBuffer = AutoFlowDraftBufferSnapshot;
 
 export function ProspectAutoFlowDraftStep({
   batchId,
   batchLeads,
   draftByLeadId,
+  outreachLoaded,
+  outreachError,
+  biRefreshing,
+  bouncedLeadIds,
+  unsubscribedLeadIds,
   unsavedDrafts,
   onChangeUnsavedDraft,
   onClearUnsavedDraft,
@@ -58,9 +58,14 @@ export function ProspectAutoFlowDraftStep({
   batchId: string | null;
   batchLeads: readonly LeadSummary[];
   draftByLeadId: ReadonlyMap<string, ProspectOutreachDraft>;
+  outreachLoaded: boolean;
+  outreachError: string;
+  biRefreshing: boolean;
+  bouncedLeadIds: ReadonlySet<string>;
+  unsubscribedLeadIds: ReadonlySet<string>;
   unsavedDrafts: Readonly<Record<string, DraftEditBuffer>>;
-  onChangeUnsavedDraft: (key: string, next: DraftEditBuffer) => void;
-  onClearUnsavedDraft: (key: string) => void;
+  onChangeUnsavedDraft: (leadId: string, next: DraftEditBuffer) => void;
+  onClearUnsavedDraft: (leadId: string, expectedSnapshot?: DraftEditBuffer) => void;
   onRefreshAll: () => void;
   onJumpToOutreach: (leadId?: string) => void;
 }) {
@@ -77,26 +82,42 @@ export function ProspectAutoFlowDraftStep({
     setShowModelCompare(false);
   }, [batchId]);
 
+  const eligibilityByLeadId = useMemo(() => {
+    const map = new Map<string, ReturnType<typeof evaluateAutoFlowDraftEligibility>>();
+    for (const lead of batchLeads) {
+      const draft = draftByLeadId.get(lead.id) ?? null;
+      map.set(
+        lead.id,
+        evaluateAutoFlowDraftEligibility({
+          lead,
+          draft,
+          outreachLoaded,
+          outreachError,
+          biRefreshing,
+          bounced: bouncedLeadIds.has(lead.id),
+          unsubscribedOrRefused: unsubscribedLeadIds.has(lead.id),
+        }),
+      );
+    }
+    return map;
+  }, [batchLeads, draftByLeadId, outreachLoaded, outreachError, biRefreshing, bouncedLeadIds, unsubscribedLeadIds]);
+
   const selectableLeadIdSet = useMemo(() => {
     const set = new Set<string>();
-    for (const lead of batchLeads) {
-      const d = draftByLeadId.get(lead.id) ?? null;
-      if (!lead.dnc && !isOutreachDraftReadOnly(d, Boolean(d))) set.add(lead.id);
+    for (const [leadId, elig] of eligibilityByLeadId.entries()) {
+      if (elig.canBatchGenerate) set.add(leadId);
     }
     return set;
-  }, [batchLeads, draftByLeadId]);
+  }, [eligibilityByLeadId]);
 
   const activeSelectedIds = useMemo(
     () => [...selectedLeadIds].filter(id => selectableLeadIdSet.has(id)),
     [selectedLeadIds, selectableLeadIdSet],
   );
 
-  const editingLead = editingLeadId ? (batchLeads.find(l => l.id === editingLeadId) ?? null) : null;
-  const editingDraft = editingLead ? (draftByLeadId.get(editingLead.id) ?? null) : null;
-  const editingKey = editingLead ? draftEditKey(editingLead.id, editingDraft?.version) : null;
-
   function baseBufferFor(lead: LeadSummary, existing: ProspectOutreachDraft | null): DraftEditBuffer {
     return {
+      baseVersion: existing?.version ?? null,
       recipientName: existing?.recipientName ?? lead.contactPerson ?? '',
       recipientEmail: existing?.recipientEmail ?? lead.email ?? '',
       editedSubject: existing?.editedSubject ?? '',
@@ -105,13 +126,11 @@ export function ProspectAutoFlowDraftStep({
   }
 
   function currentBufferFor(lead: LeadSummary, existing: ProspectOutreachDraft | null): DraftEditBuffer {
-    const key = draftEditKey(lead.id, existing?.version);
-    return unsavedDrafts[key] ?? baseBufferFor(lead, existing);
+    return unsavedDrafts[lead.id] ?? baseBufferFor(lead, existing);
   }
 
   function isBufferDirty(lead: LeadSummary, existing: ProspectOutreachDraft | null): boolean {
-    const key = draftEditKey(lead.id, existing?.version);
-    const saved = unsavedDrafts[key];
+    const saved = unsavedDrafts[lead.id];
     if (!saved) return false;
     const base = baseBufferFor(lead, existing);
     return (
@@ -154,21 +173,21 @@ export function ProspectAutoFlowDraftStep({
   async function handleSaveDraft(lead: LeadSummary) {
     if (busyId) return;
     const existing = draftByLeadId.get(lead.id) ?? null;
-    if (isOutreachDraftReadOnly(existing, Boolean(existing))) return;
-    const key = draftEditKey(lead.id, existing?.version);
-    const buf = currentBufferFor(lead, existing);
+    const elig = eligibilityByLeadId.get(lead.id);
+    if (!elig?.canDraftOrEdit) return;
+    const snapshot = {...currentBufferFor(lead, existing)};
     setBusyId(`save:${lead.id}`);
     try {
       await prospectingClient.saveOutreachDraft(lead.id, {
         senderCompanyId: existing?.senderCompanyId || company.id,
         currentCompanyId: company.id,
-        recipientName: buf.recipientName.trim(),
-        recipientEmail: buf.recipientEmail.trim().toLowerCase(),
-        editedSubject: buf.editedSubject,
-        editedBody: buf.editedBody,
+        recipientName: snapshot.recipientName.trim(),
+        recipientEmail: snapshot.recipientEmail.trim().toLowerCase(),
+        editedSubject: snapshot.editedSubject,
+        editedBody: snapshot.editedBody,
         ...(existing ? {version: existing.version} : {}),
       });
-      onClearUnsavedDraft(key);
+      onClearUnsavedDraft(lead.id, snapshot);
       onRefreshAll();
       notify({text: '已保存为内部草稿（草稿绝不计为已联系）', kind: 'success'});
     } catch (err) {
@@ -200,21 +219,31 @@ export function ProspectAutoFlowDraftStep({
         </div>
       </div>
 
+      {outreachError && (
+        <div className="prospecting-banner is-danger" role="alert" data-flow-draft-error="true">
+          <span>开发信状态加载失败（{outreachError}），已暂停起草与编辑以防覆盖远端版本，请重试。</span>
+          <Btn quiet className="prospecting-sm-btn" onClick={onRefreshAll}>重试</Btn>
+        </div>
+      )}
+
       {batchLeads.length === 0 ? (
         <p className="pr-note">当前批次尚无活跃潜客，请先在「搜客」或第 1 步获取企业后再起草开发信。</p>
       ) : (
         <div className="pr-flow-list">
           {batchLeads.map(lead => {
             const draft = draftByLeadId.get(lead.id) ?? null;
-            const readOnly = lead.dnc || isOutreachDraftReadOnly(draft, Boolean(draft));
-            const pendingLock = Boolean(draft && (draft.status === 'sending' || draft.pendingSendOpId));
+            const elig = eligibilityByLeadId.get(lead.id)!;
+            const readOnly = !elig.canDraftOrEdit;
+            const pendingLock = elig.isPendingReceiptLock;
+            const isSavingThis = busyId === `save:${lead.id}`;
             const statusMeta = draft
               ? outreachStatusMeta(draft.status, draft.gates)
               : {label: '未生成草稿', tone: 'muted' as const};
             const isEditing = !readOnly && editingLeadId === lead.id;
+            const savedBuf = unsavedDrafts[lead.id];
+            const versionConflict = hasDraftVersionConflict(savedBuf, draft);
             const dirty = isBufferDirty(lead, draft);
             const buf = currentBufferFor(lead, draft);
-            const rowKey = draftEditKey(lead.id, draft?.version);
 
             return (
               <div key={lead.id} className="pr-flow-item" data-flow-draft-lead={lead.id}>
@@ -222,8 +251,8 @@ export function ProspectAutoFlowDraftStep({
                   <label className="pr-check">
                     <input
                       type="checkbox"
-                      disabled={readOnly || Boolean(busyId)}
-                      checked={!readOnly && selectedLeadIds.has(lead.id)}
+                      disabled={!elig.canBatchGenerate || Boolean(busyId)}
+                      checked={elig.canBatchGenerate && selectedLeadIds.has(lead.id)}
                       onChange={e => {
                         const next = new Set(selectedLeadIds);
                         if (e.target.checked) next.add(lead.id);
@@ -240,6 +269,9 @@ export function ProspectAutoFlowDraftStep({
                   <div className="pr-row pr-wrap">
                     <span className={`prospecting-chip is-${statusMeta.tone}`}>{statusMeta.label}</span>
                     {dirty && <span className="prospecting-chip is-warn">有未保存修改</span>}
+                    {versionConflict && draft && (
+                      <span className="prospecting-chip is-danger">远端已更新至 v{draft.version}</span>
+                    )}
                     {pendingLock && (
                       <span className="prospecting-chip is-warn">待核对回执 · 只读</span>
                     )}
@@ -257,7 +289,23 @@ export function ProspectAutoFlowDraftStep({
                   </div>
                 </div>
 
-                {isEditing && editingKey === rowKey && (
+                {versionConflict && draft && (
+                  <div className="prospecting-banner is-warn" role="alert" data-flow-draft-conflict={lead.id}>
+                    <span>
+                      服务端已更新至第 v{draft.version} 版，已保留你的本地修改；可直接保存覆盖，或点击「采纳新版」放弃本地修改。
+                    </span>
+                    <Btn
+                      quiet
+                      className="prospecting-sm-btn"
+                      disabled={isSavingThis}
+                      onClick={() => onClearUnsavedDraft(lead.id)}
+                    >
+                      采纳新版
+                    </Btn>
+                  </div>
+                )}
+
+                {isEditing && (
                   <div className="pr-ev-inline-box">
                     <div className="pr-formgrid">
                       <label className="form-field">
@@ -266,9 +314,10 @@ export function ProspectAutoFlowDraftStep({
                           type="text"
                           name="flowRecipientName"
                           autoComplete="off"
+                          disabled={isSavingThis}
                           value={buf.recipientName}
                           onChange={e =>
-                            onChangeUnsavedDraft(rowKey, {...buf, recipientName: e.target.value})
+                            onChangeUnsavedDraft(lead.id, {...buf, recipientName: e.target.value})
                           }
                           placeholder="例如：Mr. Minh…"
                         />
@@ -280,9 +329,10 @@ export function ProspectAutoFlowDraftStep({
                           name="flowRecipientEmail"
                           autoComplete="off"
                           spellCheck={false}
+                          disabled={isSavingThis}
                           value={buf.recipientEmail}
                           onChange={e =>
-                            onChangeUnsavedDraft(rowKey, {...buf, recipientEmail: e.target.value})
+                            onChangeUnsavedDraft(lead.id, {...buf, recipientEmail: e.target.value})
                           }
                           placeholder="purchasing@company.com…"
                         />
@@ -293,9 +343,10 @@ export function ProspectAutoFlowDraftStep({
                           type="text"
                           name="flowSubject"
                           autoComplete="off"
+                          disabled={isSavingThis}
                           value={buf.editedSubject}
                           onChange={e =>
-                            onChangeUnsavedDraft(rowKey, {...buf, editedSubject: e.target.value})
+                            onChangeUnsavedDraft(lead.id, {...buf, editedSubject: e.target.value})
                           }
                           placeholder="开发信主题…"
                         />
@@ -305,30 +356,32 @@ export function ProspectAutoFlowDraftStep({
                         <textarea
                           name="flowBody"
                           rows={5}
+                          disabled={isSavingThis}
                           value={buf.editedBody}
                           onChange={e =>
-                            onChangeUnsavedDraft(rowKey, {...buf, editedBody: e.target.value})
+                            onChangeUnsavedDraft(lead.id, {...buf, editedBody: e.target.value})
                           }
                           placeholder="基于背调证据撰写英文开发信…"
                         />
                       </label>
                     </div>
 
-                    {editingDraft && showModelCompare && (
+                    {draft && showModelCompare && (
                       <div className="pr-note">
                         <strong>模型初稿（只读对照）</strong>
-                        <div>主题：{editingDraft.modelSubject}</div>
-                        <pre className="pr-pre">{editingDraft.modelBody}</pre>
+                        <div>主题：{draft.modelSubject}</div>
+                        <pre className="pr-pre">{draft.modelBody}</pre>
                       </div>
                     )}
 
                     <div className="pr-between pr-wrap">
                       <div className="pr-row">
-                        {editingDraft && (
+                        {draft && (
                           <>
                             <Btn
                               quiet
                               className="prospecting-sm-btn"
+                              disabled={isSavingThis}
                               onClick={() => setShowModelCompare(prev => !prev)}
                             >
                               <GitDiff size={13} aria-hidden="true"/>
@@ -337,11 +390,12 @@ export function ProspectAutoFlowDraftStep({
                             <Btn
                               quiet
                               className="prospecting-sm-btn"
+                              disabled={isSavingThis}
                               onClick={() =>
-                                onChangeUnsavedDraft(rowKey, {
+                                onChangeUnsavedDraft(lead.id, {
                                   ...buf,
-                                  editedSubject: editingDraft.modelSubject,
-                                  editedBody: editingDraft.modelBody,
+                                  editedSubject: draft.modelSubject,
+                                  editedBody: draft.modelBody,
                                 })
                               }
                             >
@@ -349,23 +403,24 @@ export function ProspectAutoFlowDraftStep({
                             </Btn>
                           </>
                         )}
-                        {dirty && (
+                        {(dirty || versionConflict) && (
                           <Btn
                             quiet
                             className="prospecting-sm-btn"
-                            onClick={() => onClearUnsavedDraft(rowKey)}
+                            disabled={isSavingThis}
+                            onClick={() => onClearUnsavedDraft(lead.id)}
                           >
-                            放弃修改
+                            {versionConflict ? '采纳新版' : '放弃修改'}
                           </Btn>
                         )}
                       </div>
                       <Btn
                         primary
                         className="prospecting-sm-btn"
-                        disabled={busyId === `save:${lead.id}`}
+                        disabled={isSavingThis}
                         onClick={() => void handleSaveDraft(lead)}
                       >
-                        {busyId === `save:${lead.id}` ? '保存中…' : '保存内部草稿'}
+                        {isSavingThis ? '保存中…' : '保存内部草稿'}
                       </Btn>
                     </div>
                   </div>
@@ -575,7 +630,7 @@ export function ProspectAutoFlowSendStep({
                       )}
                       {draft && <span className="pr-dim prospecting-num">v{draft.version}</span>}
                     </div>
-                    <span className="pr-dim">
+                    <span className="pr-dim pr-wrap-anywhere">
                       {draft?.recipientEmail || lead.email || '未核实邮箱'} · {draft?.editedSubject || '尚未生成草稿'}
                     </span>
                   </div>
@@ -619,9 +674,11 @@ export function ProspectAutoFlowSendStep({
 
                 {draft && !ctrl.isSent && (
                   <div className="pr-body-preview" data-flow-body-preview={draft.id}>
-                    <div className="pr-between">
+                    <div className="pr-preview-head">
                       <strong>当前待发内容预览（v{draft.version}）</strong>
-                      <span className="pr-dim">{draft.editedSubject || '（未填主题）'}</span>
+                      <span className="pr-dim pr-wrap-anywhere">
+                        主题：{draft.editedSubject || '（未填主题）'}
+                      </span>
                     </div>
                     <pre className="pr-pre">{draft.editedBody || '（正文为空）'}</pre>
                   </div>
