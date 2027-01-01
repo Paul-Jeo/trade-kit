@@ -281,7 +281,10 @@ export function ChatLeftRail({
               </button>
             </div>
           ) : (
-            <span className="chat-rail-heading">{platformLabel}</span>
+            <span className="chat-rail-heading">
+              <LinearChatsIcon size={16} className="chat-head-icon"/>
+              <span>{platformLabel}</span>
+            </span>
           ))}
         <button
           type="button"

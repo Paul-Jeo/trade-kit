@@ -628,7 +628,7 @@ export function OrderSidebar({
           title={collapsed ? (showBotsBadge ? `${item.label}（${pendingBotReviewCount} 条待核对）` : item.label) : undefined}
           aria-label={collapsed ? (showBotsBadge ? `${item.label}，${pendingBotReviewCount} 条待核对` : item.label) : undefined}
         >
-          {primaryIcon(item.id)}
+          <span className="sb-glyph">{primaryIcon(item.id)}</span>
           {!collapsed && <span className="sb-row-label">{item.label}</span>}
           {showBotsBadge && (
             <span
@@ -658,7 +658,7 @@ export function OrderSidebar({
             title={item.label}
             onClick={event => openCollapsedPopover(groupId, event)}
           >
-            {primaryIcon(groupId)}
+            <span className="sb-glyph">{primaryIcon(groupId)}</span>
           </button>
         </div>
       );
@@ -672,7 +672,7 @@ export function OrderSidebar({
           aria-expanded={expanded}
           onClick={() => toggleGroup(groupId)}
         >
-          {primaryIcon(groupId)}
+          <span className="sb-glyph">{primaryIcon(groupId)}</span>
           <span className="sb-row-label">{item.label}</span>
           <LinearChevronRightIcon size={13} className="sb-caret"/>
         </button>

@@ -25,8 +25,8 @@
 }
 
 .shell-rp-toggle.is-active {
-  background: var(--nav-active-surface);
-  color: var(--nav-active-ink);
+  background: var(--brand-soft);
+  color: var(--brand-hover);
 }
 
 .shell-rp-dot {
@@ -241,8 +241,9 @@
 .gbot-autopilot-trigger:hover,
 .gbot-autopilot-trigger.is-active {
   border-color: var(--brand);
-  color: var(--brand);
+  color: var(--brand-hover);
   background: var(--brand-soft);
+  font-weight: 600;
 }
 
 .gbot-autopilot-panel {
@@ -832,6 +833,6 @@
 }
 
 .chat-bot-bind-btn.is-active {
-  background: var(--nav-active-surface);
-  color: var(--nav-active-ink);
+  background: var(--brand-soft);
+  color: var(--brand-hover);
 }

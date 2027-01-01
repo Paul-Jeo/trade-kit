@@ -11,20 +11,22 @@
 }
 .itin-head-left { display: flex; align-items: center; gap: var(--sp-3); min-width: 0; height: 100%; }
 .itin-head-title { display: inline-flex; align-items: center; gap: var(--sp-1); flex-shrink: 0; }
+.itin-head-title > svg { color: var(--brand); }
 .workbench-shell .itin-heading h1 { margin: 0; font-size: var(--fs-16); font-weight: 600; letter-spacing: -0.02em; white-space: nowrap; }
 .itin-head-actions { display: flex; align-items: center; gap: var(--sp-1); flex-shrink: 0; }
 .itin-tabular { font-variant-numeric: tabular-nums; }
 
-/* Linear 下划线视图标签（对齐 48px 页头基线） */
-.itin-tabs { display: inline-flex; align-items: center; gap: var(--sp-2); height: 100%; }
+/* 统一 A 规范页签（底部 2px 品牌蓝线 + 品牌蓝字） */
+.itin-tabs { display: inline-flex; align-items: center; gap: 20px; height: 100%; }
 .itin-tabs button {
   height: 100%; border: 0; border-bottom: 2px solid transparent; border-radius: 0; background: transparent;
-  padding: 0 2px; color: var(--muted); font-size: var(--fs-14); font-weight: 500;
+  padding: 0 2px; color: var(--ink-2); font-size: var(--fs-14); font-weight: 500;
   display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; cursor: pointer;
 }
-.itin-tabs button:hover { color: var(--ink); }
-.itin-tabs button.is-active { color: var(--ink); border-bottom-color: var(--ink); font-weight: 600; }
+.itin-tabs button:hover { background: transparent; color: var(--brand); }
+.itin-tabs button.is-active { color: var(--brand); border-bottom-color: var(--brand); font-weight: 600; }
 .itin-tab-count { font-size: var(--fs-12); color: var(--muted); }
+.itin-tabs button.is-active .itin-tab-count { color: var(--brand); }
 
 /* 48px 筛选工具栏 */
 .itin-toolbar {
@@ -44,14 +46,19 @@
 .itin-search-box input { border: 0; background: transparent; color: var(--ink); font-size: var(--fs-12); width: 176px; outline: none; padding: 0; height: auto; box-shadow: none; }
 .itin-search-box input:focus { box-shadow: none; outline: none; }
 .itin-mode-switch {
-  display: inline-flex; align-items: center; border: 1px solid var(--sep-strong);
-  border-radius: var(--r-sm); background: var(--surface-2); padding: 2px; gap: 2px;
+  display: inline-flex; align-items: center; border: 0;
+  border-radius: var(--r-sm); background: var(--surface); padding: 0; gap: 0;
 }
 .itin-mode-switch button {
-  border: 0; border-radius: 3px; background: transparent; color: var(--ink-2); height: 26px; padding: 0 10px;
+  position: relative; margin-left: -1px; border: 1px solid var(--sep-strong); border-radius: 0;
+  background: var(--surface); color: var(--ink-2); height: var(--ctrl-h); padding: 0 11px;
   font-size: var(--fs-12); font-weight: 500; display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; cursor: pointer;
 }
-.itin-mode-switch button.is-active { background: var(--surface); color: var(--ink); font-weight: 600; }
+.itin-mode-switch button:first-child { margin-left: 0; border-radius: var(--r-sm) 0 0 var(--r-sm); }
+.itin-mode-switch button:last-child { border-radius: 0 var(--r-sm) var(--r-sm) 0; }
+.itin-mode-switch button:hover:not(.is-active) { background: var(--fill); color: var(--ink); }
+.itin-mode-switch button.is-active { background: var(--surface); color: var(--brand); border-color: var(--brand); font-weight: 600; z-index: 1; }
+.itin-mode-switch button:focus-visible { z-index: 2; }
 
 .itin-surface { background: var(--surface); min-width: 0; }
 .itin-empty-wrap { padding: var(--sp-4) var(--sp-2); text-align: center; }

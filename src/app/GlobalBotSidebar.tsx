@@ -15,12 +15,12 @@ import {
   Stop,
 } from '@phosphor-icons/react';
 import {
-  LinearAiNodeIcon,
   LinearCloseIcon,
   LinearDockSwapIcon,
   LinearExpandOutIcon,
   LinearGrip6Icon,
   LinearPlusIcon,
+  LinearRobotIcon,
 } from '../shared/LinearIcons';
 import {BotAttachments, clipboardFiles, readBrowserFileAttachment} from '../shared/BotAttachments';
 import {readableError} from '../shared/ui-errors';
@@ -333,7 +333,7 @@ export function GlobalBotSidebar({
 
         <header className="gbot-head">
           <div className="gbot-head-title">
-            <LinearAiNodeIcon size={16} className="gbot-head-icon"/>
+            <LinearRobotIcon size={16} className="gbot-head-icon"/>
             {bots.length > 1 ? (
               <select
                 className="gbot-bot-select"

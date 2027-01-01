@@ -44,6 +44,7 @@ import {
   Wrench,
   X,
 } from '@phosphor-icons/react';
+import {LinearRobotIcon} from '../shared/LinearIcons';
 import {
   buildAutomationResultsPreamble,
   DEFAULT_BOT_PERMISSION_MODE,
@@ -2416,7 +2417,10 @@ function BotsWorkspace({userKey}: {userKey: string}) {
   const leftPaneContent = (
     <div className="bots-orca-left">
       <div className="bots-orca-left-head">
-        <span className="bots-orca-left-title">Bots</span>
+        <span className="bots-orca-left-title">
+          <LinearRobotIcon size={16}/>
+          <span>Bots</span>
+        </span>
         <div className="bots-orca-left-actions">
           <button
             type="button"

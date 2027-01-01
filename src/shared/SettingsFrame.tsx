@@ -1,4 +1,5 @@
 import {createContext, useContext, type ReactNode} from 'react';
+import {LinearGearIcon} from './LinearIcons';
 import {ShellRightPanelToggle} from './ShellRightPanelToggle';
 import {HelpTip} from './ui';
 
@@ -15,16 +16,19 @@ export function SettingsSectionScope({active, children}: {active: boolean; child
 export function SettingsHeader({
   title,
   help,
+  icon,
   actions,
 }: {
   title: string;
   help?: string;
+  icon?: ReactNode;
   actions?: ReactNode;
 }) {
   const active = useContext(SettingsVisibilityContext);
   return (
     <header className="st-header">
       <div className="st-header-title">
+        {icon ?? <LinearGearIcon size={16} />}
         <h2>
           {title}
           {help && <HelpTip text={help} />}
