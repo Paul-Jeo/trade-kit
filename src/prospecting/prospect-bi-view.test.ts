@@ -140,13 +140,40 @@ test('buildProspectBiView deduplicates cohort, never counts drafts as contacted,
   assert.equal(view.counts.listed, 2);
   assert.equal(view.counts.verified, 1);
   assert.equal(view.counts.contacted, 0, 'drafts must never be counted as contacted');
-  assert.equal(view.counts.draftPending, 2);
+  assert.equal(view.counts.draftPending, 1, 'only dossier-verified leads count in draftPending');
   assert.equal(view.counts.review, 1);
   assert.equal(view.replyRate, null);
   assert.equal(view.replyRateLabel, '—');
   assert.equal(view.counts.opened, null);
   assert.equal(view.counts.clicked, null);
   assert.equal(view.teamScopeAvailable, false);
+});
+
+test('buildProspectBiView never promotes unverified-draft batches to 待确认发送 when verifiedCount is 0', () => {
+  const unverifiedLead = makeLead('lead-unverified', {
+    outreachStatus: 'internal_draft',
+    dimensions: {
+      company_identity: 'verified',
+      product_fit: 'pending',
+      direct_import_signal: 'not_found',
+      contact_channel: 'not_found',
+    },
+    outreachEligibility: {eligible: false, reason: '背调待核'},
+  });
+  const view = buildProspectBiView({
+    batches: [makeBatch({id: 'batch-unverified'})],
+    leads: [{...unverifiedLead, sourceBatchId: 'batch-unverified'}],
+    drafts: [makeDraft({...unverifiedLead, sourceBatchId: 'batch-unverified'}, {status: 'internal_draft'})],
+    followupsQueue: {followups: [], logs: []},
+    analytics: null,
+  });
+
+  assert.equal(view.counts.verified, 0);
+  assert.equal(view.counts.draftPending, 0);
+  assert.equal(view.batchRows.length, 1);
+  assert.equal(view.batchRows[0].statusLabel, '待背调核验');
+  assert.equal(view.batchRows[0].stepIndex, 1);
+  assert.equal(view.batchRows[0].progress, 2);
 });
 
 test('buildProspectBiView aggregates 7-day contact/reply trend from followups.logs without 50-row truncation and computes source distribution', () => {

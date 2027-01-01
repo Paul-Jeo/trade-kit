@@ -3002,12 +3002,18 @@ test('M2 global right Bot sidebar, navigation convergence, fused chat Bot panel,
   await page.locator('[data-shell-right-toggle="header"]').waitFor({state: 'visible'});
   assert.equal(await countVisibleRightToggles(page), 1);
 
-  // Navigate to /prospecting and verify 5 tabs + clean empty states + zero fake auto-send button
-  await page.locator('#app-sidebar').getByRole('link', {name: '获客'}).click();
+  // Expand 获客 group in left sidebar -> verify 5 subnav items -> navigate to /prospecting + clean empty states + zero fake auto-send button
+  await page.locator('#app-sidebar').getByRole('button', {name: '获客', exact: true}).click();
+  const prospectingNavLinks = await page
+    .locator('#app-sidebar .sb-group')
+    .filter({has: page.getByRole('button', {name: '获客', exact: true})})
+    .locator('a.sb-leaf')
+    .allTextContents();
+  assert.deepEqual(prospectingNavLinks, ['获客概览', '搜客', '自动流获客', '搜客清单', '线索跟进']);
+  await page.locator('#app-sidebar').getByRole('link', {name: '获客概览', exact: true}).click();
   await page.waitForURL(/\/prospecting/);
-  await page.locator('.prospecting-subtab').first().waitFor();
-  const prospectingTabs = await page.locator('.prospecting-subtab').allTextContents();
-  assert.deepEqual(prospectingTabs, ['获客概览', '搜客', '自动流获客', '搜客清单', '线索跟进']);
+  await page.locator('.prospecting-page .pr-bar').waitFor();
+  assert.equal(await page.locator('.prospecting-subtab').count(), 0);
   await page.getByRole('button', {name: '开发信', exact: true}).click();
   await page.getByText('不会自动外发邮件').waitFor();
   assert.equal(await countVisibleRightToggles(page), 1);
@@ -3149,7 +3155,7 @@ test('M2 global right Bot sidebar, navigation convergence, fused chat Bot panel,
   // 4. Mobile 390px single entry in AppTopbar + overlay + Escape restores focus + 0 overflowX
   const mobilePage = await setupM2Page({width: 390, height: 844});
   await mobilePage.goto('https://vela.test/prospecting');
-  await mobilePage.locator('.prospecting-subtab').first().waitFor();
+  await mobilePage.locator('.prospecting-page .pr-bar').waitFor();
   assert.equal(await countVisibleRightToggles(mobilePage), 1);
   assert.equal(await mobilePage.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth), 0);
   await mobilePage.locator('[data-shell-right-toggle="topbar"]').click();
@@ -3173,7 +3179,7 @@ test('M2 global right Bot sidebar, navigation convergence, fused chat Bot panel,
   // 5. Electron 1440px single entry strictly in DesktopTitlebar (0 Web header buttons)
   const electronPage = await setupM2Page({width: 1440, height: 900}, {electron: true});
   await electronPage.goto('https://vela.test/prospecting');
-  await electronPage.locator('.prospecting-subtab').first().waitFor();
+  await electronPage.locator('.prospecting-page .pr-bar').waitFor();
   await electronPage.locator('.desktop-titlebar').waitFor();
   assert.equal(await countVisibleRightToggles(electronPage), 1);
   assert.equal(await electronPage.locator('[data-shell-right-toggle="electron"]').count(), 1);
@@ -3450,8 +3456,8 @@ test('M4 prospecting U04 market research, U05 7-bucket reconciliation, restore/u
   await page.locator('.prospecting-history-list').getByText('v2').waitFor();
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth), 0);
 
-  // 2. U05 /prospecting/leads: fallback transparency, 7-bucket expand/filter, exclusion restore + undo toast
-  await page.getByRole('tab', {name: '搜客', exact: true}).click();
+  // 2. U05 /prospecting/leads: navigate via left sidebar 搜客 subnav -> fallback transparency, 7-bucket expand/filter, exclusion restore + undo toast
+  await page.locator('#app-sidebar').getByRole('link', {name: '搜客', exact: true}).click();
   await page.waitForURL(/\/prospecting\/leads/);
   await page.getByText(/未配置专用服务，改用公开网页/).waitFor();
 
@@ -9296,16 +9302,66 @@ test('Prospecting BI Scheme A Wave 1: 6 KPIs, river, reply gauge (—), priority
   // 1. Default /prospecting renders BI homepage: 6 KPIs, river SVG, reply gauge showing — (0 contacted, drafts NOT counted), priority 4, tasks, 7d trend, open/click —, NO team toggle
   await page.goto('https://vela.test/prospecting');
   await page.locator('[data-bi-kpi="candidates"]').waitFor();
+  assert.equal(await page.locator('.prospecting-subtab').count(), 0, 'in-page duplicate 5-item tab bar must be removed');
   assert.equal(await page.locator('[data-bi-kpi]').count(), 6);
   assert.equal(await page.locator('[data-bi-kpi="candidates"] b').textContent(), '2');
+  assert.equal(await page.locator('[data-bi-kpi="verified"] b').textContent(), '0');
   assert.equal(await page.locator('[data-bi-kpi="contacted"] b').textContent(), '0', 'drafts must never count as contacted');
+  assert.match((await page.locator('[data-bi-kpi="due"] small').textContent()) || '', /第 3 天 0 家 · 第 7 天 0 家/);
   assert.equal(await page.locator('[data-bi-reply-rate="true"]').textContent(), '—');
+  // Unverified-draft batch must honestly report 待背调核验 (never 待确认发送) when verified === 0
+  assert.match((await page.locator(`[data-bi-batch-id="${batch1Id}"]`).textContent()) || '', /待背调核验/);
+  assert.equal(((await page.locator(`[data-bi-batch-id="${batch1Id}"]`).textContent()) || '').includes('待确认发送'), false);
   await page.locator('.pr-river').waitFor();
   await page.locator('[data-bi-trend="true"]').waitFor();
   await page.locator('[data-bi-untracked="true"]').getByText(/—（未接入）/).waitFor();
   assert.equal(await page.locator('.pr-act').count(), 4);
   assert.equal(await page.getByRole('button', {name: '团队', exact: true}).count(), 0, 'team toggle must stay hidden');
   assert.equal(await page.getByText('Aster Trading').count(), 0, 'no fictional companies allowed');
+
+  // 1b. 1440px top bar geometry: compact <select> (< 220px) + single horizontal row alignment (|midY - titleMidY| <= 6)
+  const prTitleBox = await page.locator('.pr-identity h1').boundingBox();
+  const prSelectBox = await page.getByLabel('筛选任务').boundingBox();
+  const prBasisBox = await page.getByRole('button', {name: '统计口径', exact: true}).boundingBox();
+  const prNewBtnBox = await page.getByRole('button', {name: '新建搜客任务'}).boundingBox();
+  assert.ok(prTitleBox && prSelectBox && prBasisBox && prNewBtnBox);
+  assert.ok(prSelectBox.width > 50 && prSelectBox.width < 220, `top bar select width must be compact (<220px), got ${prSelectBox.width}`);
+  const prTitleMidY = prTitleBox.y + prTitleBox.height / 2;
+  for (const [label, box] of [
+    ['筛选任务', prSelectBox],
+    ['统计口径', prBasisBox],
+    ['新建搜客任务', prNewBtnBox],
+  ]) {
+    const midY = box.y + box.height / 2;
+    assert.ok(Math.abs(midY - prTitleMidY) <= 6, `prospecting header ${label} midY=${midY} vs titleMidY=${prTitleMidY}`);
+  }
+
+  // 1c. Left sidebar 获客 expandable group (5 subnav items + A active state) and 54px collapsed popover
+  const sidebarProspectGroup = page
+    .locator('#app-sidebar .sb-group')
+    .filter({has: page.getByRole('button', {name: '获客', exact: true})});
+  assert.deepEqual(
+    await sidebarProspectGroup.locator('a.sb-leaf').allTextContents(),
+    ['获客概览', '搜客', '自动流获客', '搜客清单', '线索跟进'],
+  );
+  const overviewLeafStyle = await sidebarProspectGroup.locator('a.sb-leaf.is-active').evaluate(el => {
+    const s = getComputedStyle(el);
+    return {text: el.textContent?.trim(), weight: s.fontWeight, current: el.getAttribute('aria-current')};
+  });
+  assert.equal(overviewLeafStyle.text, '获客概览');
+  assert.equal(overviewLeafStyle.weight, '600');
+  assert.equal(overviewLeafStyle.current, 'page');
+  await page.locator('#app-sidebar').getByRole('button', {name: '收起侧边栏'}).click();
+  await page.locator('[data-sb-group-trigger="prospecting"]').click();
+  const prospectPopover = page.locator('.sb-popover');
+  await prospectPopover.waitFor();
+  assert.deepEqual(
+    await prospectPopover.locator('a.sb-leaf').allTextContents(),
+    ['获客概览', '搜客', '自动流获客', '搜客清单', '线索跟进'],
+  );
+  await page.keyboard.press('Escape');
+  await prospectPopover.waitFor({state: 'detached'});
+  await page.locator('#app-sidebar').getByRole('button', {name: '展开侧边栏'}).click();
 
   // 2. New Search Task Modal: natural language parse + honest Wave 2 disabled super search
   await page.getByRole('button', {name: '新建搜客任务'}).click();

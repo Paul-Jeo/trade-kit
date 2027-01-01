@@ -606,6 +606,16 @@ function isLeadDossierVerified(lead: LeadSummary): boolean {
   );
 }
 
+function isPendingConfirmableDraft(draft: ProspectOutreachDraft | null | undefined): boolean {
+  return Boolean(
+    draft &&
+      (draft.status === 'internal_draft' ||
+        draft.status === 'ready_for_manual_send' ||
+        draft.status === 'ready_to_send' ||
+        draft.status === 'send_failed'),
+  );
+}
+
 function isContactEventSentKind(kind: ProspectContactLog['eventKind']): boolean {
   return kind === 'manual_first_touch' || kind === 'auto_sent';
 }
@@ -747,15 +757,7 @@ export function buildProspectBiView(input: ProspectBiInput): ProspectBiView {
     }
 
     const draftPending =
-      !isContacted &&
-      !isDnc &&
-      Boolean(
-        draft &&
-          (draft.status === 'internal_draft' ||
-            draft.status === 'ready_for_manual_send' ||
-            draft.status === 'ready_to_send' ||
-            draft.status === 'send_failed'),
-      );
+      !isContacted && !isDnc && !lead.ignored && liveVerified && isPendingConfirmableDraft(draft);
     if (draftPending) {
       leadIdsByMetric.draft_pending.push(lead.id);
     }
@@ -881,9 +883,13 @@ export function buildProspectBiView(input: ProspectBiInput): ProspectBiView {
         draft?.status === 'manually_sent' ||
         lead.outreachStatus === 'sent' ||
         lead.outreachStatus === 'manually_sent';
+      const liveVerified = isLeadDossierVerified(lead);
+      const isDnc = Boolean(lead.dnc) || dncLeadSet.has(lead.id);
       if (!lead.ignored || isContacted) listedCount += 1;
-      if ((!lead.ignored || isContacted) && (isLeadDossierVerified(lead) || isContacted)) verifiedCount += 1;
-      if (draft) draftCount += 1;
+      if ((!lead.ignored || isContacted) && (liveVerified || isContacted)) verifiedCount += 1;
+      if (!isContacted && !isDnc && !lead.ignored && liveVerified && isPendingConfirmableDraft(draft)) {
+        draftCount += 1;
+      }
       if (isContacted) contactedCount += 1;
       if (lead.hasReplied || allRepliedLeadSet.has(lead.id)) repliedCount += 1;
     }
@@ -893,7 +899,7 @@ export function buildProspectBiView(input: ProspectBiInput): ProspectBiView {
     if (contactedCount > 0) {
       stepIndex = 4;
       statusLabel = '监控中';
-    } else if (draftCount > 0) {
+    } else if (verifiedCount > 0 && draftCount > 0) {
       stepIndex = 3;
       statusLabel = '待确认发送';
     } else if (verifiedCount > 0) {

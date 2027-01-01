@@ -6,7 +6,7 @@ import {
 } from '../trade-guide/manifest.ts';
 
 export type PrimarySection = 'overview' | 'chat' | 'prospecting' | 'customers' | 'orders' | 'bots' | 'library' | 'trade-guide' | 'settings';
-export type ExpandableGroupId = 'chat' | 'customers' | 'orders' | 'library' | 'settings';
+export type ExpandableGroupId = 'chat' | 'prospecting' | 'customers' | 'orders' | 'library' | 'settings';
 export type NavSectionZone = 'primary' | 'tools';
 export type SettingsSectionId =
   | 'companies'
@@ -43,12 +43,20 @@ export const POPOVER_VIEWPORT_MARGIN = 12;
 export const SIDEBAR_COLLAPSED_KEY = 'trade-kit-sidebar-collapsed-v1';
 export const SIDEBAR_GROUPS_KEY = 'trade-kit-sidebar-groups-v1';
 
-export const expandableGroupIds: readonly ExpandableGroupId[] = ['chat', 'customers', 'orders', 'library', 'settings'];
+export const expandableGroupIds: readonly ExpandableGroupId[] = ['chat', 'prospecting', 'customers', 'orders', 'library', 'settings'];
 
 export const chatPlatformItems: readonly ChatPlatformItem[] = [
   {id: 'whatsapp', label: 'WhatsApp'},
   {id: 'zalo', label: 'Zalo'},
   {id: 'meta', label: 'Meta Business'},
+];
+
+export const prospectingSubnavItems: readonly SubnavLinkItem[] = [
+  {to: '/prospecting', label: '获客概览'},
+  {to: '/prospecting/leads', label: '搜客'},
+  {to: '/prospecting/flow', label: '自动流获客'},
+  {to: '/prospecting/list', label: '搜客清单'},
+  {to: '/prospecting/followups', label: '线索跟进'},
 ];
 
 export const customerSubnavItems: readonly SubnavLinkItem[] = [
@@ -105,6 +113,24 @@ export function activeTradeGuideSection(pathname: string): TradeGuideSectionId |
   if (!matchesPrefix(path, '/trade-guide')) return null;
   const segment = path.slice('/trade-guide'.length).replace(/^\/+/, '').split('/')[0] ?? '';
   return resolveTradeGuideSection(segment);
+}
+
+export function activeProspectingSubnav(pathname: string, search = ''): string | null {
+  const path = normalizePath(pathname).toLowerCase();
+  if (!matchesPrefix(path, '/prospecting')) return null;
+  const rest = path.slice('/prospecting'.length).replace(/^\/+/, '').split('/')[0] ?? '';
+  if (rest === 'leads') return '/prospecting/leads';
+  if (rest === 'flow') return '/prospecting/flow';
+  if (rest === 'list' || rest === 'dossier') return '/prospecting/list';
+  if (rest === 'followups') return '/prospecting/followups';
+  if (rest === 'research' || rest === 'outreach') return null;
+  const tab = new URLSearchParams(search).get('tab')?.toLowerCase() ?? '';
+  if (tab === 'leads') return '/prospecting/leads';
+  if (tab === 'flow') return '/prospecting/flow';
+  if (tab === 'list' || tab === 'dossier') return '/prospecting/list';
+  if (tab === 'followups') return '/prospecting/followups';
+  if (tab === 'research' || tab === 'outreach') return null;
+  return '/prospecting';
 }
 
 export function primaryNavItems({

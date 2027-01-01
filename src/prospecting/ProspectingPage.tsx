@@ -30,7 +30,6 @@ import {ProspectBiOverview} from './ProspectBiOverview';
 import {ProspectSearchHub} from './ProspectSearchHub';
 import {ResearchSection} from './ResearchSection';
 import {
-  PROSPECTING_PRIMARY_TABS,
   PROSPECTING_TABS,
   prospectingTabPath,
   resolveProspectingRouteTab,
@@ -384,10 +383,48 @@ export function ProspectingPage() {
                 <LinearRadarIcon size={20}/>
               </span>
               <h1>主动获客</h1>
+              {activeTab !== 'overview' && (
+                <span className="pr-dim pr-page-sub" aria-current="page">
+                  · {currentMeta.label}
+                </span>
+              )}
             </div>
           </div>
 
           <div className="pr-row pr-head-filters">
+            <div className="pr-row pr-nav-extra" role="group" aria-label="辅助获客入口">
+              <button
+                type="button"
+                className={`pr-aux-link${activeTab === 'research' ? ' is-active' : ''}`}
+                aria-current={activeTab === 'research' ? 'page' : undefined}
+                onClick={() => selectTab('research')}
+              >
+                市场调研
+              </button>
+              <span className="pr-divide" aria-hidden="true"/>
+              <button
+                type="button"
+                className="pr-aux-link"
+                onClick={() => {
+                  setNewTaskPrefill('');
+                  setNewTaskSourceMode('controlled_maps');
+                  setNewTaskOpen(true);
+                }}
+              >
+                <MapPin size={13} aria-hidden="true"/>
+                人工地图核对
+              </button>
+              <span className="pr-divide" aria-hidden="true"/>
+              <button
+                type="button"
+                className={`pr-aux-link${activeTab === 'outreach' ? ' is-active' : ''}`}
+                aria-current={activeTab === 'outreach' ? 'page' : undefined}
+                onClick={() => selectTab('outreach')}
+              >
+                开发信
+              </button>
+            </div>
+            <span className="pr-divide pr-aux-sep" aria-hidden="true"/>
             {showBatchSelect && batches.length > 0 && (
               <select
                 aria-label={activeTab === 'overview' ? '筛选任务' : '当前任务'}
@@ -422,63 +459,8 @@ export function ProspectingPage() {
           </div>
         </header>
 
-        <div className="pr-between pr-navrow">
-          <div className="prospecting-subtabs" role="tablist" aria-label="主动获客阶段">
-            {PROSPECTING_PRIMARY_TABS.map(tab => {
-              const selected = tab.id === activeTab;
-              return (
-                <button
-                  key={tab.id}
-                  type="button"
-                  role="tab"
-                  aria-selected={selected}
-                  aria-current={selected ? 'page' : undefined}
-                  className={`prospecting-subtab${selected ? ' is-active' : ''}`}
-                  onClick={() => selectTab(tab.id)}
-                >
-                  {tab.label}
-                </button>
-              );
-            })}
-          </div>
-
-          <div className="pr-row pr-nav-extra">
-            <button
-              type="button"
-              className={`pr-aux-link${activeTab === 'research' ? ' is-active' : ''}`}
-              aria-current={activeTab === 'research' ? 'page' : undefined}
-              onClick={() => selectTab('research')}
-            >
-              市场调研
-            </button>
-            <span className="pr-divide" aria-hidden="true"/>
-            <button
-              type="button"
-              className="pr-aux-link"
-              onClick={() => {
-                setNewTaskPrefill('');
-                setNewTaskSourceMode('controlled_maps');
-                setNewTaskOpen(true);
-              }}
-            >
-              <MapPin size={13} aria-hidden="true"/>
-              人工地图核对
-            </button>
-            <span className="pr-divide" aria-hidden="true"/>
-            <button
-              type="button"
-              className={`pr-aux-link${activeTab === 'outreach' ? ' is-active' : ''}`}
-              aria-current={activeTab === 'outreach' ? 'page' : undefined}
-              onClick={() => selectTab('outreach')}
-            >
-              开发信
-            </button>
-          </div>
-        </div>
-
         <section
           className={`prospecting-panel is-workspace${isBiFramedTab ? ' is-bi-stage' : ' is-surface-card'}`}
-          role="tabpanel"
           aria-label={currentMeta.label}
         >
           {activeTab === 'outreach' && generation && (

@@ -29,22 +29,26 @@ import {
   LinearGridIcon,
   LinearLayoutIcon,
   LinearListIcon,
+  LinearMailIcon,
   LinearMetaIcon,
   LinearNotebookIcon,
   LinearPlugIcon,
   LinearPlusIcon,
   LinearRadarIcon,
   LinearRobotIcon,
+  LinearSearchIcon,
   LinearSignOutIcon,
   LinearTranslateIcon,
   LinearUsersIcon,
   LinearWhatsAppIcon,
+  LinearWorkflowIcon,
   LinearZaloIcon,
 } from '../shared/LinearIcons';
 import {useStore} from '../shared/store-context';
 import {
   POPOVER_VIEWPORT_MARGIN,
   activePrimarySection,
+  activeProspectingSubnav,
   chatPlatformItems,
   chatPlatformPath,
   clampPopoverLayout,
@@ -53,6 +57,7 @@ import {
   isOrderLinkedSectionActive,
   orderSubnavItems,
   primaryNavItems,
+  prospectingSubnavItems,
   readExpandedGroups,
   resolveChatPlatform,
   resolveSettingsSection,
@@ -156,6 +161,14 @@ function chatPlatformIcon(id: ChatPlatform) {
   if (id === 'whatsapp') return <LinearWhatsAppIcon size={14}/>;
   if (id === 'meta') return <LinearMetaIcon size={14}/>;
   return <LinearZaloIcon size={14}/>;
+}
+
+function prospectingSubnavIcon(to: string) {
+  if (to === '/prospecting') return <LinearGridIcon size={14}/>;
+  if (to === '/prospecting/leads') return <LinearSearchIcon size={14}/>;
+  if (to === '/prospecting/flow') return <LinearWorkflowIcon size={14}/>;
+  if (to === '/prospecting/list') return <LinearListIcon size={14}/>;
+  return <LinearMailIcon size={14}/>;
 }
 
 function userInitial(name: string): string {
@@ -359,6 +372,7 @@ export function OrderSidebar({
   const lowerPath = location.pathname.toLowerCase();
   const pathPlatformHint = lowerPath === '/chat/zalo' ? 'zalo' : lowerPath === '/chat/meta' ? 'meta' : null;
   const activeChatPlatform = resolveChatPlatform(searchParams.get('platform') ?? pathPlatformHint);
+  const activeProspectingPath = activeProspectingSubnav(location.pathname, location.search);
   const inCustomersList = lowerPath === '/customers' || lowerPath.startsWith('/customers/');
   const inItineraries = lowerPath === '/itineraries' || lowerPath.startsWith('/itineraries/');
   const inOrdersList = lowerPath === '/records' || lowerPath === '/orders' || lowerPath === '/quotes';
@@ -435,6 +449,28 @@ export function OrderSidebar({
                   aria-current={active ? 'page' : undefined}
                 >
                   {chatPlatformIcon(item.id)}
+                  <span>{item.label}</span>
+                </Link>
+              </li>
+            );
+          })}
+        </ul>
+      );
+    }
+
+    if (groupId === 'prospecting') {
+      return (
+        <ul className={listClass}>
+          {prospectingSubnavItems.map(item => {
+            const active = activePrimary === 'prospecting' && activeProspectingPath === item.to;
+            return (
+              <li key={item.to} className="sb-tree-item">
+                <Link
+                  to={item.to}
+                  className={`sb-leaf${active ? ' is-active' : ''}`}
+                  aria-current={active ? 'page' : undefined}
+                >
+                  {prospectingSubnavIcon(item.to)}
                   <span>{item.label}</span>
                 </Link>
               </li>

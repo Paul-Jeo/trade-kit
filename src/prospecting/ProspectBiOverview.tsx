@@ -202,7 +202,9 @@ export function ProspectBiOverview({
   const riverXs = [1, 168, 335, 502];
   const riverBarW = 8;
   const riverCy = 83;
-  const riverHeights = funnel.map(step => (step.count / maxFunnel) * 76);
+  const riverHeights = funnel.map(step =>
+    step.count > 0 ? Math.max(10, (step.count / maxFunnel) * 58) : 2.5,
+  );
 
   const replyRatioPct = view.replyRate === null ? 0 : view.replyRate * 100;
   const trendPeak = Math.max(1, ...trendDays.map(d => Math.max(d.contactedCount, d.repliedCount)));
@@ -257,7 +259,7 @@ export function ProspectBiOverview({
       sub:
         followupsError || followupsQueue === null
           ? '跟进数据暂不可用'
-          : `D+3 ${counts.day3Due} · D+7 ${counts.day7Due}`,
+          : `第 3 天 ${counts.day3Due} 家 · 第 7 天 ${counts.day7Due} 家`,
       dotColor: 'var(--warn)',
       attention: !followupsError && followupsQueue !== null && counts.due > 0,
     },
@@ -372,14 +374,30 @@ export function ProspectBiOverview({
                     const mid = (x + y) / 2;
                     const s = riverHeights[idx];
                     const d = riverHeights[idx + 1];
+                    const bothZero = funnel[idx].count === 0 && funnel[idx + 1].count === 0;
+                    if (bothZero) {
+                      return (
+                        <line
+                          key={idx}
+                          x1={x}
+                          y1={riverCy}
+                          x2={y}
+                          y2={riverCy}
+                          stroke="var(--sep-strong)"
+                          strokeWidth="1.2"
+                          strokeDasharray="4 4"
+                          opacity="0.7"
+                        />
+                      );
+                    }
                     const upper = `M${x},${riverCy - s} C${mid},${riverCy - s} ${mid},${riverCy - d} ${y},${riverCy - d}`;
                     const lower = `L${y},${riverCy + d} C${mid},${riverCy + d} ${mid},${riverCy + s} ${x},${riverCy + s} Z`;
                     const lowerCurve = `M${x},${riverCy + s} C${mid},${riverCy + s} ${mid},${riverCy + d} ${y},${riverCy + d}`;
                     const color = RIVER_STROKE_VARS[idx];
                     return (
                       <g key={idx} className="pr-rband">
-                        <path d={upper + lower} fill={color} opacity="0.16"/>
-                        <path d={upper + lower} fill="url(#pr-river-stripe)" opacity="0.45"/>
+                        <path d={upper + lower} fill={color} opacity="0.14"/>
+                        <path d={upper + lower} fill="url(#pr-river-stripe)" opacity="0.4"/>
                         <path
                           d={upper}
                           pathLength={100}
@@ -393,23 +411,27 @@ export function ProspectBiOverview({
                           d={lowerCurve}
                           stroke={color}
                           strokeWidth="1"
-                          opacity="0.65"
+                          opacity="0.6"
                           fill="none"
                         />
                       </g>
                     );
                   })}
-                  {riverXs.map((x, idx) => (
-                    <rect
-                      key={idx}
-                      x={x}
-                      y={riverCy - riverHeights[idx]}
-                      width={riverBarW}
-                      height={Math.max(2, 2 * riverHeights[idx])}
-                      rx="3"
-                      fill={RIVER_STROKE_VARS[idx]}
-                    />
-                  ))}
+                  {riverXs.map((x, idx) => {
+                    const active = funnel[idx].count > 0;
+                    const halfH = active ? riverHeights[idx] : 6;
+                    return (
+                      <rect
+                        key={idx}
+                        x={x}
+                        y={riverCy - halfH}
+                        width={riverBarW}
+                        height={Math.max(4, 2 * halfH)}
+                        rx="3"
+                        fill={active ? RIVER_STROKE_VARS[idx] : 'var(--sep-strong)'}
+                      />
+                    );
+                  })}
                 </svg>
               </div>
               <div className="pr-fsteps">

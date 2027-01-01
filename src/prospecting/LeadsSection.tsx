@@ -487,6 +487,8 @@ export function LeadsSection({
           <div className="prospecting-batch-input-row">
             <input
               type="text"
+              name="leadQuery"
+              autoComplete="off"
               className="prospecting-query-input"
               aria-label="找客关键词"
               value={query}
@@ -704,6 +706,8 @@ export function LeadsSection({
               <div className="pr-cand-tools">
                 <input
                   type="search"
+                  name="candidateFilter"
+                  autoComplete="off"
                   className="pr-cand-search"
                   aria-label="筛选候选企业"
                   placeholder="筛选企业、国家或域名…"

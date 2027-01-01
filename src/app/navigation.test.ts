@@ -8,6 +8,7 @@ import {
   SIDEBAR_GROUPS_KEY,
   SIDEBAR_WIDTH,
   activePrimarySection,
+  activeProspectingSubnav,
   activeTradeGuideSection,
   chatPlatformItems,
   chatPlatformPath,
@@ -21,6 +22,7 @@ import {
   librarySubnavItems,
   orderSubnavItems,
   primaryNavItems,
+  prospectingSubnavItems,
   readExpandedGroups,
   readSidebarCollapsed,
   resolveChatPlatform,
@@ -113,9 +115,9 @@ test('primaryNavItems respects converged 5+4 Linear order with sidebar settings,
   assert.deepEqual(minimal.map(item => item.id), ['overview', 'chat', 'prospecting', 'orders', 'bots', 'trade-guide', 'settings']);
 });
 
-test('expandable groups and subnav item maps cover chat, customers, orders, library, and settings (trade-guide is single entry)', () => {
+test('expandable groups and subnav item maps cover chat, prospecting, customers, orders, library, and settings (trade-guide is single entry)', () => {
   assert.equal(isExpandableGroup('overview'), false);
-  assert.equal(isExpandableGroup('prospecting'), false);
+  assert.equal(isExpandableGroup('prospecting'), true);
   assert.equal(isExpandableGroup('bots'), false);
   assert.equal(isExpandableGroup('trade-guide'), false);
   assert.equal(isExpandableGroup('chat'), true);
@@ -123,6 +125,24 @@ test('expandable groups and subnav item maps cover chat, customers, orders, libr
   assert.equal(isExpandableGroup('orders'), true);
   assert.equal(isExpandableGroup('library'), true);
   assert.equal(isExpandableGroup('settings'), true);
+
+  assert.deepEqual(prospectingSubnavItems, [
+    {to: '/prospecting', label: '获客概览'},
+    {to: '/prospecting/leads', label: '搜客'},
+    {to: '/prospecting/flow', label: '自动流获客'},
+    {to: '/prospecting/list', label: '搜客清单'},
+    {to: '/prospecting/followups', label: '线索跟进'},
+  ]);
+  assert.equal(activeProspectingSubnav('/prospecting'), '/prospecting');
+  assert.equal(activeProspectingSubnav('/prospecting/leads'), '/prospecting/leads');
+  assert.equal(activeProspectingSubnav('/prospecting/flow'), '/prospecting/flow');
+  assert.equal(activeProspectingSubnav('/prospecting/list'), '/prospecting/list');
+  assert.equal(activeProspectingSubnav('/prospecting/dossier'), '/prospecting/list');
+  assert.equal(activeProspectingSubnav('/prospecting/followups'), '/prospecting/followups');
+  assert.equal(activeProspectingSubnav('/prospecting', '?tab=flow'), '/prospecting/flow');
+  assert.equal(activeProspectingSubnav('/prospecting/research'), null);
+  assert.equal(activeProspectingSubnav('/prospecting/outreach'), null);
+  assert.equal(activeProspectingSubnav('/customers'), null);
 
   assert.deepEqual(chatPlatformItems, [
     {id: 'whatsapp', label: 'WhatsApp'},
