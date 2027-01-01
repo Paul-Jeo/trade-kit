@@ -8645,6 +8645,28 @@ test('Overview BI Scheme B: 6 KPIs, stacked trend + prior dashed line, gauge, sc
   await page.goto('https://trade-kit.test/');
   await page.getByRole('heading', {name: '生意概览'}).waitFor();
 
+  // 0. Desktop 1440px header bar keeps title + both compact selects + all action buttons aligned on one single row
+  const titleBox = await page.locator('.ov-title-block').boundingBox();
+  const monthBox = await page.getByLabel('订单月份').boundingBox();
+  const curBox = await page.getByLabel('单证币种').boundingBox();
+  const syncBox = await page.getByRole('button', {name: '同步刷新'}).boundingBox();
+  const boardBox = await page.locator('.ov-bar a', {hasText: '商机看板'}).boundingBox();
+  const allOrdersBox = await page.locator('.ov-bar a', {hasText: '全部订单'}).boundingBox();
+  const newOrderBox = await page.locator('.ov-bar a', {hasText: '新建订单'}).boundingBox();
+  assert.ok(titleBox && monthBox && curBox && syncBox && boardBox && allOrdersBox && newOrderBox);
+  assert.ok(monthBox.width > 40 && monthBox.width < 180, `month select width should be compact, got ${monthBox.width}`);
+  assert.ok(curBox.width > 40 && curBox.width < 180, `currency select width should be compact, got ${curBox.width}`);
+  assert.ok(monthBox.height >= 30 && monthBox.height <= 34, `month select height=${monthBox.height}`);
+  assert.ok(curBox.height >= 30 && curBox.height <= 34, `currency select height=${curBox.height}`);
+  const titleMidY = titleBox.y + titleBox.height / 2;
+  for (const [label, box] of [
+    ['订单月份', monthBox], ['单证币种', curBox], ['同步刷新', syncBox],
+    ['商机看板', boardBox], ['全部订单', allOrdersBox], ['新建订单', newOrderBox],
+  ]) {
+    const midY = box.y + box.height / 2;
+    assert.ok(Math.abs(midY - titleMidY) <= 6, `header item ${label} midY=${midY} vs titleMidY=${titleMidY}`);
+  }
+
   // 1. Verify 6 KPI cards, truthful copy, basis markers, signed stacked bars + segmented previous dashed line, gauge, priority, CRM grid, order table
   assert.equal(await page.locator('.ov-strip .ov-kpi').count(), 6);
   assert.equal(await page.locator('[data-kpi="month-orders"] b').textContent(), '5');

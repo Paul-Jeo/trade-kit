@@ -66,7 +66,7 @@
 
 /* 顶部操作条 */
 .ov-bar { padding: 14px 4px; gap: var(--sp-1); }
-.ov-title-block { gap: 14px; }
+.ov-title-block { gap: 14px; flex: 0 0 auto; }
 .ov-identity { gap: 8px; }
 .ov-identity h1 {
   font-size: var(--fs-20);
@@ -82,9 +82,12 @@
   flex-shrink: 0;
 }
 .ov-divide-sm { height: 12px; }
-.ov-filters { gap: var(--sp-1); flex-wrap: wrap; }
+.ov-filters { gap: var(--sp-1); flex-wrap: wrap; flex: 0 1 auto; }
+.ov-filters > .btn { flex-shrink: 0; white-space: nowrap; height: var(--ctrl-h); }
 
-.ov-select {
+.ov-bar select.ov-select {
+  width: auto;
+  flex: 0 0 auto;
   min-height: var(--ctrl-h);
   height: var(--ctrl-h);
   padding: 0 8px;
@@ -97,7 +100,7 @@
   min-width: 0;
   cursor: pointer;
 }
-.ov-select:hover { border-color: var(--muted); }
+.ov-bar select.ov-select:hover { border-color: var(--muted); }
 
 .ov-tabset {
   display: inline-flex;
@@ -812,7 +815,7 @@
   .ov-volrow { grid-template-columns: minmax(0, 1fr) 24px 32px; gap: 3px; }
   .ov-gauge { padding: 14px 12px; }
   .ov-filters { gap: 6px; }
-  .ov-select { flex: 1 1 auto; padding: 0 6px; }
+  .ov-bar select.ov-select { flex: 1 1 auto; padding: 0 6px; }
   .ov-primary-btn { padding: 0 8px; }
 }
 
