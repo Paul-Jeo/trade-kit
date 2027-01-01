@@ -151,20 +151,26 @@ export function listFollowups(member: string): Promise<FollowupQueue> {
   });
 }
 
+export async function prospectMetrics(c: PoolClient, member: string) {
+  const args = [workspaceId,member];
+  const {rows:[counts]} = await c.query(`WITH contacts AS (
+    SELECT lead_id,bool_or(event_kind IN ('auto_sent','manual_first_touch')) AS sent,
+      bool_or(event_kind='replied') AS replied,bool_or(event_kind='bounced') AS bounced,
+      bool_or(event_kind='unsubscribed') AS unsubscribed
+    FROM prospect_contact_logs WHERE ${scope} GROUP BY lead_id)
+    SELECT (SELECT count(*)::int FROM prospect_leads WHERE ${scope} AND status='active') AS "totalLeads",
+      (SELECT count(*)::int FROM prospect_outreach_drafts WHERE ${scope}) AS "draftCount",
+      count(*) FILTER (WHERE sent)::int AS "sentCount",count(*) FILTER (WHERE sent AND replied)::int AS "repliedCount",
+      count(*) FILTER (WHERE sent AND NOT bounced)::int AS "unbouncedCount",
+      count(*) FILTER (WHERE sent AND bounced)::int AS "bouncedCount",count(*) FILTER (WHERE unsubscribed)::int AS "unsubscribedCount" FROM contacts`,args);
+  return {...counts,replyRate:counts.sentCount ? counts.repliedCount/counts.sentCount : 0};
+}
+
 export function getProspectAnalytics(member: string): Promise<ProspectAnalyticsSummary> {
   return store.transaction(async c => {
     await c.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY');
     const args = [workspaceId,member];
-    const {rows:[counts]} = await c.query(`WITH contacts AS (
-      SELECT lead_id,bool_or(event_kind IN ('auto_sent','manual_first_touch')) AS sent,
-        bool_or(event_kind='replied') AS replied,bool_or(event_kind='bounced') AS bounced,
-        bool_or(event_kind='unsubscribed') AS unsubscribed
-      FROM prospect_contact_logs WHERE ${scope} GROUP BY lead_id)
-      SELECT (SELECT count(*)::int FROM prospect_leads WHERE ${scope} AND status='active') AS "totalLeads",
-        (SELECT count(*)::int FROM prospect_outreach_drafts WHERE ${scope}) AS "draftCount",
-        count(*) FILTER (WHERE sent)::int AS "sentCount",count(*) FILTER (WHERE sent AND replied)::int AS "repliedCount",
-        count(*) FILTER (WHERE sent AND NOT bounced)::int AS "unbouncedCount",
-        count(*) FILTER (WHERE sent AND bounced)::int AS "bouncedCount",count(*) FILTER (WHERE unsubscribed)::int AS "unsubscribedCount" FROM contacts`,args);
+    const metrics = await prospectMetrics(c,member);
     const {rows:responses} = await c.query<ProspectAnalyticsRepliedLead & {kind:string}>(`SELECT * FROM (
       SELECT DISTINCT ON (lead_id,event_kind) lead_id AS "leadId",company_name AS "companyName",contact_email AS "contactEmail",
         occurred_at AS "repliedAt",event_kind AS kind FROM prospect_contact_logs l JOIN prospect_leads p USING(workspace_id,member_id)
@@ -177,7 +183,7 @@ export function getProspectAnalytics(member: string): Promise<ProspectAnalyticsS
     const bouncedLeads = responses.flatMap(({kind,repliedAt,...row}) => kind === 'bounced' ? [{...row,bouncedAt:repliedAt}] : []);
     const {rows:recentLogs} = await c.query<ProspectContactLog>(`SELECT ${logColumns} FROM prospect_contact_logs
       WHERE ${scope} ORDER BY occurred_at DESC,id LIMIT 50`,args);
-    return {...counts,replyRate:counts.sentCount ? counts.repliedCount/counts.sentCount : 0,repliedLeads,bouncedLeads,recentLogs};
+    return {...metrics,repliedLeads,bouncedLeads,recentLogs};
   });
 }
 

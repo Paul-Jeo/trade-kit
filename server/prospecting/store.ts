@@ -6,6 +6,11 @@ import type { MapsReview, MarketResearchReport, ProspectBatch, ProspectBatchSumm
 import { ApiError } from '../api-error.ts';
 import { store, workspaceId } from '../store.ts';
 
+// A Bot write and its idempotency receipt must commit or roll back together.
+export function prospectTransaction<T>(client: PoolClient | undefined, work: (c: PoolClient) => Promise<T>) {
+  return client ? work(client) : store.transaction(work);
+}
+
 export const scope = 'workspace_id=$1 AND member_id=$2';
 
 export const logColumns = `id,lead_id AS "leadId",draft_id AS "draftId",event_kind AS "eventKind",op_id AS "opId",
@@ -56,9 +61,14 @@ export async function listWorkspace(member: string): Promise<ProspectWorkspace> 
   const params = [workspaceId, member];
   const reports = await store.pool.query<MarketResearchReport>(
     `SELECT ${reportColumns} FROM prospect_research_reports WHERE ${scope} ORDER BY created_at DESC`, params);
-  const batches = await store.pool.query<ProspectBatchSummary>(
-    `SELECT ${batchColumns} FROM prospect_batches WHERE ${scope} ORDER BY created_at DESC`, params);
-  return {permissions: {canResearch: true, canProspect: true}, reports: reports.rows, batches: batches.rows};
+  return {permissions: {canResearch: true, canProspect: true}, reports: reports.rows, batches: await listBatches(member)};
+}
+
+export async function listBatches(member: string, limit?: number, batchId?: string, client?: PoolClient) {
+  const batches = await (client ?? store.pool).query<ProspectBatchSummary>(
+    `SELECT ${batchColumns} FROM prospect_batches WHERE ${scope} AND ($3::uuid IS NULL OR id=$3)
+      ORDER BY created_at DESC LIMIT $4`, [workspaceId,member,batchId,limit]);
+  return batches.rows;
 }
 
 // Match only the seller's named product. No price, customer data or whole catalogue enters the model.
@@ -72,8 +82,8 @@ export async function productHeadings(productName: string) {
   return rows.map(({code}) => ({code,label:productName+'（产品库已登记）'}));
 }
 
-export async function saveResearch(member: string, r: MarketResearchReport) {
-  await store.pool.query(`INSERT INTO prospect_research_reports(workspace_id,member_id,id,product_name,region,customer_profile,
+export async function saveResearch(member: string, r: MarketResearchReport, client?: PoolClient) {
+  await (client ?? store.pool).query(`INSERT INTO prospect_research_reports(workspace_id,member_id,id,product_name,region,customer_profile,
     keywords,hs_candidates_json,selected_hs_code,hs_version,hs_history,sources_json,summary,status,created_at,updated_at,region_metrics_json)
     VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$15,$16)`,
     [workspaceId,member,r.id,r.productName,r.region,r.customerProfile,JSON.stringify(r.keywords),JSON.stringify(r.hsCandidates),
@@ -178,7 +188,8 @@ async function attachLead(c: PoolClient, member: string, batch: ProspectBatch, h
   const socialJson = JSON.stringify(hit.socialLinks ?? {});
   const enrichment = hit.enrichmentStatus ?? ((hit.email || hit.phone || hit.whatsapp) ? 'enriched' : 'pending');
   const sourceUrl = hit.sourceUrl || hit.url || '';
-  const summary = (hit.excerpt || '').slice(0, 600);
+  const summary = (hit.summary || hit.excerpt || '').slice(0, 600);
+  const details = [hit.contactTitle ?? '',JSON.stringify(hit.addresses ?? []),JSON.stringify(hit.contacts ?? [])];
   if (hit.leadId) {
     await c.query(`UPDATE prospect_leads SET identity_keys=$4,crm_customer_id=$5,
       email=coalesce(nullif(email,''),$6),country=coalesce(nullif(country,''),$7),domain=coalesce(nullif(domain,''),$8),
@@ -187,17 +198,20 @@ async function attachLead(c: PoolClient, member: string, batch: ProspectBatch, h
       social_links_json=CASE WHEN social_links_json='{}'::jsonb THEN $12::jsonb ELSE social_links_json || $12::jsonb END,
       source_url=coalesce(nullif(source_url,''),$13),
       enrichment_status=CASE WHEN enrichment_status='enriched' THEN 'enriched' ELSE $14 END,
-      summary=coalesce(nullif(summary,''),$15)
+      summary=coalesce(nullif(summary,''),$15),contact_title=coalesce(nullif(contact_title,''),$16),
+      addresses_json=CASE WHEN addresses_json='[]' THEN $17::jsonb ELSE addresses_json END,
+      contacts_json=CASE WHEN contacts_json='[]' THEN $18::jsonb ELSE contacts_json END
       WHERE ${scope} AND id=$3`,
       [workspaceId,member,hit.leadId,keys,hit.crmCustomerId,hit.email ?? '',hit.country ?? '',hit.domain ?? '',
-        hit.phone ?? '',hit.whatsapp ?? '',hit.contactPerson ?? '',socialJson,sourceUrl,enrichment,summary]);
+        hit.phone ?? '',hit.whatsapp ?? '',hit.contactPerson ?? '',socialJson,sourceUrl,enrichment,summary,...details]);
   } else {
     hit.leadId = randomUUID();
     await c.query(`INSERT INTO prospect_leads(workspace_id,member_id,id,source_batch_id,company_name,domain,email,country,
-      identity_keys,crm_customer_id,phone,whatsapp,contact_person,social_links_json,source_url,enrichment_status,summary)
-      VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14::jsonb,$15,$16,$17)`,
+      identity_keys,crm_customer_id,phone,whatsapp,contact_person,social_links_json,source_url,enrichment_status,summary,
+      contact_title,addresses_json,contacts_json)
+      VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14::jsonb,$15,$16,$17,$18,$19::jsonb,$20::jsonb)`,
       [workspaceId,member,hit.leadId,batch.id,hit.companyName,hit.domain ?? '',hit.email ?? '',hit.country ?? '',
-        keys,hit.crmCustomerId,hit.phone ?? '',hit.whatsapp ?? '',hit.contactPerson ?? '',socialJson,sourceUrl,enrichment,summary]);
+        keys,hit.crmCustomerId,hit.phone ?? '',hit.whatsapp ?? '',hit.contactPerson ?? '',socialJson,sourceUrl,enrichment,summary,...details]);
   }
 }
 
@@ -227,8 +241,8 @@ async function evidence(c: PoolClient, member: string, batch: ProspectBatch, hit
 type Mutation = {kind: 'add'; items: ProspectCandidate[]; review?: MapsReview}
   | {kind: 'maps'; hitId: string; review: MapsReview} | {kind: RestoreAction; hitId: string};
 
-export function writeBatch(member: string, target: ProspectBatchSummary | string, op: Mutation) {
-  return store.transaction(async c => {
+export function writeBatch(member: string, target: ProspectBatchSummary | string, op: Mutation, client?: PoolClient) {
+  return prospectTransaction(client,async c => {
     // Serialize duplicate detection across concurrent batches and restore/undo for this member.
     await lockMember(c,member);
     if (typeof target !== 'string') {

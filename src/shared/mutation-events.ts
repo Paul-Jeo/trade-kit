@@ -10,6 +10,7 @@ import {
 
 const VALID_SCOPES = new Set<BotWorkspaceMutationScope>([
   'workspace',
+  'prospecting',
   'crm',
   'kb',
   'chat',

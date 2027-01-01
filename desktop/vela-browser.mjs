@@ -326,7 +326,7 @@ export class VelaBrowserManager {
     return {ok: true, state: space.state, footer: this.formatFooter()};
   }
 
-  async openPage({space: rawSpace = 'default', url, label, visible = true} = {}) {
+  async openPage({space: rawSpace = 'default', url, label, visible = true, manual = false} = {}) {
     const name = String(rawSpace || 'default').trim().slice(0, 64) || 'default';
     const targetUrl = url ? validateBrowserUrl(url, this.blockedOrigins) : null;
     if (!this.BrowserWindow || !this.session) {
@@ -397,6 +397,11 @@ export class VelaBrowserManager {
       entry.url = entry.win.webContents.getURL() || targetUrl;
       entry.title = entry.win.webContents.getTitle() || '';
       entry.lastSnapshotLines = [];
+    }
+    if (manual) {
+      if (entry.win.isMinimized?.()) entry.win.restore();
+      entry.win.focus();
+      return {ok: true, space: name, page: entry.label};
     }
     const snap = await this.snapshot({space: name, page: entry.label, delta: false});
     return {ok: true, space: name, page: entry.label, ...snap};

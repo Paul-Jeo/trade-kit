@@ -67,6 +67,8 @@ test('M4–M6 acquisition through manual follow-up on PG17',async t => {
     await db.query("UPDATE prospect_leads SET dossier_updated_at=now(),outreach_ineligible_reason='待核' WHERE workspace_id='old'");
     await db.query(sql);
     await db.query(sql);
+    assert.deepEqual((await db.query(`SELECT contact_title,addresses_json,contacts_json,verification_hold FROM prospect_leads
+      WHERE workspace_id='old'`)).rows,[{contact_title:'',addresses_json:[],contacts_json:[],verification_hold:false}]);
     assert.equal((await db.query("SELECT outreach_ineligible_reason FROM prospect_leads WHERE workspace_id='old'")).rows[0].outreach_ineligible_reason,'待核');
     assert.deepEqual((await db.query("SELECT dimension_key,source_kind,verdict,status,excerpt FROM prospect_evidences")).rows,
       [{dimension_key:'company_identity',source_kind:'maps',verdict:'pending',status:'active',excerpt:'Old'}]);

@@ -196,7 +196,7 @@ test('preload exposes exactly the bridge, never forwards events and every invoca
   const frame = {url: origin + '/chat'};
   const shell = {mainFrame: frame, isDestroyed: () => false};
   const event = {sender: shell, senderFrame: frame};
-  const names = ['setWindowTheme', 'getAppInfo', 'getDesktopPrefs', 'saveDesktopPrefs', 'syncSlotMetadata', 'setWhatsAppLayout', 'getStatus', 'refreshSync', 'switchPlatform', 'switchSlot', 'addSlot', 'removeSlot', 'resetSlot', 'reloadSlot', 'fillComposer', 'setAutoTranslate',
+  const names = ['setWindowTheme', 'getAppInfo', 'openBrowserSpace', 'getDesktopPrefs', 'saveDesktopPrefs', 'syncSlotMetadata', 'setWhatsAppLayout', 'getStatus', 'refreshSync', 'switchPlatform', 'switchSlot', 'addSlot', 'removeSlot', 'resetSlot', 'reloadSlot', 'fillComposer', 'setAutoTranslate',
     'setWhatsAppZoom', 'setSendTranslateConfig', 'navigateHistory'];
   registerHandlers({handle: (key, fn) => handlers[key] = fn}, shell, origin,
     Object.fromEntries(names.map(name => [name, () => name])));
@@ -4248,6 +4248,50 @@ test('bot cancellation checks run id and single concurrency, timeout also reaps 
     rmSync(join(root, 'pids'));
     assert.deepEqual(readdirSync(join(root, 'bot-runs')), []);
   }
+});
+
+test('openBrowserSpace authenticates, opens only official Maps in one focused page and forgets it on reset', async t => {
+  const root = temp(t), handlers = {}, windows = [];
+  let loggedIn = false;
+  const ses = Object.assign(new EventEmitter(), {
+    setPermissionRequestHandler() {}, setPermissionCheckHandler() {}, setDevicePermissionHandler() {},
+    setDisplayMediaRequestHandler() {}, setCertificateVerifyProc() {}, setProxy() {},
+    getUserAgent: () => 'Chrome/149', setUserAgent() {},
+    webRequest: {onBeforeRequest() {}, onCompleted() {}},
+    async fetch() { return loggedIn ? Response.json(signedIn) : Response.json({}, {status:401}); },
+  });
+  const shell = Object.assign(new EventEmitter(), {mainFrame:{url:origin + '/prospecting/leads'},session:ses,
+    setWindowOpenHandler() {},isDestroyed:() => false,async loadURL() {},send() {}});
+  const win = Object.assign(new EventEmitter(), {webContents:shell,isDestroyed:() => false,isVisible:() => true});
+  function BrowserWindow(opts) {
+    if (!opts.title?.startsWith('Vela 浏览器')) return win;
+    const page = Object.assign(new EventEmitter(), {focused:0,closed:false, visible:opts.show,
+      focus() { this.focused++; }, destroy() { this.closed = true; }, isDestroyed() { return this.closed; },
+      webContents:{loadURL:async url => { page.url = url; },getURL:() => page.url,getTitle:() => 'Maps'}});
+    windows.push(page);
+    return page;
+  }
+  await start({session:{fromPartition:() => ses},BrowserWindow,app:{async whenReady() {},getPath:() => root,quit() {}},
+    ipcMain:{handle:(name,handler) => handlers[name] = handler}},
+    loadConfig([], {LOCALAPPDATA:root,TRADEKIT_SERVER_URL:origin}), options => fakeBot(root,'ok',options));
+  const ipc = (name, value) => handlers['tk:' + name]({sender:shell,senderFrame:shell.mainFrame}, value);
+  const open = (url,space) => ipc('openBrowserSpace',{url,space});
+  const url = 'https://www.google.com/maps/place/Hanoi';
+  await assert.rejects(open(url));
+  loggedIn = true;
+  for (const bad of ['file:///x','javascript:alert(1)','https://127.0.0.1','http://maps.google.com/?q=x',
+    'https://maps.google.com.evil.test/?q=x','https://www.google.com/url?q=x','https://user@www.google.com/maps/place/x',
+    'https://google.com/maps/place/X',url+'a'.repeat(2048)]) await assert.rejects(open(bad));
+  await assert.rejects(open(url,'other'));
+  assert.equal(windows.length,0);
+  await open(url);
+  await open('https://maps.google.com/?q=Two','prospect-maps');
+  assert.equal(windows.length,1);
+  assert.equal(windows[0].url,'https://maps.google.com/?q=Two');
+  assert.ok(windows[0].visible && windows[0].focused >= 2);
+  assert.equal(shell.mainFrame.url,origin+'/prospecting/leads');
+  await ipc('resetSession');
+  assert.ok(windows[0].closed);
 });
 
 test('bot IPC aborts on identity, session, power and renderer changes without late UI events', async t => {

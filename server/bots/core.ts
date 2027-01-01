@@ -6,6 +6,7 @@ import { workspaceWriteTx, workspaceReadTx } from "./workspace-tools.ts";
 import { chatWriteTx } from "./chat-tools.ts";
 import { kbReadTx, kbWriteTx } from "./kb-tools.ts";
 import { overviewTx } from "./overview-tools.ts";
+import { prospectSummary, prospectWriteTx } from "./prospecting-tools.ts";
 import { settingsTx, updateTranslationTx } from "./settings-tools.ts";
 import { randomBytes } from "node:crypto";
 import type { PoolClient } from "pg";
@@ -145,7 +146,7 @@ export function core(a: Actor, action: string, input: unknown) {
         [JSON.stringify([...ownerKey(a),tool,opId])]);
       if (def.module === "orders" || def.module === "glossary" || tool === "vela_share_create")
         scopedCustomers = await customerIdsTx(c,raw,accounts,true);
-      if (def.module !== "chat" && def.module !== "crm" && !tool.startsWith("vela_bot_")) await lockWorkspaceTx(c);
+      if (def.module !== "chat" && def.module !== "crm" && def.module !== "prospecting" && !tool.startsWith("vela_bot_")) await lockWorkspaceTx(c);
     }
     const g = { ...raw, companyIds: await companyScope(c, raw) };
     if (typeof args.companyId === "string" && !g.companyIds.includes(args.companyId) &&
@@ -208,6 +209,11 @@ export type WriteResult = Omit<VelaCoreToolReceipt, "opId" | "tool" | "mutatedSc
 async function writeTx(c: PoolClient, a: Actor, grant: Grant, bot: BotProfile, g: BotCoreGrants, accounts: string[],
   tool: VelaCoreToolName, args: Args, opId: string, scopedCustomers?: Set<string>): Promise<WriteResult> {
   switch (tool) {
+    case "vela_prospect_save_research":
+    case "vela_prospect_ingest_candidates":
+    case "vela_prospect_add_evidence":
+    case "vela_prospect_save_draft":
+      return prospectWriteTx(c,a.owner,g,tool,args);
     case "vela_reply_propose":
       return proposeFollowupTx(c,a,bot.id,g,accounts,args,evidence(grant,args.evidence));
     case "vela_bot_update_memory":
@@ -284,6 +290,8 @@ async function read(c: PoolClient, a: Actor, grant: Grant, g: BotCoreGrants, acc
   const scope = [workspaceId, accounts, g.allowAllCustomers];
   let rows: Args[];
   switch (tool) {
+    case "vela_prospect_summary":
+      return wrapUntrustedToolResult(await prospectSummary(c,a.owner,g,args,limit));
     case "vela_overview_get":
       return wrapUntrustedToolResult(await overviewTx(c,a,g,accounts,args));
     case "vela_bot_get_self": {

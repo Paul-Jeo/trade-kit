@@ -1076,6 +1076,11 @@ ALTER TABLE prospect_leads
  ADD COLUMN IF NOT EXISTS ignored boolean NOT NULL DEFAULT false,
  ADD COLUMN IF NOT EXISTS notes text NOT NULL DEFAULT '';
 
+ALTER TABLE prospect_leads ADD COLUMN IF NOT EXISTS contact_title text NOT NULL DEFAULT '';
+ALTER TABLE prospect_leads ADD COLUMN IF NOT EXISTS addresses_json jsonb NOT NULL DEFAULT '[]'::jsonb;
+ALTER TABLE prospect_leads ADD COLUMN IF NOT EXISTS contacts_json jsonb NOT NULL DEFAULT '[]'::jsonb;
+ALTER TABLE prospect_leads ADD COLUMN IF NOT EXISTS verification_hold boolean NOT NULL DEFAULT false;
+
 ALTER TABLE prospect_batches
  ADD COLUMN IF NOT EXISTS search_provider text,
  ADD COLUMN IF NOT EXISTS search_degraded boolean NOT NULL DEFAULT false;

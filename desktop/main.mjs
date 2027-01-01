@@ -20,6 +20,7 @@ import {runMeta} from './meta-adapter.mjs';
 import {BotScheduler} from './bot-scheduler.mjs';
 import {BotBusyError, cleanBotRuns, CodexRunner} from './bot-runner.mjs';
 import {TranslationScheduler} from './translation-queue.mjs';
+import {officialMapsUrl} from '../src/prospect-rules.ts';
 import {VelaBrowserManager} from './vela-browser.mjs';
 import {SlotRecoveryError, cleanupSlotStorage, countQueuedSlotWork, removeSlotFromStore, slotQueueDirs, trackSlotQueueDir} from './slot-manager.mjs';
 import {createTrayHotkeyController, parseUnreadCountFromTitle, sanitizeSlotMetadata} from './tray-hotkey.mjs';
@@ -527,7 +528,7 @@ async function openWindow({app, session, BrowserWindow, Menu, Tray, nativeImage,
   let metaUrls = {};
   let identity = null;
   let generation = 0;
-  let botGeneration = 0, bot, scheduler;
+  let botGeneration = 0, bot, scheduler, browser;
   const translationScheduler = new TranslationScheduler({concurrency: 2, debounceMs: 500});
   let lastRateLimitNoticeAt = 0;
   const notifyRateLimited = () => {
@@ -554,6 +555,7 @@ async function openWindow({app, session, BrowserWindow, Menu, Tray, nativeImage,
     scheduler = null;
     bot?.dispose();
     bot = null;
+    browser = null;
   }
   let switchSeq = 0;
   let switchRequest = 0;
@@ -719,7 +721,7 @@ async function openWindow({app, session, BrowserWindow, Menu, Tray, nativeImage,
     const send = (channel, data) => {
       if (expected === botGeneration && !win.isDestroyed()) broadcast(channel, data);
     };
-    const browser = BrowserWindow && session ? new VelaBrowserManager({
+    browser = BrowserWindow && session ? new VelaBrowserManager({
       BrowserWindow,
       Menu,
       session,
@@ -2015,6 +2017,16 @@ async function openWindow({app, session, BrowserWindow, Menu, Tray, nativeImage,
   }
 
   const actions = {
+    async openBrowserSpace({space = 'prospect-maps', url} = {}) {
+      if (space !== 'prospect-maps' || typeof url !== 'string' || !/^https:\/\/(?:www|maps)\.google\.com\//i.test(url)
+        || /[\p{Cc}\\]/u.test(url) || !officialMapsUrl(url)) throw new Error('请使用 Google Maps 官方核对链接');
+      ensureRunner();
+      const currentBrowser = browser;
+      const result = await currentBrowser.openPage({space, url, label: 'p1', visible: true, manual: true});
+      if (currentBrowser !== browser) throw new Error('工作台登录已变更');
+      if (!result.ok) throw new Error(result.error);
+      return {ok: true};
+    },
     async setWhatsAppLayout(value, revision) {
       if (revision !== layoutRevision) return;
       const platform = normalizeDesktopPlatform(value?.platform);

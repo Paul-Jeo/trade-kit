@@ -11,7 +11,7 @@ import { hash, lockWorkspaceTx, store, workspaceId } from '../store.ts';
 import { draftText, resolveConfiguredModel, writeDraft, type DraftContext, type DraftText } from './agent.ts';
 import { leadColumns, readEvidence, readLead, summary, type LeadRow } from './dossier.ts';
 import { ProspectMailRejected, type Providers, type ProspectMailReceipt } from './service.ts';
-import { directory, lockMember, priorContact, scope, writeContact } from './store.ts';
+import { directory, lockMember, priorContact, prospectTransaction, scope, writeContact } from './store.ts';
 
 type Draft = Omit<ProspectOutreachDraft,'lead' | 'gates'>;
 const columns = `id,lead_id AS "leadId",model_subject AS "modelSubject",model_body AS "modelBody",
@@ -69,7 +69,7 @@ async function review(c: PoolClient, member: string, drafts: Draft[], leads: Lea
     const lead = summary(byId.get(draft.leadId)!,index);
     const proofs = byLead.get(lead.id) ?? [];
     const dnc = lead.dnc || recipientKeys(draft.recipientEmail).some(k => index.blocked.has(k));
-    const dossier = recomputeLeadDossier(proofs,dnc);
+    const dossier = recomputeLeadDossier(proofs,dnc,lead);
     const evidenceRevoked = proofs.some(e => e.status === 'revoked' && e.verdict === 'supports' &&
       dossier.dimensions[e.dimensionKey] !== 'verified');
     const verifiedEmails = contactAddresses(proofs);
@@ -98,12 +98,12 @@ function checkVersion(draft: Draft | undefined, version?: number) {
   if (draft?.status === 'sending' || draft?.status === 'sent') throw new ApiError(409,'开发信正在发送或已发送，不能重复操作');
 }
 
-export function saveOutreachDraft(member: string, id: string, input: SaveOutreachDraftInput) {
-  return saveDraft(member,id,input).then(({draft}) => draft);
+export function saveOutreachDraft(member: string, id: string, input: SaveOutreachDraftInput, client?: PoolClient) {
+  return saveDraft(member,id,input,undefined,client).then(({draft}) => draft);
 }
 
-function saveDraft(member: string, id: string, input: SaveOutreachDraftInput, generated?: DraftText | null) {
-  return store.transaction(async c => {
+function saveDraft(member: string, id: string, input: SaveOutreachDraftInput, generated?: DraftText | null, client?: PoolClient) {
+  return prospectTransaction(client,async c => {
     await lockMember(c,member);
     const lead = await readLead(c,member,id,true);
     const args = [workspaceId,member,id];

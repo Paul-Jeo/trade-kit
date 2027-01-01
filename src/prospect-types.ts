@@ -61,7 +61,42 @@ export interface ProspectSocialLinks {
   twitter?: string;
 }
 
-export interface ProspectIdentity {
+export const PROSPECT_ADDRESS_KINDS = ['operating','registered','other'] as const;
+export const PROSPECT_MAPS_VERDICTS = ['unverified','verified','mismatch','uncertain'] as const;
+export type ProspectAddressKind = typeof PROSPECT_ADDRESS_KINDS[number];
+export type ProspectMapsVerdict = typeof PROSPECT_MAPS_VERDICTS[number];
+
+export interface ProspectAddress {
+  id: string;
+  kind: ProspectAddressKind;
+  address: string;
+  country?: string;
+  mapsUrl?: string;
+  mapsVerdict: ProspectMapsVerdict;
+  mapsNote?: string;
+  mapsReviewedAt?: string | null;
+  sourceUrl?: string;
+}
+
+export interface ProspectContact {
+  id: string;
+  name: string;
+  title?: string;
+  email?: string;
+  phone?: string;
+  whatsapp?: string;
+  isPrimary?: boolean;
+  note?: string;
+}
+
+interface LeadDetails {
+  contactTitle?: string;
+  addresses?: ProspectAddress[];
+  contacts?: ProspectContact[];
+  verificationHold?: boolean;
+}
+
+export interface ProspectIdentity extends LeadDetails {
   companyName: string;
   domain?: string;
   email?: string;
@@ -132,7 +167,7 @@ export interface ProspectLeadFilters {
   query?: string;
 }
 
-export interface LeadUpdateInput {
+export interface LeadUpdateInput extends LeadDetails {
   ignored?: boolean;
   notes?: string;
   email?: string;
@@ -195,6 +230,7 @@ export interface MapsReview extends MapsReviewInput { reviewedAt: string; member
 export interface MapsEntry extends ProspectIdentity, MapsReviewInput {}
 
 export interface ProspectCandidate extends ProspectIdentity, SourceExcerpt {
+  summary?: string;
   enrichmentStatus?: LeadEnrichmentStatus;
   exclusionReason?: string;
   hardExcluded?: boolean;

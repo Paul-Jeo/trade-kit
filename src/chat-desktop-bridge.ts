@@ -303,6 +303,7 @@ export type DesktopFillComposerResult = {ok: boolean; reason?: string};
 export interface TradeKitDesktopBridge {
   platform?: string;
   setWindowTheme?(theme: 'light' | 'dark'): Promise<void>;
+  openBrowserSpace?(input: {space?: 'prospect-maps'; url: string}): Promise<{ok: true}>;
   getAppInfo?(): Promise<{name: 'Vela'; platform: string; standalone: boolean; serverOrigin: string}>;
   getDesktopPrefs?(): Promise<DesktopShellPrefs>;
   saveDesktopPrefs?(patch: Partial<DesktopShellPrefs>): Promise<DesktopShellPrefsResult>;
