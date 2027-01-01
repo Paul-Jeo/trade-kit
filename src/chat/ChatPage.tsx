@@ -2968,7 +2968,10 @@ export function ChatPage() {
     return (
       <div className="page chat-gate-page">
         <div className="page-heading">
-          <h1>聊天</h1>
+          <div className="chat-gate-heading-title">
+            <LinearChatsIcon size={16}/>
+            <h1>聊天</h1>
+          </div>
         </div>
         <section className="panel chat-gate-panel">
           <LinearChatsIcon size={32} className="chat-gate-icon"/>
@@ -3308,6 +3311,7 @@ export function ChatPage() {
                         <LinearDockLeftIcon size={15}/>
                       </button>
                     )}
+                    <LinearChatsIcon size={16} className="chat-head-icon"/>
                     <h2 className="chat-thread-heading">会话</h2>
                     <span className="chat-thread-total-badge" aria-live="polite">
                       {threadsLoading ? '…' : threadsCountBadge}

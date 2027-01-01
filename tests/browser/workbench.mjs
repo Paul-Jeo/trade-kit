@@ -8807,6 +8807,336 @@ test('Overview BI Scheme B: 6 KPIs, stacked trend + prior dashed line, gauge, sc
   assert.equal(botOverflow, 0, `1440px + 312px bot sidebar overflow=${botOverflow}`);
 });
 
+test('Vela Selected & Nav A: primary blue-block glyph, segmented/chip/tab states, keyboard focus, trade-guide 54px+256px, and 0 overflow', async context => {
+  const data = qaWorkspace();
+  const companyId = data.companies[0].id;
+  const now = new Date();
+  const curMonth = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+  const rawCustomers = [
+    {id: 'c-nav-1', name: 'Nordic Pack GmbH', stage: 'S3', status: 'open', tier: 'A', owner: '林晓', mustReply: true, dueFollowup: true, silentDays: 1, tags: ['volume:large']},
+    {id: 'c-nav-2', name: 'Mekong Trade Co', stage: 'S2', status: 'open', tier: 'B', owner: '陈宇', mustReply: false, dueFollowup: false, silentDays: 5, tags: ['volume:medium']},
+  ];
+  data.customers = rawCustomers.map(c => ({
+    id: c.id, name: c.name, address: '', contact: '', phone: '', registration: '', email: '', note: '',
+    disabled: false, version: 1, updated: `${curMonth}-05T00:00:00Z`,
+  }));
+  const ord = createOrder(data.templates[0], data, companyId);
+  ord.id = 'ord-nav-1';
+  ord.number = 'VE-NAV-01';
+  ord.date = `${curMonth}-06`;
+  ord.updated = `${curMonth}-06`;
+  ord.currency = 'USD';
+  ord.customer = rawCustomers[0].name;
+  ord.doc.stage = 'quote';
+  ord.doc.customerPick = {customerId: rawCustomers[0].id, syncedAt: `${curMonth}-06T00:00:00Z`};
+  ord.schemes[0].products[0].name = 'Solar Panel 600W';
+  ord.schemes[0].products[0].quantity = '10';
+  ord.schemes[0].products[0].price = '120';
+  data.quotes = [ord];
+  const snapshot = makeBrowserCrmSnapshot(rawCustomers);
+
+  const page = await browser.newPage({viewport: {width: 1440, height: 900}});
+  const errors = [];
+  context.after(async () => {
+    await page.close();
+    assert.deepEqual(errors, []);
+  });
+  page.setDefaultTimeout(6000);
+  page.on('pageerror', err => errors.push(err.message));
+  await page.addInitScript(id => {
+    localStorage.setItem('trade-kit-current-company', id);
+    localStorage.removeItem('trade-kit-sidebar-collapsed-v1');
+  }, companyId);
+  await page.route('**/*', route => {
+    const request = route.request();
+    const {pathname} = new URL(request.url());
+    if (request.isNavigationRequest()) return route.fulfill({path: 'dist/index.html'});
+    if (pathname.startsWith('/assets/')) return route.fulfill({path: join('dist/assets', basename(pathname))});
+    if (pathname === '/favicon.ico' || pathname === '/favicon.svg') return route.fulfill({status: 204});
+    if (pathname === '/api/session') return route.fulfill({json: {openAccess: false, user: {id: 'u-lin', role: 'admin', name: '林晓'}}});
+    if (pathname === '/api/state' && request.method() === 'GET') return route.fulfill({json: {revision: 1, data}});
+    if (pathname === '/api/crm/snapshot') return route.fulfill({json: snapshot});
+    if (pathname === '/api/crm/events' || pathname.endsWith('/timeline')) return route.fulfill({json: {events: [], nextCursor: null}});
+    if (pathname.startsWith('/api/itineraries/customer/')) return route.fulfill({json: {customerId: decodeURIComponent(pathname.split('/').pop() || ''), itineraries: [], minutes: []}});
+    if (pathname === '/api/bots/me') return route.fulfill({json: {pendingReviewCount: 0, policy: {enabled: false}, activeRun: null, killSwitch: {disabled: false, reason: ''}}});
+    if (pathname === '/api/bots/workspace') return route.fulfill({json: {bots: [{id: '11111111-1111-4111-8111-111111111111', name: 'CRM 助手', description: '', avatar: 'robot', presetKind: 'crm', agent: 'codex', model: 'gpt-5.4', reasoningEffort: 'medium', paused: false, soul: '', memory: '', enabledMcpIds: [], capabilities: {crmSync: true, orderPrefill: true, browserAutomation: true}, createdAt: '2026-12-18T00:00:00Z', updatedAt: '2026-12-18T00:00:00Z'}], chats: [], automations: []}});
+    if (pathname === '/api/bots/chats/by-scope') return route.fulfill({json: {chat: null, messages: []}});
+    if (pathname === '/api/bots/decisions/pending') return route.fulfill({json: {count: 0, decisions: []}});
+    if (pathname === '/api/bots/plans') return route.fulfill({json: {plans: []}});
+    if (pathname === '/api/bots/crm-updates') return route.fulfill({json: {items: []}});
+    return route.fulfill({status: 404, json: {}});
+  });
+
+  const resolveTokens = () => page.evaluate(() => {
+    const probe = document.createElement('div');
+    probe.style.position = 'fixed';
+    probe.style.visibility = 'hidden';
+    document.body.appendChild(probe);
+    const read = (prop, token) => {
+      probe.style[prop] = `var(${token})`;
+      return getComputedStyle(probe)[prop];
+    };
+    const res = {
+      surface: read('backgroundColor', '--surface'),
+      brand: read('color', '--brand'),
+      brandHover: read('color', '--brand-hover'),
+      brandSoft: read('backgroundColor', '--brand-soft'),
+      brandBtnBg: read('backgroundColor', '--brand-btn-bg'),
+      brandBtnFg: read('color', '--brand-btn-fg'),
+      sepStrong: read('borderTopColor', '--sep-strong'),
+    };
+    probe.remove();
+    return res;
+  });
+
+  for (const theme of ['light', 'dark']) {
+    await page.emulateMedia({colorScheme: theme});
+    await page.setViewportSize({width: 1440, height: 900});
+    await page.goto('https://trade-kit.test/');
+    await page.getByRole('heading', {name: '生意概览'}).waitFor();
+    const tok = await resolveTokens();
+
+    // 1. Primary active sidebar row: 24x24 blue-block white-line glyph + soft blue row + 216px width
+    const navStats = await page.evaluate(() => {
+      const aside = document.getElementById('app-sidebar');
+      const row = aside.querySelector('.sb-nav a.sb-row.is-active');
+      const glyph = row.querySelector('.sb-glyph');
+      const rs = getComputedStyle(row);
+      const gs = getComputedStyle(glyph);
+      const gr = glyph.getBoundingClientRect();
+      const titleIcon = document.querySelector('.ov-title-icon');
+      return {
+        sidebarW: Math.round(aside.getBoundingClientRect().width),
+        rowBg: rs.backgroundColor,
+        rowColor: rs.color,
+        rowWeight: rs.fontWeight,
+        glyphBg: gs.backgroundColor,
+        glyphColor: gs.color,
+        glyphRadius: gs.borderRadius,
+        glyphW: Math.round(gr.width),
+        glyphH: Math.round(gr.height),
+        titleIconColor: getComputedStyle(titleIcon).color,
+      };
+    });
+    assert.equal(navStats.sidebarW, 216, `${theme} expanded sidebar width`);
+    assert.equal(navStats.rowBg, tok.brandSoft, `${theme} active nav row bg`);
+    assert.equal(navStats.rowColor, tok.brandHover, `${theme} active nav row color`);
+    assert.equal(navStats.rowWeight, '600', `${theme} active nav row weight`);
+    assert.equal(navStats.glyphBg, tok.brandBtnBg, `${theme} active glyph bg`);
+    assert.equal(navStats.glyphColor, tok.brandBtnFg, `${theme} active glyph fg`);
+    assert.equal(navStats.glyphRadius, '5px', `${theme} active glyph radius`);
+    assert.equal(navStats.glyphW, 24, `${theme} active glyph width`);
+    assert.equal(navStats.glyphH, 24, `${theme} active glyph height`);
+    assert.equal(navStats.titleIconColor, tok.brand, `${theme} overview header icon brand color`);
+
+    // 2. Overview 1440px topbar 6 controls stay aligned on a single row
+    const titleBox = await page.locator('.ov-title-block').boundingBox();
+    const titleMidY = titleBox.y + titleBox.height / 2;
+    for (const loc of [
+      page.getByLabel('订单月份'),
+      page.getByLabel('单证币种'),
+      page.getByRole('button', {name: '同步刷新'}),
+      page.locator('.ov-bar a', {hasText: '商机看板'}),
+      page.locator('.ov-bar a', {hasText: '全部订单'}),
+      page.locator('.ov-bar a', {hasText: '新建订单'}),
+    ]) {
+      const box = await loc.boundingBox();
+      assert.ok(box && Math.abs((box.y + box.height / 2) - titleMidY) <= 6, `${theme} topbar single-row check`);
+    }
+
+    // 3. Segmented switch (团队/我的 & 金额/单数): 1px brand border + --surface bg + brand text + zero jitter
+    for (const groupName of ['统计范围', '统计单位']) {
+      const grp = page.getByRole('group', {name: groupName});
+      const btns = grp.locator('button');
+      const beforeGroup = await grp.boundingBox();
+      const beforeFirst = await btns.nth(0).boundingBox();
+      const beforeSecond = await btns.nth(1).boundingBox();
+      const activeBefore = await btns.nth(0).evaluate(el => {
+        const s = getComputedStyle(el);
+        return {bg: s.backgroundColor, color: s.color, border: s.borderTopColor, bw: s.borderTopWidth, weight: s.fontWeight, z: s.zIndex};
+      });
+      assert.equal(activeBefore.bg, tok.surface, `${theme} ${groupName} active bg`);
+      assert.equal(activeBefore.color, tok.brand, `${theme} ${groupName} active color`);
+      assert.equal(activeBefore.border, tok.brand, `${theme} ${groupName} active border`);
+      assert.equal(activeBefore.bw, '1px', `${theme} ${groupName} active border width`);
+      assert.equal(activeBefore.weight, '600', `${theme} ${groupName} active weight`);
+
+      const inactiveBefore = await btns.nth(1).evaluate(el => {
+        const s = getComputedStyle(el);
+        return {bg: s.backgroundColor, border: s.borderTopColor};
+      });
+      assert.equal(inactiveBefore.bg, tok.surface, `${theme} ${groupName} inactive bg`);
+      assert.equal(inactiveBefore.border, tok.sepStrong, `${theme} ${groupName} inactive border`);
+
+      await btns.nth(1).click();
+      await page.waitForTimeout(180);
+      const afterGroup = await grp.boundingBox();
+      const afterFirst = await btns.nth(0).boundingBox();
+      const afterSecond = await btns.nth(1).boundingBox();
+      assert.ok(Math.abs(afterGroup.height - beforeGroup.height) <= 0.5, `${theme} ${groupName} height jitter`);
+      assert.ok(Math.abs(afterGroup.width - beforeGroup.width) <= 1, `${theme} ${groupName} width jitter (${beforeGroup.width} -> ${afterGroup.width})`);
+      assert.ok(Math.abs(afterFirst.height - beforeFirst.height) <= 0.5 && Math.abs(afterSecond.height - beforeSecond.height) <= 0.5);
+
+      const activeAfter = await btns.nth(1).evaluate(el => {
+        const s = getComputedStyle(el);
+        return {bg: s.backgroundColor, color: s.color, border: s.borderTopColor, weight: s.fontWeight};
+      });
+      assert.equal(activeAfter.bg, tok.surface, `${theme} ${groupName} switched active bg`);
+      assert.equal(activeAfter.color, tok.brand, `${theme} ${groupName} switched active color`);
+      assert.equal(activeAfter.border, tok.brand, `${theme} ${groupName} switched active border`);
+      assert.equal(activeAfter.weight, '600', `${theme} ${groupName} switched active weight`);
+      await btns.nth(0).click();
+    }
+
+    // 4. Keyboard :focus-visible outline check on segmented control
+    const teamBtn = page.getByRole('group', {name: '统计范围'}).getByRole('button', {name: '团队'});
+    await teamBtn.focus();
+    await page.keyboard.press('Tab');
+    const focusInfo = await page.evaluate(() => {
+      const el = document.activeElement;
+      const s = getComputedStyle(el);
+      return {
+        text: el.textContent?.trim(),
+        outlineStyle: s.outlineStyle,
+        outlineWidth: s.outlineWidth,
+        outlineColor: s.outlineColor,
+        zIndex: s.zIndex,
+      };
+    });
+    assert.equal(focusInfo.text, '我的', `${theme} Tab moved focus to 我的`);
+    assert.equal(focusInfo.outlineStyle, 'solid', `${theme} focus-visible outline solid`);
+    assert.equal(focusInfo.outlineWidth, '2px', `${theme} focus-visible outline 2px`);
+    assert.equal(focusInfo.outlineColor, tok.brand, `${theme} focus-visible outline brand`);
+    assert.equal(focusInfo.zIndex, '2', `${theme} focus-visible z-index`);
+
+    // 5. CRM page: expandable parent active blue glyph + leaf active soft blue + Tab 2px brand underline + Filter chip selected
+    await page.goto('https://trade-kit.test/customers');
+    await page.getByRole('heading', {name: '客户管理'}).waitFor();
+    const crmStyles = await page.evaluate(() => {
+      const parent = document.querySelector('#app-sidebar .sb-nav button.sb-row.has-active-child');
+      const parentGlyph = parent.querySelector('.sb-glyph');
+      const leaf = document.querySelector('#app-sidebar a.sb-leaf.is-active');
+      const tab = document.querySelector('.cust-view-bar button.is-active');
+      const chip = document.querySelector('.crm-chip.is-active');
+      const headerIcon = document.querySelector('.crm-head-title > svg');
+      const ps = getComputedStyle(parent);
+      const pgs = getComputedStyle(parentGlyph);
+      const ls = getComputedStyle(leaf);
+      const ts = getComputedStyle(tab);
+      const cs = getComputedStyle(chip);
+      return {
+        parentBg: ps.backgroundColor,
+        parentColor: ps.color,
+        parentGlyphBg: pgs.backgroundColor,
+        parentGlyphColor: pgs.color,
+        leafBg: ls.backgroundColor,
+        leafColor: ls.color,
+        leafWeight: ls.fontWeight,
+        tabColor: ts.color,
+        tabBorderBottomWidth: ts.borderBottomWidth,
+        tabBorderBottomColor: ts.borderBottomColor,
+        tabWeight: ts.fontWeight,
+        chipBg: cs.backgroundColor,
+        chipColor: cs.color,
+        chipBorderColor: cs.borderTopColor,
+        chipWeight: cs.fontWeight,
+        headerIconColor: getComputedStyle(headerIcon).color,
+      };
+    });
+    assert.equal(crmStyles.parentBg, tok.brandSoft, `${theme} CRM parent nav bg`);
+    assert.equal(crmStyles.parentColor, tok.brandHover, `${theme} CRM parent nav color`);
+    assert.equal(crmStyles.parentGlyphBg, tok.brandBtnBg, `${theme} CRM parent glyph bg`);
+    assert.equal(crmStyles.parentGlyphColor, tok.brandBtnFg, `${theme} CRM parent glyph fg`);
+    assert.equal(crmStyles.leafBg, tok.brandSoft, `${theme} CRM leaf bg`);
+    assert.equal(crmStyles.leafColor, tok.brandHover, `${theme} CRM leaf color`);
+    assert.equal(crmStyles.leafWeight, '600', `${theme} CRM leaf weight`);
+    assert.equal(crmStyles.tabColor, tok.brand, `${theme} CRM active tab color`);
+    assert.equal(crmStyles.tabBorderBottomWidth, '2px', `${theme} CRM active tab underline width`);
+    assert.equal(crmStyles.tabBorderBottomColor, tok.brand, `${theme} CRM active tab underline color`);
+    assert.equal(crmStyles.tabWeight, '600', `${theme} CRM active tab weight`);
+    assert.equal(crmStyles.chipBg, tok.brandSoft, `${theme} CRM active chip bg`);
+    assert.equal(crmStyles.chipColor, tok.brandHover, `${theme} CRM active chip color`);
+    assert.equal(crmStyles.chipBorderColor, tok.brand, `${theme} CRM active chip border`);
+    assert.equal(crmStyles.chipWeight, '600', `${theme} CRM active chip weight`);
+    assert.equal(crmStyles.headerIconColor, tok.brand, `${theme} CRM header icon color`);
+
+    // 6. Trade Guide: auto-collapsed 54px rail + 256px directory tree + brand header icon; leaving restores 216px
+    await page.goto('https://trade-kit.test/trade-guide');
+    await page.locator('.tg-dir').waitFor();
+    await page.waitForTimeout(220);
+    const tgStats = await page.evaluate(() => {
+      const aside = document.getElementById('app-sidebar');
+      const dir = document.querySelector('.tg-dir');
+      const activeGlyph = aside.querySelector('.sb-nav a.sb-row.is-active > .sb-glyph');
+      const dirIcon = document.querySelector('.tg-dir-title > svg');
+      const topIcon = document.querySelector('.tg-topbar-icon');
+      return {
+        sidebarW: Math.round(aside.getBoundingClientRect().width),
+        dirW: Math.round(dir.getBoundingClientRect().width),
+        glyphBg: getComputedStyle(activeGlyph).backgroundColor,
+        glyphColor: getComputedStyle(activeGlyph).color,
+        dirIconColor: getComputedStyle(dirIcon).color,
+        topIconColor: getComputedStyle(topIcon).color,
+      };
+    });
+    assert.equal(tgStats.sidebarW, 54, `${theme} trade-guide 54px auto-collapsed rail`);
+    assert.equal(tgStats.dirW, 256, `${theme} trade-guide 256px directory tree`);
+    assert.equal(tgStats.glyphBg, tok.brandBtnBg, `${theme} trade-guide rail active glyph bg`);
+    assert.equal(tgStats.glyphColor, tok.brandBtnFg, `${theme} trade-guide rail active glyph fg`);
+    assert.equal(tgStats.dirIconColor, tok.brand, `${theme} trade-guide dir icon brand`);
+    assert.equal(tgStats.topIconColor, tok.brand, `${theme} trade-guide topbar icon brand`);
+
+    // Navigating away to /records restores expanded 216px sidebar & segmented period switch + brand icon
+    await page.goto('https://trade-kit.test/records');
+    await page.getByRole('heading', {name: '订单记录'}).waitFor();
+    await page.waitForTimeout(220);
+    const recStats = await page.evaluate(() => {
+      const aside = document.getElementById('app-sidebar');
+      const recIcon = document.querySelector('.rec-heading-title > svg');
+      const activeSeg = document.querySelector('.rec-period-tabs button.is-active');
+      const ss = getComputedStyle(activeSeg);
+      return {
+        sidebarW: Math.round(aside.getBoundingClientRect().width),
+        iconColor: getComputedStyle(recIcon).color,
+        segBg: ss.backgroundColor,
+        segColor: ss.color,
+        segBorder: ss.borderTopColor,
+      };
+    });
+    assert.equal(recStats.sidebarW, 216, `${theme} leaving trade-guide restores 216px sidebar`);
+    assert.equal(recStats.iconColor, tok.brand, `${theme} records header icon brand`);
+    assert.equal(recStats.segBg, tok.surface, `${theme} records segmented bg`);
+    assert.equal(recStats.segColor, tok.brand, `${theme} records segmented color`);
+    assert.equal(recStats.segBorder, tok.brand, `${theme} records segmented border`);
+
+    // Settings header icon brand color
+    await page.goto('https://trade-kit.test/settings?section=companies');
+    await page.locator('.st-header-title > svg').first().waitFor();
+    const stIconColor = await page.locator('.st-header-title > svg').first().evaluate(el => getComputedStyle(el).color);
+    assert.equal(stIconColor, tok.brand, `${theme} settings header icon brand`);
+  }
+
+  // 7. 1440px + 312px Global Bot Sidebar concurrent on Trade Guide & 390px mobile zero overflow across pages
+  await page.emulateMedia({colorScheme: 'light'});
+  await page.setViewportSize({width: 1440, height: 900});
+  await page.goto('https://trade-kit.test/trade-guide');
+  await page.locator('.tg-dir').waitFor();
+  await page.locator('[data-shell-right-toggle="header"]').click();
+  await page.locator('.global-bot-sidebar').waitFor();
+  await page.waitForTimeout(120);
+  const tgBotOverflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+  assert.equal(tgBotOverflow, 0, `1440px trade-guide + 312px bot sidebar overflow=${tgBotOverflow}`);
+  await page.locator('.global-bot-sidebar button[aria-label="收起 Bot 侧栏"]').click();
+
+  await page.setViewportSize({width: 390, height: 844});
+  for (const path of ['/', '/customers', '/records', '/trade-guide', '/settings?section=companies']) {
+    await page.goto(`https://trade-kit.test${path}`);
+    await page.waitForTimeout(120);
+    const mobileOverflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+    assert.equal(mobileOverflow, 0, `390px mobile overflow on ${path}: ${mobileOverflow}`);
+  }
+});
+
 test('Prospecting BI Scheme A Wave 1: 6 KPIs, river, reply gauge (—), priority, tasks, 7d trend, 5-step AutoFlow 9-gate blocks, legacy routes, no team toggle, themes & 0 overflow', async context => {
   const nowIso = '2026-12-31T08:00:00.000Z';
   const data = qaWorkspace();
