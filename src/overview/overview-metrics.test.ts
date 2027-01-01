@@ -9,6 +9,10 @@ import {advanceToDeal, advanceToShipping, backTo} from '../orders/stage.ts';
 import {computeOverviewMetrics, formatCurrencyBuckets, orderStageAmount} from './overview-metrics.ts';
 import {filterCustomerSummaries, summarizeCustomers} from '../crm/customer-views.ts';
 import {computeOverviewBi, type OverviewSession} from '../overview-domain.ts';
+import {
+  buildMonotonePath, computeChartScale, computeMoMDelta, filterOverviewOrders,
+  formatCompactAxis, overviewMonthOptions, priorityCustomersOf, splitMoneyParts,
+} from './overview-view.ts';
 import {DEFAULT_CRM_TAG_CATALOG, type CrmOpportunity} from '../crm-domain.ts';
 import type {CrmDashboardSnapshotInput} from '../crm-dashboard.ts';
 
@@ -403,4 +407,44 @@ test('BI fails closed without ownership and never treats open-access Vela as a m
   assert.equal(shared.crm?.mustReply, 0);
   assert.equal(shared.crm?.silentActivate, 0);
   assert.equal(shared.crm?.dueFollowup, 3);
+});
+
+test('overview view helpers format months, scales, MoM deltas, filters, and priority customers without turning null into zero', () => {
+  const {data, companyId, order, snapshot} = biFixture();
+  order('2026-12-09', '1200.50');
+  order('2026-12-10', 'invalid');
+  order('2026-06-15', '500');
+  order('2026-11-09', '1000');
+
+  const months = overviewMonthOptions(data.quotes, companyId, '2026-12');
+  assert.equal(months[0].value, '2026-12');
+  assert.equal(months[0].label, '2026 年 12 月');
+  assert.ok(months.some(m => m.value === '2026-06'));
+
+  const bi = computeOverviewBi(data, companyId, snapshot, admin, {month: '2026-12'});
+  assert.deepEqual(splitMoneyParts(bi.monthTotals.amount, 'USD'), {integer: '1,200', fraction: '.50'});
+  assert.equal(splitMoneyParts(null, 'USD'), null);
+
+  const deltaAmt = computeMoMDelta(bi.monthTotals, bi.previousTotals, 'amount');
+  assert.equal(deltaAmt.direction, 'up');
+  assert.ok(deltaAmt.rate !== null && Math.abs(deltaAmt.rate - 20.05) < 0.01);
+  assert.deepEqual(computeMoMDelta({count: 1, amount: null}, bi.previousTotals, 'amount'), {rate: null, direction: null});
+  assert.deepEqual(computeMoMDelta(bi.monthTotals, {count: 0, amount: null}, 'count'), {rate: null, direction: null});
+
+  const scale = computeChartScale(bi.daily, 'amount');
+  assert.ok(scale.max >= 1200.5 && scale.step > 0);
+  assert.equal(formatCompactAxis(0), '0');
+  assert.equal(formatCompactAxis(1500), '1.5k');
+  assert.equal(formatCompactAxis(2_000_000), '2M');
+  assert.ok(buildMonotonePath([{x: 0, y: 10}, {x: 10, y: 20}, {x: 20, y: 15}]).startsWith('M0.00 10.00 C'));
+
+  const dayFiltered = filterOverviewOrders(bi.orders, {day: '2026-12-09', stage: null, onlyMissing: false});
+  assert.equal(dayFiltered.length, 1);
+  assert.equal(dayFiltered[0].date, '2026-12-09');
+  const stageFiltered = filterOverviewOrders(bi.orders, {day: null, stage: 'shipping', onlyMissing: false});
+  assert.equal(stageFiltered.length, 0);
+
+  const priority = priorityCustomersOf(bi.crm);
+  assert.equal(priority.length, 3);
+  assert.equal(priority[0].mustReply, true);
 });

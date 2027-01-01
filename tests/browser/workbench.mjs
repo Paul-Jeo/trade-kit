@@ -335,15 +335,15 @@ test('Overview and CRM share identical snapshot counts on drilldown, reject inva
   });
 
   await page.goto('https://trade-kit.test/');
-  await page.getByRole('heading', {name: '商机阶段分布'}).waitFor();
+  await page.getByRole('heading', {name: '商机阶段'}).waitFor();
 
-  const tierA = page.locator('.ov-kpi-cell[href*="tier_a"] .ov-kpi-value');
-  await tierA.filter({hasText: /^1$/}).waitFor();
+  const tierA = page.locator('.ov-tier-row a[href*="tier_a"]');
+  await tierA.filter({hasText: /A 档重点客户\s*1\s*人/}).waitFor();
   assert.equal(await page.locator('.ov-bot-banner').count(), 0);
   const beforeRefresh = stateReads;
   syncRequested = true;
   await page.getByRole('button', {name: '同步刷新'}).click();
-  await tierA.filter({hasText: /^2$/}).waitFor();
+  await tierA.filter({hasText: /A 档重点客户\s*2\s*人/}).waitFor();
   assert.ok(stateReads > beforeRefresh);
   const sync = await page.evaluate(() => window.__syncRun);
   assert.equal(sync.kind, 'crm_daily');
@@ -354,10 +354,10 @@ test('Overview and CRM share identical snapshot counts on drilldown, reject inva
     window.__scheduler({state: 'committing', activeRunId: 'scheduled-1'});
     window.__scheduler({state: 'idle', activeRunId: null});
   });
-  await tierA.filter({hasText: /^1$/}).waitFor();
+  await tierA.filter({hasText: /A 档重点客户\s*1\s*人/}).waitFor();
   syncRequested = true;
   await page.evaluate(() => window.dispatchEvent(new Event('focus')));
-  await tierA.filter({hasText: /^2$/}).waitFor();
+  await tierA.filter({hasText: /A 档重点客户\s*2\s*人/}).waitFor();
   await page.goto('https://trade-kit.test/customers?customer=c2');
   const drawer = page.locator('.crm-drawer');
   await drawer.getByText(/AI 刚更新了客户档位/).waitFor();
@@ -375,6 +375,7 @@ test('Overview and CRM share identical snapshot counts on drilldown, reject inva
 
   // Drill down from Overview popular tag -> 1 matching customer row
   await page.goto('https://trade-kit.test/');
+  await page.getByRole('button', {name: '热门标签'}).click();
   await page.getByRole('button', {name: /价格.*1 位/}).click();
   await page.waitForURL(/\/customers\?view=list&tag=concern%3Aprice/);
   await page.getByText('Cebu Home').waitFor();
@@ -382,7 +383,7 @@ test('Overview and CRM share identical snapshot counts on drilldown, reject inva
 
   // Drill down from Overview volume 未分级 -> uses stable tagId and matches 1 row (BLOCKER 7)
   await page.goto('https://trade-kit.test/');
-  await page.locator('.ov-donut-legend-row', {hasText: '未分级'}).click();
+  await page.locator('.ov-volrow', {hasText: '未分级'}).click();
   await page.waitForURL(/\/customers\?view=list&tag=volume%3Aunclassified/);
   await page.getByText('Cebu Home').waitFor();
   assert.equal(await page.locator('.crm-table tbody tr').count(), 1);
@@ -405,7 +406,7 @@ test('Overview and CRM share identical snapshot counts on drilldown, reject inva
   // Narrow viewport 390px has zero horizontal overflow on Overview and Customers
   await page.setViewportSize({width: 390, height: 844});
   await page.goto('https://trade-kit.test/');
-  await page.getByRole('heading', {name: '商机阶段分布'}).waitFor();
+  await page.getByRole('heading', {name: '商机阶段'}).waitFor();
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth), 0);
 
   // Presentation mode toggle is permanently removed from sidebar
@@ -8549,4 +8550,219 @@ test('Scheme 3 unified Chat Bot: single composer, streaming vela-reply-cards mas
       assert.equal(metrics.streamOverflow, 0, `${theme} ${width}px stream overflow=${metrics.streamOverflow}`);
     }
   }
+});
+
+test('Overview BI Scheme B: 6 KPIs, stacked trend + prior dashed line, gauge, scope lock, day/metric drilldown, CRM retry, themes, reduced motion, and 0 overflow', async context => {
+  const data = qaWorkspace();
+  const companyId = data.companies[0].id;
+  const now = new Date();
+  const curMonth = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+  const prevDate = new Date(Date.UTC(now.getFullYear(), now.getMonth() - 1, 1));
+  const prevMonth = prevDate.toISOString().slice(0, 7);
+  const emptyDate = new Date(Date.UTC(now.getFullYear(), now.getMonth() - 3, 1));
+  const emptyMonth = emptyDate.toISOString().slice(0, 7);
+
+  const rawCustomers = [
+    {id: 'cust-lin', name: 'Manila Solar Co', stage: 'S3', status: 'open', tier: 'A', owner: '林晓', mustReply: true, dueFollowup: true, silentDays: 1, tags: ['volume:large', 'interest:sample']},
+    {id: 'cust-chen', name: 'Dubai Grid LLC', stage: 'S2', status: 'open', tier: 'B', owner: '陈宇', mustReply: false, dueFollowup: true, silentDays: 9, tags: ['volume:medium', 'concern:price']},
+    {id: 'cust-unassigned', name: 'Jakarta Light', stage: 'S1', status: 'open', tier: 'C', owner: '', mustReply: false, dueFollowup: false, silentDays: 2, tags: ['volume:small']},
+  ];
+  data.customers = rawCustomers.map(c => ({
+    id: c.id, name: c.name, address: 'Port Ave 1', contact: 'Alex', phone: '+63 900', registration: '', email: 'a@b.test', note: '',
+    disabled: false, version: 1, updated: `${curMonth}-05T00:00:00Z`,
+  }));
+
+  function makeOrder(id, date, customer, stage, price, currency = 'USD', opts = {}) {
+    const o = createOrder(data.templates[0], data, companyId);
+    o.id = id;
+    o.number = `VE-${id}`;
+    o.date = date;
+    o.updated = date;
+    o.currency = currency;
+    o.customer = customer ? customer.name : '';
+    o.doc.stage = stage;
+    if (customer) o.doc.customerPick = {customerId: customer.id, syncedAt: `${date}T00:00:00Z`};
+    o.schemes[0].products[0].name = opts.missingProduct ? '' : 'JA Solar 715W';
+    o.schemes[0].products[0].unit = 'PCS';
+    o.schemes[0].products[0].quantity = '10';
+    o.schemes[0].products[0].price = price;
+    o.schemes[0].products[0].quoteOnly = Boolean(opts.quoteOnly);
+    return o;
+  }
+
+  const cLin = data.customers[0];
+  const cChen = data.customers[1];
+  const cUnassigned = data.customers[2];
+
+  const oLinQuote = makeOrder('lin-01', `${curMonth}-05`, cLin, 'quote', '100');
+  const oLinDealMissing = makeOrder('lin-02', `${curMonth}-10`, cLin, 'deal', '200', 'USD', {quoteOnly: true});
+  const oChenShip = makeOrder('chen-01', `${curMonth}-05`, cChen, 'shipping', '300');
+  const oUnassigned = makeOrder('un-01', `${curMonth}-12`, cUnassigned, 'quote', '50');
+  const oPrevLin = makeOrder('prev-01', `${prevMonth}-05`, cLin, 'quote', '80');
+  const oPrevChen = makeOrder('prev-02', `${prevMonth}-10`, cChen, 'deal', '120');
+  const oEur = makeOrder('eur-01', `${curMonth}-08`, cLin, 'quote', '20', 'EUR');
+  data.quotes = [oLinQuote, oLinDealMissing, oChenShip, oUnassigned, oPrevLin, oPrevChen, oEur];
+
+  const snapshot = makeBrowserCrmSnapshot(rawCustomers);
+  let sessionPayload = {openAccess: false, user: {id: 'u-lin', role: 'admin', name: '林晓'}};
+  let failCrm = false;
+
+  const page = await browser.newPage({viewport: {width: 1440, height: 900}});
+  const errors = [];
+  context.after(async () => {
+    await page.close();
+    assert.deepEqual(errors, []);
+  });
+  page.setDefaultTimeout(6000);
+  page.on('pageerror', err => errors.push(err.message));
+  await page.addInitScript(id => localStorage.setItem('trade-kit-current-company', id), companyId);
+  await page.route('**/*', route => {
+    const request = route.request();
+    const {pathname} = new URL(request.url());
+    if (request.isNavigationRequest()) return route.fulfill({path: 'dist/index.html'});
+    if (pathname.startsWith('/assets/')) return route.fulfill({path: join('dist/assets', basename(pathname))});
+    if (pathname === '/favicon.ico' || pathname === '/favicon.svg') return route.fulfill({status: 204});
+    if (pathname === '/api/session') return route.fulfill({json: sessionPayload});
+    if (pathname === '/api/state' && request.method() === 'GET') return route.fulfill({json: {revision: 1, data}});
+    if (pathname === '/api/crm/snapshot') {
+      if (failCrm) return route.fulfill({status: 503, json: {error: 'CRM 服务维护中'}});
+      return route.fulfill({json: snapshot});
+    }
+    if (pathname === '/api/bots/me') return route.fulfill({json: {pendingReviewCount: 0, policy: {enabled: false}, activeRun: null, killSwitch: {disabled: false, reason: ''}}});
+    if (pathname === '/api/bots/workspace') return route.fulfill({json: {bots: [{id: '11111111-1111-4111-8111-111111111111', name: 'CRM 助手', description: '', avatar: 'robot', presetKind: 'crm', agent: 'codex', model: 'gpt-5.4', reasoningEffort: 'medium', paused: false, soul: '', memory: '', enabledMcpIds: [], capabilities: {crmSync: true, orderPrefill: true, browserAutomation: true}, createdAt: '2026-12-18T00:00:00Z', updatedAt: '2026-12-18T00:00:00Z'}], chats: [], automations: []}});
+    if (pathname === '/api/bots/chats/by-scope') return route.fulfill({json: {chat: null, messages: []}});
+    if (pathname === '/api/bots/decisions/pending') return route.fulfill({json: {count: 0, decisions: []}});
+    if (pathname === '/api/bots/plans') return route.fulfill({json: {plans: []}});
+    if (pathname === '/api/bots/crm-updates') return route.fulfill({json: {items: []}});
+    if (pathname.startsWith('/api/itineraries/customer/')) return route.fulfill({json: {customerId: decodeURIComponent(pathname.split('/').pop() || ''), itineraries: [], minutes: []}});
+    if (pathname === '/api/crm/events' || pathname.endsWith('/timeline')) return route.fulfill({json: {events: [], nextCursor: null}});
+    return route.fulfill({status: 404, json: {}});
+  });
+
+  await page.goto('https://trade-kit.test/');
+  await page.getByRole('heading', {name: '生意概览'}).waitFor();
+
+  // 1. Verify 6 KPI cards, truthful copy, basis markers, stacked bars + previous dashed line, gauge, priority, CRM grid, order table
+  assert.equal(await page.locator('.ov-strip .ov-kpi').count(), 6);
+  assert.equal(await page.locator('[data-kpi="month-orders"] b').textContent(), '4');
+  assert.equal(await page.locator('[data-kpi="active-customers"] b').textContent(), '3');
+  assert.equal(await page.locator('[data-kpi="must-reply"] b').textContent(), '1');
+  assert.equal(await page.locator('[data-kpi="due-followup"] b').textContent(), '2');
+  assert.equal(await page.locator('[data-kpi="silent-customers"] b').textContent(), '1');
+  await page.getByText(/单证额（含报价，非实收）/).waitFor();
+  await page.getByText(/按当前阶段，非历史转化/).waitFor();
+  assert.equal(await page.getByText(/其中逾期|跟进逾期/).count(), 0);
+
+  // Stacked bars + previous dashed line rendered
+  assert.ok(await page.locator('.ov-chart .ov-col rect').count() >= 3);
+  assert.equal(await page.locator('.ov-chart .ov-prev-line').count(), 1);
+  // Big total in USD = 1000 + 3000 + 500 = 4,500.00 (excludes EUR 4000 and null deal-missing)
+  await page.locator('.ov-sum').filter({hasText: '4,500.00'}).waitFor();
+  // Currency switch to EUR isolates EUR orders only
+  await page.getByLabel('单证币种').selectOption('EUR');
+  await page.locator('.ov-sum').filter({hasText: '200.00'}).waitFor();
+  assert.equal(await page.locator('[data-kpi="month-orders"] b').textContent(), '1');
+  await page.getByLabel('单证币种').selectOption('USD');
+  await page.locator('.ov-sum').filter({hasText: '4,500.00'}).waitFor();
+
+  // Unit switch 金额 / 单数 + basis modal
+  await page.getByRole('group', {name: '统计单位'}).getByRole('button', {name: '单数'}).click();
+  await page.locator('.ov-sum').filter({hasText: /^4$/}).waitFor();
+  await page.getByRole('group', {name: '统计单位'}).getByRole('button', {name: '金额'}).click();
+  await page.getByRole('button', {name: '查看统计口径'}).click();
+  await page.getByRole('dialog', {name: '统计口径'}).waitFor();
+  await page.keyboard.press('Escape');
+
+  // 2. Click specific day on chart (day 5 has 2 orders: oLinQuote & oChenShip) -> filters order table + clear button works
+  const day5 = `${curMonth}-05`;
+  const chartBox = await page.locator('.ov-chart').boundingBox();
+  const day5Rect = await page.locator(`.ov-chart .ov-col[data-day="${day5}"]`).boundingBox();
+  await page.mouse.click(day5Rect.x + day5Rect.width / 2, chartBox.y + chartBox.height / 2);
+  await page.locator('.ov-filter-chip', {hasText: `日期：${day5}`}).waitFor();
+  assert.equal(await page.locator('.ov-bottom a.ov-ord').count(), 2);
+  await page.getByRole('button', {name: '清除筛选'}).click();
+  assert.equal(await page.locator('.ov-bottom a.ov-ord').count(), 4);
+
+  // 3. Click missing KPI -> filters order table to missing orders; clicking missing order navigates directly to its targetSection (products)
+  await page.locator('[data-kpi="missing-orders"]').click();
+  await page.locator('.ov-filter-chip', {hasText: '仅缺项'}).waitFor();
+  const missingLink = page.locator(`.ov-bottom a.ov-ord[href="/orders/${oLinDealMissing.id}/products"]`);
+  await missingLink.waitFor();
+  assert.equal(await missingLink.locator('.ov-cash').textContent(), '待填金额');
+  await missingLink.click();
+  await page.waitForURL(new RegExp(`/orders/${oLinDealMissing.id}/products`));
+
+  // 4. Return to overview, test Admin scope switch 团队 -> 我的 (all panels update consistently)
+  await page.goto('https://trade-kit.test/');
+  await page.getByRole('heading', {name: '团队跟进'}).waitFor();
+  await page.getByRole('group', {name: '统计范围'}).getByRole('button', {name: '我的'}).click();
+  await page.getByRole('heading', {name: '到期跟进'}).waitFor();
+  assert.equal(await page.locator('[data-kpi="month-orders"] b').textContent(), '2');
+  assert.equal(await page.locator('[data-kpi="active-customers"] b').textContent(), '1');
+  await page.locator('.ov-sum').filter({hasText: '1,000.00'}).waitFor();
+
+  // Priority customers tab works and opens customer drawer
+  await page.locator('.ov-work a.ov-task').first().click();
+  await page.waitForURL(/\/customers\?customer=cust-lin/);
+
+  // 5. Empty month -> gauge shows '—' and order empty state appears
+  await page.goto('https://trade-kit.test/');
+  await page.getByLabel('订单月份').selectOption(emptyMonth);
+  await page.locator('.ov-gauge .ov-empty-rate', {hasText: '—'}).waitFor();
+  await page.getByRole('heading', {name: '当前范围暂无订单'}).waitFor();
+  await page.getByLabel('订单月份').selectOption(curMonth);
+
+  // 6. CRM failure shows alert with Retry without blocking order BI data; clicking Retry recovers CRM
+  failCrm = true;
+  await page.reload();
+  await page.locator('.ov-alert[role="alert"]').waitFor();
+  assert.equal(await page.locator('[data-kpi="month-orders"] b').textContent(), '4');
+  assert.equal(await page.locator('[data-kpi="active-customers"] b').textContent(), '—');
+  await page.locator('.ov-sum').filter({hasText: '4,500.00'}).waitFor();
+  failCrm = false;
+  await page.locator('.ov-alert').getByRole('button', {name: '重试'}).click();
+  await page.locator('[data-kpi="active-customers"] b', {hasText: '3'}).waitFor();
+
+  // 7. Member role strictly locks scope to '我的' with '团队' disabled + scopeNotice
+  sessionPayload = {openAccess: false, user: {id: 'u-lin-member', role: 'member', name: '林晓'}};
+  await page.reload();
+  await page.getByRole('heading', {name: '生意概览'}).waitFor();
+  const teamBtn = page.getByRole('group', {name: '统计范围'}).getByRole('button', {name: '团队'});
+  const mineBtn = page.getByRole('group', {name: '统计范围'}).getByRole('button', {name: '我的'});
+  assert.equal(await teamBtn.isDisabled(), true);
+  assert.equal(await mineBtn.getAttribute('aria-pressed'), 'true');
+  await page.locator('.ov-scope-notice').waitFor();
+  assert.equal(await page.locator('[data-kpi="month-orders"] b').textContent(), '2');
+  assert.equal(await page.locator('[data-kpi="active-customers"] b').textContent(), '1');
+
+  // Restore admin for full responsive, theme, Bot sidebar, and reduced-motion checks
+  sessionPayload = {openAccess: false, user: {id: 'u-lin', role: 'admin', name: '林晓'}};
+  await page.reload();
+  await page.getByRole('heading', {name: '生意概览'}).waitFor();
+
+  // 8. Reduced motion disables animations
+  await page.emulateMedia({reducedMotion: 'reduce'});
+  const animName = await page.locator('.ov-meter').evaluate(el => getComputedStyle(el).animationName);
+  assert.equal(animName, 'none');
+  await page.emulateMedia({reducedMotion: 'no-preference'});
+
+  // 9. Dark & light themes + 1920/1440(+312px Bot)/1280/768/390/320 viewports have 0 horizontal overflow
+  for (const theme of ['light', 'dark']) {
+    await page.emulateMedia({colorScheme: theme});
+    for (const [width, height] of [[1920, 1080], [1440, 900], [1280, 800], [768, 1024], [390, 844], [320, 640]]) {
+      await page.setViewportSize({width, height});
+      await page.waitForTimeout(80);
+      const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+      assert.equal(overflow, 0, `${theme} ${width}x${height} overflow=${overflow}`);
+    }
+  }
+
+  // 1440px + 312px Global Bot Sidebar concurrently open -> 0 horizontal overflow
+  await page.emulateMedia({colorScheme: 'light'});
+  await page.setViewportSize({width: 1440, height: 900});
+  await page.locator('[data-shell-right-toggle="header"]').click();
+  await page.locator('.global-bot-sidebar').waitFor();
+  await page.waitForTimeout(120);
+  const botOverflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+  assert.equal(botOverflow, 0, `1440px + 312px bot sidebar overflow=${botOverflow}`);
 });

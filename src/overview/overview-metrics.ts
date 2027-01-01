@@ -1,5 +1,7 @@
 export {
   addAmount,
+  companyOrders,
+  computeOverviewBi,
   computeOverviewMetrics,
   currencyBuckets,
   formatCurrencyBuckets,
@@ -8,6 +10,11 @@ export {
   type AttentionOrder,
   type CurrencyBucket,
   type CurrencyTotals,
+  type OverviewBi,
+  type OverviewBiOptions,
+  type OverviewBiOrder,
   type OverviewMetrics,
+  type OverviewScope,
+  type OverviewSession,
   type StageSummary,
 } from '../overview-domain.ts';
