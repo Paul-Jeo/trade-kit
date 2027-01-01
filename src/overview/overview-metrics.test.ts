@@ -4,10 +4,13 @@ import {type Quote} from '../domain.ts';
 import {seed} from '../seed.fixture.ts';
 import {createOrder} from '../documents.ts';
 import {upgradeCompanyWorkspace} from '../companies.ts';
-import {create as createCustomer, pickIntoOrder} from '../customers.ts';
+import {create as createCustomer, pickIntoOrder, unlink} from '../customers.ts';
 import {advanceToDeal, advanceToShipping, backTo} from '../orders/stage.ts';
 import {computeOverviewMetrics, formatCurrencyBuckets, orderStageAmount} from './overview-metrics.ts';
 import {filterCustomerSummaries, summarizeCustomers} from '../crm/customer-views.ts';
+import {computeOverviewBi, type OverviewSession} from '../overview-domain.ts';
+import {DEFAULT_CRM_TAG_CATALOG, type CrmOpportunity} from '../crm-domain.ts';
+import type {CrmDashboardSnapshotInput} from '../crm-dashboard.ts';
 
 test('overview metrics aggregate current company orders accurately by stage and month', () => {
   const data = upgradeCompanyWorkspace(seed());
@@ -173,4 +176,231 @@ test('valid zero and negative net totals are preserved, and company-scoped custo
   assert.equal(scoped[0].totalSummary, 'USD 90.00');
   const scopedOther = summarizeCustomers(data, 'empty-company');
   assert.equal(scopedOther[0].orderCount, 0);
+});
+
+const admin: OverviewSession = {user: {id: 'admin', name: 'Lin', role: 'admin'}, openAccess: false};
+const member: OverviewSession = {user: {id: 'member', name: 'Lin', role: 'member'}, openAccess: false};
+
+function biFixture() {
+  const data = upgradeCompanyWorkspace(seed());
+  const companyId = data.companies![0].id;
+  data.quotes = [];
+  data.customers = ['Mine', 'Other', 'Unknown'].map(name => createCustomer({
+    name, address: '', contact: '', phone: '', registration: '', email: '', note: '',
+  }));
+  const [mine, other, unknown] = data.customers;
+  function order(date: string, price: string, currency = 'USD', customer = mine) {
+    const q = pickIntoOrder(createOrder(data.templates[0], data, companyId), customer).order;
+    q.date = date;
+    q.currency = currency;
+    q.doc!.stage = 'quote';
+    Object.assign(q.schemes[0].products[0], {name: 'Sample', unit: '件', quantity: '1', price, quoteOnly: true});
+    data.quotes.push(q);
+    return q;
+  }
+  const profiles = data.customers.map(({id, name}, i) => ({
+    customerId: id, name, owner: [' Lin ，Lee, Lin ', 'Lina,lin', '  '][i], disabled: false,
+    tier: 'A' as const, doNotContact: false, legacySilentActivate: false, stageNeedsConfirm: false, version: 1,
+  }));
+  const opportunities: CrmOpportunity[] = profiles.map(({customerId}, i) => ({
+    id: 'opp-' + i, customerId, title: 'Business', stage: 'S1', isPrimary: true, status: 'open',
+    historicalWon: false, lossReasonTagIds: [], linkedOrderIds: [], version: 1,
+  }));
+  const snapshot: CrmDashboardSnapshotInput = {
+    profiles, opportunities, catalog: DEFAULT_CRM_TAG_CATALOG,
+    tagLinks: [
+      {entityType: 'customer', entityId: mine.id, tagId: 'volume:large', acceptance: 'confirmed', source: 'manual', evidenceVersion: '1'},
+      {entityType: 'opportunity', entityId: 'opp-0', tagId: 'interest:sample', acceptance: 'confirmed', source: 'manual', evidenceVersion: '1'},
+      {entityType: 'customer', entityId: other.id, tagId: 'concern:price', acceptance: 'confirmed', source: 'manual', evidenceVersion: '1'},
+    ],
+    signalsByCustomer: Object.fromEntries(profiles.map(p => [p.customerId, {mustReply: true, dueFollowup: true, silentDays: 7}])),
+  };
+  return {data, companyId, mine, other, unknown, snapshot, order};
+}
+
+test('BI keeps current stages, valid zero and missing amounts separate in each currency and day', () => {
+  const {data, companyId, order, snapshot} = biFixture();
+  const date = '2026-12-09';
+  const quote = order(date, '12.34', '');
+  const deal = order(date, '20');
+  const shipping = order(date, '30');
+  for (const q of [quote, deal, shipping]) {
+    const p = q.schemes[0].products[0];
+    p.quoteOnly = false;
+    q.schemes[0].products.push({...p, id: 'option', price: '7', quoteOnly: true});
+  }
+  deal.doc!.stage = 'deal';
+  shipping.doc!.stage = 'shipping';
+  const empty = order(date, '80');
+  empty.doc!.stage = 'deal';
+  order('2026-12-10', 'invalid');
+  order('2026-12-11', '0');
+  order(date, '99999', 'CNY');
+  order(date, '100000', 'EUR').companyId = 'elsewhere';
+  order('2026-12-32', '500');
+  order(date + 'T12:00:00', '500');
+  const bi = computeOverviewBi(data, companyId, snapshot, admin, {now: new Date(2026, 11, 12)});
+  assert.deepEqual(bi.currencies, ['USD', 'CNY']);
+  assert.equal(bi.currency, 'USD');
+  assert.equal(bi.monthTotals.amount?.toString(), '69.34');
+  assert.equal(bi.monthTotals.validAmountCount, 4);
+  assert.equal(bi.monthTotals.missingAmountCount, 2);
+  assert.equal(bi.orders.length, 6);
+  assert.deepEqual(bi.daily[8].stages.map(s => [s.stage, s.count, s.amount?.toString()]),
+    [['quote', 1, '19.34'], ['deal', 2, '20'], ['shipping', 1, '30']]);
+  assert.equal(bi.daily[8].date, date);
+  assert.equal(bi.daily[9].amount, null);
+  assert.equal(bi.daily[10].amount?.toString(), '0');
+  assert.equal(bi.orders.find(o => o.id === empty.id)?.targetSection, 'products');
+  const cny = computeOverviewBi(data, companyId, snapshot, admin, {month: '2026-12', currency: 'CNY'});
+  assert.equal(cny.monthTotals.amount?.toString(), '99999');
+  assert.equal(cny.orders.length, 1);
+  assert.equal(cny.crm?.totalActive, bi.crm?.totalActive);
+});
+
+test('BI chooses the primary currency by valid count then amount and preserves missing-only months', () => {
+  const {data, companyId, order, snapshot} = biFixture();
+  const month = '2026-12';
+  order('2026-12-01', '2', 'USD');
+  order('2026-12-01', '3', 'EUR');
+  order('2026-12-01', '', 'CNY');
+  order('2026-12-02', '', 'CNY');
+  order('2026-11-01', '99', 'USD');
+  assert.equal(computeOverviewBi(data, companyId, snapshot, admin, {month}).currency, 'EUR');
+  const bi = computeOverviewBi(data, companyId, snapshot, admin, {month, currency: 'CNY'});
+  assert.deepEqual(bi.monthTotals, {count: 2, amount: null, validAmountCount: 0, missingAmountCount: 2});
+  assert.equal(bi.previousTotals.count, 0);
+});
+
+test('BI aligns previous calendar days without rolling into another month or truncating its total', () => {
+  for (const [month, previous, days, priorDays] of [
+    ['2025-03', '2025-02', 31, 28], ['2024-03', '2024-02', 31, 29], ['2024-02', '2024-01', 29, 31],
+    ['2025-02', '2025-01', 28, 31], ['2025-05', '2025-04', 31, 30], ['2025-01', '2024-12', 31, 31],
+  ] as const) {
+    const {data, companyId, order, snapshot} = biFixture();
+    order(month + '-' + days, '8');
+    order(previous + '-' + priorDays, '4');
+    order(previous + '-01', '2');
+    order(previous + '-01', '999', 'CNY');
+    const bi = computeOverviewBi(data, companyId, snapshot, admin, {month});
+    assert.equal(bi.daily.length, days);
+    assert.equal(bi.daily.at(-1)?.amount?.toString(), '8');
+    assert.equal(bi.previousMonth, previous);
+    assert.equal(bi.previousTotals.amount?.toString(), '6');
+    assert.equal(bi.daily[0].previous?.amount?.toString(), '2');
+    if (days >= priorDays) assert.equal(bi.daily[priorDays - 1].previous?.amount?.toString(), '4');
+    if (days > priorDays) assert.equal(bi.daily[priorDays].previous, null);
+  }
+});
+
+test('BI completeness uses exactly the legacy issue check, with no rate for an empty month', () => {
+  const {data, companyId, order, snapshot} = biFixture();
+  const read = () => computeOverviewBi(data, companyId, snapshot, admin, {month: '2026-12'});
+  assert.equal(read().completeRate, null);
+  assert.equal(read().currency, 'USD');
+  order('2026-12-01', '10');
+  order('2026-12-02', '10').customer = '';
+  order('2026-12-03', '10').schemes[0].products[0].name = '';
+  const bi = read();
+  assert.equal(bi.completeRate, 1 / 3);
+  assert.equal(bi.stages[0].completeCount, 1);
+  assert.equal(bi.missingOrders.length, 2);
+  const legacy = computeOverviewMetrics(data, companyId);
+  assert.equal(legacy.pendingIssueOrders, bi.missingOrders.length);
+  for (const row of legacy.attentionList) {
+    const current = bi.orders.find(o => o.id === row.id)!;
+    assert.equal(current.issueCount, row.issueCount);
+    assert.equal(current.targetSection, row.targetSection);
+  }
+});
+
+test('BI constrains every drilldown to exact CRM owner tokens and linked customer IDs', () => {
+  const {data, companyId, mine, other, unknown, order, snapshot} = biFixture();
+  const date = '2026-12-01';
+  const own = order(date, '9');
+  order('2026-11-01', '11');
+  order('2026-11-01', '100', 'USD', other);
+  order(date, '100', 'USD', other);
+  order(date, '200', 'EUR', other);
+  order(date, '100', 'USD', unknown);
+  const unlinked = order(date, '100');
+  data.quotes[data.quotes.indexOf(unlinked)] = unlink(unlinked);
+  order(date, '100').doc!.customerPick!.customerId = 'missing';
+  const team = computeOverviewBi(data, companyId, snapshot, admin, {scope: 'team', month: '2026-12'});
+  assert.deepEqual(team.scopeSupport.availableScopes, ['team', 'mine']);
+  assert.equal(team.orders.length, 5);
+  assert.equal(team.crm?.totalActive, 3);
+  assert.deepEqual(team.unassigned, {orders: 3, customers: 1});
+  assert.equal(team.crm?.byOwner.find(o => o.label === 'Lin')?.count, 1);
+  for (const session of [admin, member]) {
+    const bi = computeOverviewBi(data, companyId, snapshot, session, {scope: session === admin ? 'mine' : 'team', month: '2026-12'});
+    assert.equal(bi.scope, 'mine');
+    assert.deepEqual(bi.orders.map(o => o.id), [own.id]);
+    assert.deepEqual(bi.currencies, ['USD']);
+    assert.equal(bi.monthTotals.count, 1);
+    assert.equal(bi.monthTotals.amount?.toString(), '9');
+    assert.equal(bi.daily[0].previous?.amount?.toString(), '11');
+    assert.equal(bi.daily[0].count, 1);
+    assert.equal(bi.stages[0].count, 1);
+    assert.equal(bi.completeRate, 1);
+    assert.equal(bi.missingOrders.length, 0);
+    assert.deepEqual(bi.unassigned, team.unassigned);
+    const crm = bi.crm!;
+    assert.deepEqual([crm.totalActive, crm.mustReply, crm.dueFollowup, crm.silentActivate, crm.tierA], [1, 1, 1, 1, 1]);
+    assert.deepEqual(crm.customers.map(c => c.customerId), [mine.id]);
+    assert.deepEqual(crm.byStage[0].opportunities.map(o => o.customerId), [mine.id]);
+    assert.equal(crm.boardOpportunities, 1);
+    assert.deepEqual(crm.byVolume.map(v => v.tagId), ['volume:large']);
+    assert.deepEqual(crm.byPopularTag.map(t => t.tagId), ['interest:sample']);
+    assert.deepEqual(crm.byOwner.map(o => [o.label, o.count, o.mustReply, o.dueFollowup]), [['Lin', 1, 1, 1]]);
+    assert.deepEqual(crm.byOwner[0].customers.map(c => c.customerId), [mine.id]);
+    assert.deepEqual(crm.mustReplyCustomers.map(c => c.customerId), [mine.id]);
+    if (session === member) {
+      assert.deepEqual(bi.scopeSupport.availableScopes, ['mine']);
+      assert.equal(bi.scopeSupport.canViewTeam, false);
+      assert.ok(bi.scopeNotice);
+    }
+  }
+});
+
+test('BI CRM drilldowns count active customers and each open or won opportunity independently of order filters', () => {
+  const {data, companyId, snapshot, mine} = biFixture();
+  const [first, second, third] = snapshot.profiles;
+  const [opp] = snapshot.opportunities;
+  const crm = computeOverviewBi(data, companyId, {
+    ...snapshot,
+    profiles: [first, {...second, disabled: true}, {...third, archivedAt: '2026-11-01'}],
+    opportunities: [...snapshot.opportunities,
+      {...opp, id: 'won', status: 'won', isPrimary: false},
+      {...opp, id: 'paused', status: 'paused', isPrimary: false}],
+  }, admin, {month: '2026-12'}).crm!;
+  assert.equal(crm.totalActive, 1);
+  assert.equal(crm.boardOpportunities, 2);
+  assert.equal(crm.byStage.find(s => s.key === 'won')?.opportunities[0].customerId, mine.id);
+  assert.equal(crm.byStage[0].opportunities.length, 1);
+  assert.deepEqual(crm.dueCustomers.map(c => c.customerId), [mine.id]);
+});
+
+test('BI fails closed without ownership and never treats open-access Vela as a member', () => {
+  const {data, companyId, order, snapshot} = biFixture();
+  order('2026-12-01', '1');
+  const opts = {month: '2026-12', scope: 'mine'} as const;
+  const unavailable = computeOverviewBi(data, companyId, null, member, opts);
+  assert.equal(unavailable.orders.length, 0);
+  assert.equal(unavailable.crm, null);
+  assert.ok(unavailable.scopeNotice);
+  const unmatched = computeOverviewBi(data, companyId, snapshot,
+    {...member, user: {...member.user, name: 'Li'}}, opts);
+  assert.equal(unmatched.orders.length, 0);
+  assert.equal(unmatched.crm?.totalActive, 0);
+  assert.ok(unmatched.scopeNotice);
+  const shared = computeOverviewBi(data, companyId, snapshot,
+    {openAccess: true, user: {id: 'open-access', role: 'admin', name: 'Vela'}}, opts);
+  assert.deepEqual(shared.scopeSupport.availableScopes, ['team']);
+  assert.equal(shared.scope, 'team');
+  assert.ok(shared.scopeNotice);
+  assert.equal(shared.orders.length, 1);
+  assert.equal(shared.crm?.mustReply, 0);
+  assert.equal(shared.crm?.silentActivate, 0);
+  assert.equal(shared.crm?.dueFollowup, 3);
 });
