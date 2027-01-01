@@ -4,11 +4,10 @@ import {today, type OrderStage} from '../domain';
 import {stageNames} from '../orders/OrderStage';
 import {useSession} from '../shared/Accounts';
 import {botDesktopClient} from '../shared/bot-desktop-client';
-import {BrandMark} from '../shared/BrandMark';
 import {useCrmSnapshot} from '../shared/crm-store';
 import {useCompany} from '../shared/current-company';
 import {
-  LinearChevronRightIcon, LinearCloseIcon, LinearPlusIcon, LinearSyncIcon,
+  LinearChevronRightIcon, LinearCloseIcon, LinearGridIcon, LinearPlusIcon, LinearSyncIcon,
 } from '../shared/LinearIcons';
 import {ShellRightPanelToggle} from '../shared/ShellRightPanelToggle';
 import {useStore} from '../shared/store-context';
@@ -308,7 +307,7 @@ export function OverviewPage() {
         <header className="ov-bar">
           <div className="ov-row ov-title-block">
             <div className="ov-row ov-identity">
-              <BrandMark size={24} className="ov-wordmark"/>
+              <LinearGridIcon size={16} className="ov-title-icon"/>
               <h1>生意概览</h1>
             </div>
             <span className="ov-divide" aria-hidden="true"/>

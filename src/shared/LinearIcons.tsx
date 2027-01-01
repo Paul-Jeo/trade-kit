@@ -28,10 +28,7 @@ function baseProps(size: number, props: LinearIconProps): SVGProps<SVGSVGElement
 export function LinearGridIcon({size = 16, ...props}: LinearIconProps) {
   return (
     <svg {...baseProps(size, props)}>
-      <rect x="3.5" y="3.5" width="7" height="7" rx="1.5"/>
-      <rect x="13.5" y="3.5" width="7" height="7" rx="1.5"/>
-      <rect x="3.5" y="13.5" width="7" height="7" rx="1.5"/>
-      <rect x="13.5" y="13.5" width="7" height="7" rx="1.5"/>
+      <path d="M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z"/>
     </svg>
   );
 }
@@ -39,8 +36,7 @@ export function LinearGridIcon({size = 16, ...props}: LinearIconProps) {
 export function LinearChatsIcon({size = 16, ...props}: LinearIconProps) {
   return (
     <svg {...baseProps(size, props)}>
-      <path d="M16 10.5a5.5 5.5 0 0 1-5.5 5.5H6l-2.5 2V10.5A5.5 5.5 0 0 1 9 5h1.5A5.5 5.5 0 0 1 16 10.5Z"/>
-      <path d="M16 8.5h1.5a4 4 0 0 1 4 4v5.5L19 16h-4a3.9 3.9 0 0 1-2.5-.9"/>
+      <path d="M5 4h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H9l-6 3V6a2 2 0 0 1 2-2ZM7 9h10m-10 4h6"/>
     </svg>
   );
 }
@@ -48,10 +44,7 @@ export function LinearChatsIcon({size = 16, ...props}: LinearIconProps) {
 export function LinearRadarIcon({size = 16, ...props}: LinearIconProps) {
   return (
     <svg {...baseProps(size, props)}>
-      <circle cx="12" cy="12" r="8.5"/>
-      <circle cx="12" cy="12" r="4.5"/>
-      <path d="M12 12 17.5 6.5"/>
-      <circle cx="12" cy="12" r="1" fill="currentColor" stroke="none"/>
+      <path d="M21 12a9 9 0 1 1-9-9 9 9 0 0 1 9 9Zm-4.6-2a5 5 0 1 1-2.5-2.5M12 12l6-6"/>
     </svg>
   );
 }
@@ -59,10 +52,7 @@ export function LinearRadarIcon({size = 16, ...props}: LinearIconProps) {
 export function LinearUsersIcon({size = 16, ...props}: LinearIconProps) {
   return (
     <svg {...baseProps(size, props)}>
-      <circle cx="9.5" cy="7.5" r="3.5"/>
-      <path d="M3.5 19.5a6 6 0 0 1 12 0"/>
-      <path d="M16 4.5a3 3 0 0 1 0 6"/>
-      <path d="M17.5 14a5 5 0 0 1 3 4.5"/>
+      <path d="M14 8a4 4 0 1 1-8 0 4 4 0 0 1 8 0ZM3 21v-2a5 5 0 0 1 5-5h4a5 5 0 0 1 5 5v2M17 5a3.5 3.5 0 0 1 0 6.5M19 15q2 1 2 4v2"/>
     </svg>
   );
 }
@@ -90,8 +80,7 @@ export function LinearNotebookIcon({size = 16, ...props}: LinearIconProps) {
 export function LinearDocsIcon({size = 16, ...props}: LinearIconProps) {
   return (
     <svg {...baseProps(size, props)}>
-      <path d="M14 3.5H7.5a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2h9a2 2 0 0 0 2-2V8.5Z"/>
-      <path d="M14 3.5V8.5h4.5M9 12.5h6M9 16h4"/>
+      <path d="M6 3h9l4 4v14H5V3ZM14 3v5h5M9 12h6M9 16h6"/>
     </svg>
   );
 }
@@ -99,8 +88,7 @@ export function LinearDocsIcon({size = 16, ...props}: LinearIconProps) {
 export function LinearRobotIcon({size = 16, ...props}: LinearIconProps) {
   return (
     <svg {...baseProps(size, props)}>
-      <rect x="4" y="7" width="16" height="13" rx="4"/>
-      <path d="M12 7V3H9M2 12v3m20-3v3M9 12v2m6-2v2M10 17h4"/>
+      <path d="M5 7h14q2 0 2 2v8q0 2-2 2H5q-2 0-2-2V9q0-2 2-2ZM12 7V3m-2 0h4M8 12v2m8-2v2M1 12v2m22-2v2"/>
     </svg>
   );
 }
@@ -120,7 +108,7 @@ export function LinearAiNodeIcon({size = 16, ...props}: LinearIconProps) {
 export function LinearBookIcon({size = 16, ...props}: LinearIconProps) {
   return (
     <svg {...baseProps(size, props)}>
-      <path d="M4.5 19V5.5A2 2 0 0 1 6.5 3.5h13v17h-13a2 2 0 0 1 0-4h13"/>
+      <path d="M4 3h4v18H4zM8 3h4v18H8zM14 5l4-1 4 16-4 1zM4 7h8"/>
     </svg>
   );
 }
@@ -128,8 +116,7 @@ export function LinearBookIcon({size = 16, ...props}: LinearIconProps) {
 export function LinearCompassIcon({size = 16, ...props}: LinearIconProps) {
   return (
     <svg {...baseProps(size, props)}>
-      <circle cx="12" cy="12" r="8.5"/>
-      <polygon points="15.2 8.8 13.4 13.4 8.8 15.2 10.6 10.6 15.2 8.8"/>
+      <path d="M21 12a9 9 0 1 1-9-9 9 9 0 0 1 9 9ZM8 16l2.4-5.6L16 8l-2.4 5.6Z"/>
     </svg>
   );
 }
@@ -157,8 +144,7 @@ export function LinearMegaphoneIcon({size = 14, ...props}: LinearIconProps) {
 export function LinearGearIcon({size = 16, ...props}: LinearIconProps) {
   return (
     <svg {...baseProps(size, props)}>
-      <circle cx="12" cy="12" r="3"/>
-      <path d="M12 3.5v2M12 18.5v2M3.5 12h2M18.5 12h2M6 6l1.4 1.4M16.6 16.6 18 18M18 6l-1.4 1.4M7.4 16.6 6 18"/>
+      <path d="M9.5 4 10 2h4l.5 2 2 .9 2.1-.8 2.3 3.6-1.6 1.8.4 2.1 2.1 1.3-1.1 4.1-2.4.1-1.5 1.7-.1 2.1-4 1.1-1.3-1.9-2.2-.4-1.8 1.2-3-2.9 1.1-2.1L4.6 14 2 13v-3l2.4-1 .9-1.8-.7-2 3.3-2.1Zm6 8a3.5 3.5 0 1 1-7 0 3.5 3.5 0 0 1 7 0Z"/>
     </svg>
   );
 }

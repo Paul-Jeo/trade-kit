@@ -22,6 +22,7 @@ import {
   LinearChevronDownIcon,
   LinearChevronLeftIcon,
   LinearChevronRightIcon,
+  LinearCompassIcon,
 } from '../shared/LinearIcons';
 import {ShellRightPanelToggle} from '../shared/ShellRightPanelToggle';
 import {useRegisterBotContext} from '../shared/shell-chrome';
@@ -444,6 +445,7 @@ export function TradeGuidePage() {
       >
         <div className="tg-dir-head">
           <div className="tg-dir-title">
+            <LinearCompassIcon size={16}/>
             <span>外贸知识库</span>
             <span className="tg-dir-count tg-tabular">{TRADE_GUIDE_ARTICLES.length} 篇</span>
           </div>
@@ -625,6 +627,7 @@ export function TradeGuidePage() {
             )}
 
             <div className="tg-crumbs">
+              <LinearCompassIcon size={16} className="tg-topbar-icon"/>
               <span className="tg-crumbs-root">外贸知识库</span>
               <span className="tg-crumbs-root" aria-hidden="true">/</span>
               <span className="tg-crumbs-sec">{section.label}</span>

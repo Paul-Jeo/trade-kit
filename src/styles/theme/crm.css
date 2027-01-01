@@ -11,25 +11,26 @@
 }
 .crm-head-left { display: flex; align-items: center; gap: var(--sp-3); min-width: 0; height: 100%; }
 .crm-head-title { display: inline-flex; align-items: center; gap: var(--sp-1); flex-shrink: 0; }
+.crm-head-title > svg { color: var(--brand); }
 .workbench-shell .crm-heading h1 { margin: 0; font-size: var(--fs-16); font-weight: 600; letter-spacing: -0.02em; white-space: nowrap; }
 .crm-head-actions { display: flex; align-items: center; gap: var(--sp-1); flex-shrink: 0; }
 .crm-num { font-variant-numeric: tabular-nums; }
 
-/* Linear 下划线视图标签（对齐 48px 页头基线） */
+/* 统一 A 规范页签（底部 2px 品牌蓝线 + 品牌蓝字） */
 .cust-view-bar {
-  display: inline-flex; align-items: center; gap: var(--sp-2); height: 100%; min-width: 0;
+  display: inline-flex; align-items: center; gap: 20px; height: 100%; min-width: 0;
   overflow-x: auto; scrollbar-width: none;
 }
 .cust-view-bar::-webkit-scrollbar { display: none; }
 .cust-view-bar button {
   height: 100%; border: 0; border-bottom: 2px solid transparent; border-radius: 0; background: transparent;
-  padding: 0 2px; white-space: nowrap; flex-shrink: 0; color: var(--muted); font-size: var(--fs-14); font-weight: 500;
+  padding: 0 2px; white-space: nowrap; flex-shrink: 0; color: var(--ink-2); font-size: var(--fs-14); font-weight: 500;
   display: inline-flex; align-items: center; gap: 6px;
 }
-.cust-view-bar button:hover { color: var(--ink); }
-.cust-view-bar button.is-active { color: var(--ink); border-bottom-color: var(--ink); font-weight: 600; }
+.cust-view-bar button:hover { background: transparent; color: var(--brand); }
+.cust-view-bar button.is-active { color: var(--brand); border-bottom-color: var(--brand); font-weight: 600; }
 .cust-tab-count { font-size: var(--fs-12); color: var(--muted); font-variant-numeric: tabular-nums; }
-.cust-view-bar button.is-active .cust-tab-count { color: var(--ink-2); }
+.cust-view-bar button.is-active .cust-tab-count { color: var(--brand); }
 
 .crm-migrate-bar {
   display: flex; align-items: center; justify-content: space-between; gap: var(--sp-2); flex-wrap: wrap;
@@ -63,16 +64,17 @@
 }
 .crm-search-clear:hover { background: var(--fill); color: var(--ink); }
 
-.crm-quick-bar { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; }
+.crm-quick-bar { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .crm-chip {
-  display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 var(--sp-1);
-  border-radius: var(--r-sm); border: 1px solid transparent; background: transparent;
+  display: inline-flex; align-items: center; gap: 6px; min-height: 28px; height: 28px; padding: 0 11px;
+  border-radius: 999px; border: 1px solid var(--sep-strong); background: var(--surface);
   color: var(--ink-2); font-size: var(--fs-12); font-weight: 500; white-space: nowrap;
 }
 .crm-chip:hover { background: var(--fill); color: var(--ink); }
-.crm-chip.is-active { background: var(--nav-active-bg); color: var(--ink); border-color: var(--sep-strong); font-weight: 600; }
+.crm-chip.is-active { background: var(--brand-soft); color: var(--brand-hover); border-color: var(--brand); font-weight: 600; }
 .crm-chip.is-urgent:not(.is-active) { color: var(--ink); }
 .crm-chip-cnt { font-size: var(--fs-12); color: var(--muted); font-variant-numeric: tabular-nums; }
+.crm-chip.is-active .crm-chip-cnt { color: var(--brand-hover); }
 
 .crm-batch-bar {
   display: flex; align-items: center; justify-content: space-between; gap: var(--sp-2); flex-wrap: wrap;
@@ -161,7 +163,7 @@
   border-radius: var(--r-sm); padding: 2px 6px; font-size: var(--fs-12); font-weight: 500; cursor: pointer; white-space: nowrap; flex-shrink: 0;
 }
 .crm-col-select:hover { border-color: var(--sep-strong); color: var(--ink); }
-.crm-col-select.is-active { background: var(--nav-active-surface); border-color: var(--nav-active-border); color: var(--nav-active-ink); }
+.crm-col-select.is-active { background: var(--brand-soft); border-color: var(--brand); color: var(--brand-hover); font-weight: 600; }
 .crm-kanban-list {
   display: flex; flex-direction: column; gap: var(--sp-1);
   padding: 4px var(--sp-1) 10px; flex: 1; overflow-y: auto; overscroll-behavior: contain;
@@ -347,11 +349,11 @@
 .crm-picker-label { font-size: var(--fs-12); color: var(--muted); }
 .crm-tag-toggle {
   display: inline-flex; align-items: center; gap: 6px; border: 1px solid var(--sep-strong);
-  background: var(--surface); color: var(--ink-2); border-radius: var(--r-sm);
-  padding: 4px var(--sp-1); font-size: var(--fs-12); font-weight: 500; cursor: pointer;
+  background: var(--surface); color: var(--ink-2); border-radius: 999px;
+  min-height: 28px; padding: 0 11px; font-size: var(--fs-12); font-weight: 500; cursor: pointer;
 }
-.crm-tag-toggle:hover:not(:disabled) { border-color: var(--muted); color: var(--ink); }
-.crm-tag-toggle.is-selected { background: var(--nav-active-bg); border-color: var(--brand); color: var(--ink); font-weight: 600; }
+.crm-tag-toggle:hover:not(:disabled) { background: var(--fill); color: var(--ink); }
+.crm-tag-toggle.is-selected { background: var(--brand-soft); border-color: var(--brand); color: var(--brand-hover); font-weight: 600; }
 
 .crm-tag-manager { display: flex; flex-direction: column; gap: var(--sp-2); }
 .crm-tag-create { display: flex; flex-direction: column; gap: var(--sp-2); padding-bottom: var(--sp-2); border-bottom: 1px solid var(--sep); }

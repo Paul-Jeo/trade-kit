@@ -93,6 +93,10 @@
   .app-sidebar a.sb-leaf > span {
     display: inline;
   }
+  .app-sidebar .sb-nav a.sb-row > .sb-glyph,
+  .app-sidebar .sb-nav button.sb-row > .sb-glyph {
+    display: inline-grid;
+  }
   .app-sidebar a.sb-leaf > .sb-step {
     display: inline-grid;
   }
@@ -133,6 +137,7 @@
   }
   .workbench-shell .main-shell,
   .app-sidebar,
+  .sb-glyph,
   .sb-caret {
     transition: none !important;
   }

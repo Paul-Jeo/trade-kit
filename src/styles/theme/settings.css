@@ -36,8 +36,12 @@
 .st-header-title {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
   min-width: 0;
+}
+.st-header-title > svg {
+  color: var(--brand);
+  flex-shrink: 0;
 }
 
 .st-header-title h2 {
