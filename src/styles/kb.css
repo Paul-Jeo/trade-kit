@@ -43,6 +43,9 @@
   min-width: 0;
   color: var(--ink);
 }
+.kb-heading-left > svg {
+  color: var(--brand);
+}
 
 .kb-company-tag {
   display: inline-flex;
@@ -147,11 +150,11 @@
   overflow: hidden;
 }
 
-/* 4 页签栏 */
+/* 4 页签栏（统一 A 规范：底部 2px 品牌蓝线 + 品牌蓝字） */
 .kb-tabbar {
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: 20px;
   padding: 0;
   border-bottom: 1px solid var(--sep);
   background: transparent;
@@ -165,24 +168,27 @@
   align-items: center;
   gap: 7px;
   height: 44px;
-  padding: 0 12px;
+  padding: 0 2px;
   border: 0;
   border-bottom: 2px solid transparent;
+  margin-bottom: -1px;
+  border-radius: 0;
   background: transparent;
   color: var(--ink-2);
-  font-size: 13.5px;
+  font-size: var(--fs-14);
   font-weight: 500;
   white-space: nowrap;
   flex-shrink: 0;
 }
 
 .kb-tab:hover {
-  color: var(--ink);
+  background: transparent;
+  color: var(--brand);
 }
 
 .kb-tab.is-active {
-  color: var(--ink);
-  border-bottom-color: var(--ink);
+  color: var(--brand);
+  border-bottom-color: var(--brand);
   font-weight: 600;
 }
 
@@ -197,7 +203,7 @@
 
 .kb-tab.is-active .kb-tab-count {
   background: transparent;
-  color: var(--ink);
+  color: var(--brand);
   font-weight: 600;
 }
 

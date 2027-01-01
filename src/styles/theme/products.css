@@ -25,6 +25,7 @@
 }
 .library-page { container: library / inline-size; }
 .library-heading-title { display: inline-flex; align-items: center; gap: var(--sp-1); color: var(--ink); }
+.library-heading-title > svg { color: var(--brand); }
 .library-page .library-heading,
 .glossary-page .library-heading {
   flex-flow: row wrap;

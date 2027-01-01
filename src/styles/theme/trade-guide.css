@@ -55,6 +55,8 @@
   display: inline-flex; align-items: center; gap: 6px; min-width: 0;
   font-size: var(--fs-14); font-weight: 600; color: var(--ink);
 }
+.tg-dir-title > svg,
+.tg-topbar-icon { color: var(--brand); flex-shrink: 0; }
 .tg-dir-count { font-size: var(--fs-12); font-weight: 500; color: var(--muted); }
 .tg-dir-collapse-btn {
   width: 28px; height: 28px; padding: 0; border: 0; border-radius: var(--r-md);
@@ -120,14 +122,14 @@
 }
 .tg-doc-btn:hover { background: var(--fill); color: var(--ink); }
 .tg-doc-btn.is-active {
-  background: var(--nav-active-surface); color: var(--nav-active-ink);
-  border-color: var(--nav-active-border); font-weight: 600;
+  background: var(--brand-soft); color: var(--brand-hover);
+  border-color: transparent; font-weight: 600;
 }
 .tg-doc-idx {
   font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
   font-size: 11px; color: var(--muted); min-width: 18px; padding-top: 1px; flex-shrink: 0;
 }
-.tg-doc-btn.is-active .tg-doc-idx { color: var(--nav-active-ink); }
+.tg-doc-btn.is-active .tg-doc-idx { color: var(--brand-hover); }
 .tg-doc-btn-title {
   color: inherit; min-width: 0; flex: 1 1 auto;
   word-break: keep-all; overflow-wrap: break-word; text-wrap: pretty;
@@ -183,15 +185,15 @@
 .tg-btn.quiet { border-color: transparent; background: transparent; color: var(--ink-2); }
 .tg-btn.quiet:hover { background: var(--fill); color: var(--ink); }
 .tg-btn.is-active {
-  background: var(--nav-active-surface); border-color: var(--nav-active-border);
-  color: var(--nav-active-ink); font-weight: 600;
+  background: var(--brand-soft); border-color: var(--brand);
+  color: var(--brand-hover); font-weight: 600;
 }
 .tg-btn-count {
   font-size: 11px; padding: 0 5px; height: 16px; line-height: 16px;
   border-radius: 999px; background: var(--surface-muted); color: var(--muted);
 }
 .tg-btn.is-active .tg-btn-count {
-  background: color-mix(in srgb, var(--brand) 16%, transparent); color: var(--nav-active-ink);
+  background: color-mix(in srgb, var(--brand) 16%, transparent); color: var(--brand-hover);
 }
 
 .tg-reader-stage {
@@ -463,7 +465,7 @@
 .tg-toc-link.is-h3 { padding-left: 18px; color: var(--muted); }
 .tg-toc-link.is-h4 { padding-left: 28px; color: var(--muted); }
 .tg-toc-link:hover { background: var(--fill); color: var(--ink); }
-.tg-toc-link.is-active { background: var(--nav-active-surface); color: var(--nav-active-ink); font-weight: 600; }
+.tg-toc-link.is-active { background: var(--brand-soft); color: var(--brand-hover); font-weight: 600; }
 
 /* ===== 4) 底部「上一篇 / 下一篇」顺序学习衔接 ===== */
 .tg-pager {

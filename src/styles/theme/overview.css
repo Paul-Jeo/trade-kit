@@ -73,7 +73,7 @@
   letter-spacing: -0.02em;
   white-space: nowrap;
 }
-.ov-wordmark { width: 24px; height: 24px; flex-shrink: 0; }
+.ov-title-icon { color: var(--brand); flex-shrink: 0; }
 .ov-divide {
   display: inline-block;
   width: 1px;
@@ -104,39 +104,52 @@
 
 .ov-tabset {
   display: inline-flex;
-  padding: 3px;
-  gap: 2px;
-  background: var(--surface-2);
-  border-radius: var(--r-md);
+  padding: 0;
+  gap: 0;
+  background: var(--surface);
+  border-radius: var(--r-sm);
   flex-shrink: 0;
 }
 .ov-tabset button {
-  padding: 0 10px;
-  min-height: 26px;
-  border: 0;
-  border-radius: var(--r-sm);
-  background: transparent;
+  position: relative;
+  margin-left: -1px;
+  padding: 0 11px;
+  min-height: var(--ctrl-h);
+  height: var(--ctrl-h);
+  border: 1px solid var(--sep-strong);
+  border-radius: 0;
+  background: var(--surface);
   color: var(--ink-2);
   font-size: var(--fs-12);
   font-weight: 500;
   cursor: pointer;
   white-space: nowrap;
-  transition: color var(--t-quick) linear, background-color var(--t-quick) linear;
+  transition: color var(--t-quick) linear, background-color var(--t-quick) linear, border-color var(--t-quick) linear;
 }
-.ov-tabset button:hover:not(:disabled) {
+.ov-tabset button:first-child {
+  margin-left: 0;
+  border-radius: var(--r-sm) 0 0 var(--r-sm);
+}
+.ov-tabset button:last-child {
+  border-radius: 0 var(--r-sm) var(--r-sm) 0;
+}
+.ov-tabset button:hover:not(:disabled):not([aria-pressed="true"]) {
   color: var(--ink);
-  background: var(--surface-hover);
+  background: var(--fill);
 }
 .ov-tabset button[aria-pressed="true"] {
   background: var(--surface);
-  color: var(--ink);
+  color: var(--brand);
+  border-color: var(--brand);
   font-weight: 600;
+  z-index: 1;
+}
+.ov-tabset button:focus-visible {
+  outline: 2px solid var(--brand);
+  outline-offset: 2px;
+  z-index: 2;
 }
 .ov-tabset button:disabled { cursor: not-allowed; opacity: 0.45; }
-[data-theme="dark"] .ov-tabset button[aria-pressed="true"] { background: var(--sep-strong); }
-@media (prefers-color-scheme: dark) {
-  :root:not([data-theme="light"]) .ov-tabset button[aria-pressed="true"] { background: var(--sep-strong); }
-}
 
 .ov-link {
   display: inline-flex;
@@ -672,17 +685,18 @@
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  min-height: 26px;
-  padding: 0 8px;
-  border: 1px solid var(--sep-strong);
-  border-radius: var(--r-sm);
-  background: var(--surface-2);
-  color: var(--ink);
+  min-height: 28px;
+  padding: 0 11px;
+  border: 1px solid var(--brand);
+  border-radius: 999px;
+  background: var(--brand-soft);
+  color: var(--brand-hover);
   font-size: var(--fs-12);
+  font-weight: 600;
   cursor: pointer;
-  transition: background-color var(--t-quick) linear, border-color var(--t-quick) linear;
+  transition: background-color var(--t-quick) linear, border-color var(--t-quick) linear, color var(--t-quick) linear;
 }
-.ov-filter-chip:hover { background: var(--surface-hover); border-color: var(--muted); }
+.ov-filter-chip:hover { background: var(--brand-soft); border-color: var(--brand-hover); color: var(--brand-hover); }
 .ov-clear-filters { margin-left: 4px; }
 .ov-more-row { display: flex; justify-content: center; padding-top: 10px; border-top: 1px solid var(--sep); }
 

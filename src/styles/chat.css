@@ -26,6 +26,16 @@
   text-align: center;
 }
 
+.chat-gate-heading-title {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-1);
+}
+.chat-gate-heading-title > svg,
+.chat-head-icon {
+  color: var(--brand);
+  flex-shrink: 0;
+}
 .chat-gate-icon {
   color: var(--muted);
 }
@@ -197,6 +207,9 @@
 }
 
 .chat-rail-heading {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
   font-size: 13.5px;
   font-weight: 600;
   color: var(--ink);
@@ -215,36 +228,55 @@
   display: inline-flex;
   align-items: center;
   height: 28px;
-  padding: 2px;
+  padding: 0;
+  gap: 0;
   border-radius: var(--r-sm);
-  background: var(--surface-muted);
-  border: 1px solid var(--sep);
+  background: var(--surface);
+  border: 0;
   min-width: 0;
   flex: 1;
 }
 
 .chat-mode-tab {
+  position: relative;
+  margin-left: -1px;
   flex: 1;
   min-width: 0;
-  height: 22px;
+  height: 28px;
   padding: 0 6px;
-  border: 0;
-  border-radius: 4px;
-  background: transparent;
+  border: 1px solid var(--sep-strong);
+  border-radius: 0;
+  background: var(--surface);
   color: var(--ink-2);
-  font-size: 11px;
+  font-size: 11.5px;
   font-weight: 500;
   white-space: nowrap;
 }
 
-.chat-mode-tab:hover {
+.chat-mode-tab:first-child {
+  margin-left: 0;
+  border-radius: var(--r-sm) 0 0 var(--r-sm);
+}
+
+.chat-mode-tab:last-child {
+  border-radius: 0 var(--r-sm) var(--r-sm) 0;
+}
+
+.chat-mode-tab:hover:not(.is-active) {
+  background: var(--fill);
   color: var(--ink);
 }
 
 .chat-mode-tab.is-active {
   background: var(--surface);
-  color: var(--ink);
+  color: var(--brand);
+  border-color: var(--brand);
   font-weight: 600;
+  z-index: 1;
+}
+
+.chat-mode-tab:focus-visible {
+  z-index: 2;
 }
 
 .chat-rail-scroll {
@@ -564,13 +596,13 @@
 }
 
 .chat-rail-nav-item.is-active {
-  background: var(--nav-active-bg);
-  color: var(--nav-active-ink);
+  background: var(--brand-soft);
+  color: var(--brand-hover);
   font-weight: 600;
 }
 
 .chat-rail-nav-item.is-active > .linear-ic {
-  color: var(--brand);
+  color: inherit;
 }
 
 .chat-rail-nav-count {
@@ -839,10 +871,11 @@
   display: inline-flex;
   align-items: center;
   gap: 4px;
+  min-height: 28px;
   height: 28px;
-  padding: 0 10px;
+  padding: 0 11px;
   border: 1px solid var(--sep-strong);
-  border-radius: var(--r-sm);
+  border-radius: 999px;
   background: var(--surface);
   color: var(--ink-2);
   font-size: 12px;
@@ -851,47 +884,66 @@
 }
 
 .chat-filter-toggle:hover {
-  background: var(--surface-2);
+  background: var(--fill);
   color: var(--ink);
 }
 
 .chat-filter-toggle.is-active {
   background: var(--brand-soft);
   border-color: var(--brand);
-  color: var(--brand);
+  color: var(--brand-hover);
   font-weight: 600;
 }
 
 .chat-narrow-segmented {
   display: inline-flex;
   align-items: center;
-  padding: 2px;
+  padding: 0;
+  gap: 0;
   border-radius: var(--r-sm);
-  background: var(--surface-muted);
-  border: 1px solid var(--sep);
+  background: var(--surface);
+  border: 0;
   flex-shrink: 0;
 }
 
 .chat-narrow-tab {
-  height: 24px;
-  padding: 0 8px;
-  border: 0;
-  border-radius: 4px;
-  background: transparent;
+  position: relative;
+  margin-left: -1px;
+  height: 28px;
+  padding: 0 9px;
+  border: 1px solid var(--sep-strong);
+  border-radius: 0;
+  background: var(--surface);
   color: var(--ink-2);
   font-size: 12px;
   font-weight: 500;
   white-space: nowrap;
 }
 
-.chat-narrow-tab:hover {
+.chat-narrow-tab:first-child {
+  margin-left: 0;
+  border-radius: var(--r-sm) 0 0 var(--r-sm);
+}
+
+.chat-narrow-tab:last-child {
+  border-radius: 0 var(--r-sm) var(--r-sm) 0;
+}
+
+.chat-narrow-tab:hover:not(.is-active) {
+  background: var(--fill);
   color: var(--ink);
 }
 
 .chat-narrow-tab.is-active {
   background: var(--surface);
-  color: var(--ink);
+  color: var(--brand);
+  border-color: var(--brand);
   font-weight: 600;
+  z-index: 1;
+}
+
+.chat-narrow-tab:focus-visible {
+  z-index: 2;
 }
 
 /* 顶部异常 / 待审批紧凑条（保持 PR 1 B6 与 R2-B3/B7 不变量） */
@@ -1193,12 +1245,12 @@
   font-variant-numeric: tabular-nums;
 }
 
-/* Linear 下划线 Tab：全部 | 待回复 */
+/* 统一 A 规范页签：全部 | 待回复 */
 .chat-thread-tabs {
   flex-shrink: 0;
   display: flex;
   align-items: center;
-  gap: 16px;
+  gap: 20px;
   padding: 0 16px;
   border-bottom: 1px solid var(--sep);
 }
@@ -1212,21 +1264,23 @@
   padding: 0 2px;
   border: 0;
   border-bottom: 2px solid transparent;
+  border-radius: 0;
   margin-bottom: -1px;
   background: transparent;
-  color: var(--muted);
+  color: var(--ink-2);
   font-size: var(--fs-12);
   font-weight: 500;
   white-space: nowrap;
 }
 
 .chat-thread-tab:hover {
-  color: var(--ink);
+  background: transparent;
+  color: var(--brand);
 }
 
 .chat-thread-tab.is-active {
-  color: var(--ink);
-  border-bottom-color: var(--ink);
+  color: var(--brand);
+  border-bottom-color: var(--brand);
   font-weight: 600;
 }
 
@@ -1237,7 +1291,7 @@
 }
 
 .chat-thread-tab.is-active .chat-thread-tab-count {
-  color: var(--ink);
+  color: var(--brand);
   font-weight: 600;
 }
 
@@ -2254,7 +2308,7 @@
   height: 100%;
   display: inline-flex;
   align-items: center;
-  gap: 16px;
+  gap: 20px;
 }
 
 .chat-rp-tab {
@@ -2262,9 +2316,10 @@
   padding: 0 2px;
   border: 0;
   border-bottom: 2px solid transparent;
+  border-radius: 0;
   margin-bottom: -1px;
   background: transparent;
-  color: var(--muted);
+  color: var(--ink-2);
   font-size: var(--fs-14);
   font-weight: 500;
   white-space: nowrap;
@@ -2272,13 +2327,14 @@
 }
 
 .chat-rp-tab:hover {
-  color: var(--ink);
+  background: transparent;
+  color: var(--brand);
 }
 
 .chat-rp-tab.is-active {
   background: transparent;
-  color: var(--ink);
-  border-bottom-color: var(--ink);
+  color: var(--brand);
+  border-bottom-color: var(--brand);
   font-weight: 600;
 }
 
@@ -2866,20 +2922,27 @@ a.chat-rp-customer-name:hover {
 }
 
 .chat-crm-chip-btn {
-  height: 26px;
-  padding: 0 8px;
-  border: 1px solid var(--sep);
-  border-radius: var(--r-sm);
-  background: var(--surface-2);
+  min-height: 28px;
+  height: 28px;
+  padding: 0 11px;
+  border: 1px solid var(--sep-strong);
+  border-radius: 999px;
+  background: var(--surface);
   color: var(--ink-2);
   font-size: 12px;
   font-weight: 500;
 }
 
+.chat-crm-chip-btn:hover {
+  background: var(--fill);
+  color: var(--ink);
+}
+
 .chat-crm-chip-btn.is-selected {
   background: var(--brand-soft);
   border-color: var(--brand);
-  color: var(--brand);
+  color: var(--brand-hover);
+  font-weight: 600;
 }
 
 /* ===== AI 核对浮层 ===== */
@@ -3216,7 +3279,8 @@ a.chat-rp-customer-name:hover {
 }
 
 .chat-archive-tab:hover {
-  color: var(--ink);
+  background: transparent;
+  color: var(--brand);
 }
 
 .chat-archive-tab.is-active {

@@ -29,6 +29,9 @@
   gap: var(--sp-1);
   color: var(--ink);
 }
+.tpl-header-text > svg {
+  color: var(--brand);
+}
 .tpl-header-text h2 {
   margin: 0;
   font-size: var(--fs-16);
@@ -395,35 +398,49 @@
   display: inline-flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 4px;
-  padding: 3px;
-  border-radius: var(--r-md);
-  background: var(--fill);
+  gap: 0;
+  padding: 0;
+  border-radius: var(--r-sm);
+  background: var(--surface);
 }
 .tpl-doc-tabs button {
   position: relative;
+  margin-left: -1px;
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  height: 30px;
+  height: var(--ctrl-h);
   padding: 0 11px;
-  border: 0;
-  border-radius: calc(var(--r-md) - 2px);
-  background: transparent;
+  border: 1px solid var(--sep-strong);
+  border-radius: 0;
+  background: var(--surface);
   color: var(--ink-2);
-  font-size: 12.5px;
+  font-size: var(--fs-12);
   font-weight: 500;
   cursor: pointer;
-  transition: background-color var(--t-press) linear, color var(--t-press) linear;
+  transition: background-color var(--t-press) linear, color var(--t-press) linear, border-color var(--t-press) linear;
 }
-.tpl-doc-tabs button:hover {
+.tpl-doc-tabs button:first-child {
+  margin-left: 0;
+  border-radius: var(--r-sm) 0 0 var(--r-sm);
+}
+.tpl-doc-tabs button:last-child {
+  border-radius: 0 var(--r-sm) var(--r-sm) 0;
+}
+.tpl-doc-tabs button:hover:not(.is-active) {
+  background: var(--fill);
   color: var(--ink);
 }
 .tpl-doc-tabs button.is-active {
   background: var(--surface);
-  color: var(--ink);
+  color: var(--brand);
+  border-color: var(--brand);
   font-weight: 600;
-  box-shadow: var(--shadow-card);
+  z-index: 1;
+  box-shadow: none;
+}
+.tpl-doc-tabs button:focus-visible {
+  z-index: 2;
 }
 .tpl-doc-dot {
   width: 6px;

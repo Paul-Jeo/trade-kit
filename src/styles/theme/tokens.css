@@ -291,7 +291,7 @@ h1, h2, h3 {
   color: var(--ink);
 }
 
-/* 统一全站键盘焦点环（仅 :focus-visible 显示，避免点击出现多余蓝框） */
+/* 统一全站键盘焦点环（仅 :focus-visible 显示，不被相邻边框截断） */
 button:focus-visible,
 a:focus-visible,
 summary:focus-visible,
@@ -305,4 +305,5 @@ summary:focus-visible,
 .order-colors button:focus-visible {
   outline: 2px solid var(--brand);
   outline-offset: 2px;
+  z-index: 2;
 }

@@ -65,11 +65,12 @@
   font-size: 14px;
   color: var(--muted);
 }
-.auth-tabs button:hover:not(:disabled),
-.auth-tabs button[aria-selected="true"] {
-  color: var(--ink);
+.auth-tabs button:hover:not(:disabled) {
+  background: transparent;
+  color: var(--brand);
 }
 .auth-tabs button[aria-selected="true"] {
+  color: var(--brand);
   border-color: var(--brand);
   font-weight: 600;
 }
