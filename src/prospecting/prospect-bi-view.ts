@@ -161,11 +161,17 @@ export interface NineGateEvaluation {
   blockers: OutreachGate[];
 }
 
+export interface NineGateOverlayOptions {
+  bounced?: boolean;
+  unsubscribedOrRefused?: boolean;
+}
+
 export function buildNineOutreachGates(
   draft: ProspectOutreachDraft | null,
   lead: LeadSummary | null,
   form?: OutreachFields,
   currentCompanyId?: string,
+  options?: NineGateOverlayOptions,
 ): NineGateEvaluation {
   const effectiveLead = lead ?? draft?.lead ?? null;
   const rawGates = draft
@@ -177,6 +183,8 @@ export function buildNineOutreachGates(
   for (const gate of rawGates) byCode.set(gate.code, gate);
 
   const dnc = Boolean(effectiveLead?.dnc);
+  const liveBounced = Boolean(options?.bounced);
+  const liveUnsubscribed = Boolean(options?.unsubscribedOrRefused);
   const dossierEligible = Boolean(
     effectiveLead &&
       effectiveLead.outreachEligibility.eligible &&
@@ -186,71 +194,104 @@ export function buildNineOutreachGates(
   const dossierGate = byCode.get('dossier_not_eligible');
   const evidenceWasRevoked =
     revokedGate?.status === 'blocked' ||
-    Boolean(draft?.status === 'invalidated' && draft.invalidatedReason && /撤销/.test(draft.invalidatedReason));
+    Boolean(draft?.status === 'invalidated' && draft.invalidatedReason && /撤销/.test(draft.invalidatedReason)) ||
+    Boolean(effectiveLead?.outreachEligibility.reason && /撤销/.test(effectiveLead.outreachEligibility.reason));
 
   const recipientEmail = (form?.recipientEmail ?? draft?.recipientEmail ?? effectiveLead?.email ?? '').trim();
   const recipientName = (form?.recipientName ?? draft?.recipientName ?? effectiveLead?.contactPerson ?? '').trim();
+  const liveLeadEmailMissing = Boolean(
+    !form && effectiveLead && !isValidOutreachEmail((effectiveLead.email ?? '').trim()),
+  );
 
-  const resolved: OutreachGate[] = NINE_OUTREACH_GATE_ORDER.map(code => {
-    if (code === 'dossier_not_eligible') {
-      if (dossierGate) return dossierGate;
-      const ok = dossierEligible && !dnc;
-      return {
-        code,
-        status: ok ? 'passed' : 'blocked',
-        reason: ok
-          ? '背调四维均已核实'
-          : effectiveLead?.outreachEligibility.reason || '背调四维尚未核实，缺有效证据',
-      };
-    }
-    if (code === 'evidence_revoked') {
-      if (revokedGate) return revokedGate;
-      return {
-        code,
-        status: evidenceWasRevoked ? 'blocked' : 'passed',
-        reason: evidenceWasRevoked ? '关键证据已撤销，请重新核实' : '无关键证据撤销记录',
-      };
-    }
-    const existing = byCode.get(code);
-    if (existing) return existing;
-
-    if (code === 'dnc') {
-      return {
-        code,
-        status: dnc ? 'blocked' : 'passed',
-        reason: dnc ? '已永久禁联，不能继续联系' : '未命中禁联名单',
-      };
-    }
-    if (code === 'missing_recipient_or_email') {
-      const ok = Boolean(recipientName) && isValidOutreachEmail(recipientEmail);
-      return {
-        code,
-        status: ok ? 'passed' : 'blocked',
-        reason: ok ? '收件人和邮箱已核对' : '缺少收件人或已核实邮箱，目前仅可存内部草稿',
-      };
-    }
-    if (code === 'unresolved_placeholder') {
-      const ok = Boolean(draft && draft.editedSubject.trim() && draft.editedBody.trim());
-      return {
-        code,
-        status: ok ? 'passed' : 'blocked',
-        reason: ok ? '主题与正文齐备' : '尚未生成或补齐开发信主题与正文',
-      };
-    }
-    if (code === 'sender_company_mismatch') {
-      const senderId = form?.senderCompanyId ?? draft?.senderCompanyId ?? '';
-      const ok = Boolean(senderId) && (!currentCompanyId || senderId === currentCompanyId);
-      return {
-        code,
-        status: ok ? 'passed' : 'blocked',
-        reason: ok ? '发件公司有效且一致' : '请先生成草稿并确认发件公司',
-      };
-    }
-    return {
+  const fallbackGate = (code: OutreachGateCode, existing?: OutreachGate): OutreachGate =>
+    existing ?? {
       code,
       status: draft ? 'passed' : 'blocked',
       reason: draft ? '服务端核查通过' : '生成草稿后由服务端实时校验',
     };
+
+  const resolved: OutreachGate[] = NINE_OUTREACH_GATE_ORDER.map(code => {
+    const existing = byCode.get(code);
+
+    if (code === 'dnc') {
+      if (dnc) return {code, status: 'blocked', reason: existing?.status === 'blocked' ? existing.reason : '已永久禁联，不能继续联系'};
+      return existing ?? {code, status: 'passed', reason: '未命中禁联名单'};
+    }
+    if (code === 'historical_bounce') {
+      if (liveBounced) return {code, status: 'blocked', reason: existing?.status === 'blocked' ? existing.reason : '该潜客或邮箱有硬退信记录，禁止继续发送'};
+      return fallbackGate(code, existing);
+    }
+    if (code === 'unsubscribed_or_refused') {
+      if (liveUnsubscribed || dnc) {
+        return {
+          code,
+          status: 'blocked',
+          reason: existing?.status === 'blocked'
+            ? existing.reason
+            : liveUnsubscribed
+              ? '对方已退订或明确拒绝联系'
+              : '已永久禁联，不能继续联系',
+        };
+      }
+      return fallbackGate(code, existing);
+    }
+    if (code === 'dossier_not_eligible') {
+      const ok = dossierEligible && !dnc && !evidenceWasRevoked && dossierGate?.status !== 'blocked';
+      return {
+        code,
+        status: ok ? 'passed' : 'blocked',
+        reason: ok
+          ? dossierGate?.reason || '背调四维均已核实'
+          : !dossierEligible || dnc
+            ? effectiveLead?.outreachEligibility.reason || (dnc ? '已永久禁联，不能继续联系' : '背调四维尚未核实，缺有效证据')
+            : dossierGate?.reason || '背调四维尚未核实，缺有效证据',
+      };
+    }
+    if (code === 'evidence_revoked') {
+      return {
+        code,
+        status: evidenceWasRevoked ? 'blocked' : 'passed',
+        reason: evidenceWasRevoked
+          ? revokedGate?.status === 'blocked'
+            ? revokedGate.reason
+            : draft?.invalidatedReason || effectiveLead?.outreachEligibility.reason || '关键证据已撤销，请重新核实'
+          : revokedGate?.reason || '无关键证据撤销记录',
+      };
+    }
+    if (code === 'missing_recipient_or_email') {
+      if (!recipientName || !isValidOutreachEmail(recipientEmail) || liveLeadEmailMissing) {
+        return {
+          code,
+          status: 'blocked',
+          reason: existing?.status === 'blocked'
+            ? existing.reason
+            : liveLeadEmailMissing
+              ? '最新潜客缺少已核实邮箱，目前仅可存内部草稿'
+              : '缺少收件人或已核实邮箱，目前仅可存内部草稿',
+        };
+      }
+      return existing ?? {code, status: 'passed', reason: '收件人和邮箱已核对'};
+    }
+    if (code === 'sender_company_mismatch') {
+      const senderId = form?.senderCompanyId ?? draft?.senderCompanyId ?? '';
+      if (!senderId || Boolean(currentCompanyId && senderId !== currentCompanyId)) {
+        return {
+          code,
+          status: 'blocked',
+          reason: existing?.status === 'blocked' ? existing.reason : '当前发件公司与草稿落款不一致，请先确认发件公司',
+        };
+      }
+      return existing ?? {code, status: 'passed', reason: '发件公司有效且一致'};
+    }
+    if (code === 'unresolved_placeholder') {
+      const subject = (form?.editedSubject ?? draft?.editedSubject ?? '').trim();
+      const body = (form?.editedBody ?? draft?.editedBody ?? '').trim();
+      if (!draft || !subject || !body) {
+        return {code, status: 'blocked', reason: existing?.status === 'blocked' ? existing.reason : '尚未生成或补齐开发信主题与正文'};
+      }
+      return existing ?? {code, status: 'passed', reason: '主题与正文齐备'};
+    }
+    return fallbackGate(code, existing);
   });
 
   const summary = summarizeOutreachGates(resolved);
@@ -265,7 +306,7 @@ export function buildNineOutreachGates(
 }
 
 export interface LeadFollowupStopState {
-  status: 'active' | 'completed' | 'stopped_dnc' | 'stopped_event' | 'none';
+  status: 'active' | 'completed' | 'stopped_dnc' | 'stopped_event' | 'none' | 'unavailable';
   reason: string;
   activeSteps: ('day_3' | 'day_7')[];
   day3DueAt: string | null;
@@ -280,13 +321,21 @@ const CONTACT_EVENT_STOP_LABELS: Record<ContactEvent, string> = {
   refused: '对方明确拒联，永久禁联并停发',
 };
 
+export interface KnownFollowupEvents {
+  bounced?: boolean;
+  replied?: boolean;
+  unsubscribedOrRefused?: boolean;
+}
+
 export function deriveLeadFollowupStopState(
   lead: Pick<LeadSummary, 'id' | 'dnc' | 'hasReplied'>,
-  followups: readonly Pick<ProspectFollowup, 'leadId' | 'stepKind' | 'status' | 'dueAt' | 'cancelReason'>[],
-  logs: readonly Pick<ProspectContactLog, 'leadId' | 'eventKind'>[],
+  followups: readonly Pick<ProspectFollowup, 'leadId' | 'stepKind' | 'status' | 'dueAt' | 'cancelReason'>[] | null,
+  logs: readonly Pick<ProspectContactLog, 'leadId' | 'eventKind'>[] | null,
+  knownEvents?: KnownFollowupEvents,
 ): LeadFollowupStopState {
-  const leadFollowups = followups.filter(f => f.leadId === lead.id);
-  const leadLogs = logs.filter(l => l.leadId === lead.id);
+  const followupsAvailable = followups !== null && logs !== null;
+  const leadFollowups = followups ? followups.filter(f => f.leadId === lead.id) : [];
+  const leadLogs = logs ? logs.filter(l => l.leadId === lead.id) : [];
 
   const day3 = leadFollowups.find(f => f.stepKind === 'day_3') ?? null;
   const day7 = leadFollowups.find(f => f.stepKind === 'day_7') ?? null;
@@ -296,7 +345,7 @@ export function deriveLeadFollowupStopState(
   const permanentLog = leadLogs.find(
     l => l.eventKind === 'unsubscribed' || l.eventKind === 'refused',
   );
-  if (lead.dnc || permanentLog || leadFollowups.some(f => f.status === 'blocked_dnc')) {
+  if (lead.dnc || knownEvents?.unsubscribedOrRefused || permanentLog || leadFollowups.some(f => f.status === 'blocked_dnc')) {
     const reason = permanentLog && (permanentLog.eventKind === 'unsubscribed' || permanentLog.eventKind === 'refused')
       ? CONTACT_EVENT_STOP_LABELS[permanentLog.eventKind]
       : leadFollowups.find(f => f.cancelReason)?.cancelReason || '永久禁联，已停止所有提醒';
@@ -315,13 +364,32 @@ export function deriveLeadFollowupStopState(
       day7DueAt,
     };
   }
-  if (lead.hasReplied) {
+  if (knownEvents?.bounced) {
+    return {
+      status: 'stopped_event',
+      reason: CONTACT_EVENT_STOP_LABELS.bounced,
+      activeSteps: [],
+      day3DueAt,
+      day7DueAt,
+    };
+  }
+  if (lead.hasReplied || knownEvents?.replied) {
     return {
       status: 'stopped_event',
       reason: CONTACT_EVENT_STOP_LABELS.replied,
       activeSteps: [],
       day3DueAt,
       day7DueAt,
+    };
+  }
+
+  if (!followupsAvailable) {
+    return {
+      status: 'unavailable',
+      reason: '跟进数据暂不可用',
+      activeSteps: [],
+      day3DueAt: null,
+      day7DueAt: null,
     };
   }
 

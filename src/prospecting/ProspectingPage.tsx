@@ -71,6 +71,10 @@ export function ProspectingPage() {
   const [biAnalytics, setBiAnalytics] = useState<ProspectAnalyticsSummary | null>(null);
   const [biLoading, setBiLoading] = useState(false);
   const [biError, setBiError] = useState('');
+  const [leadsError, setLeadsError] = useState('');
+  const [outreachError, setOutreachError] = useState('');
+  const [followupsError, setFollowupsError] = useState('');
+  const [analyticsError, setAnalyticsError] = useState('');
   const [biLoadedOnce, setBiLoadedOnce] = useState(false);
 
   const [selectedBatchId, setSelectedBatchId] = useState<string | null>(() =>
@@ -129,6 +133,10 @@ export function ProspectingPage() {
       setBiAnalytics(null);
       setError('');
       setBiError('');
+      setLeadsError('');
+      setOutreachError('');
+      setFollowupsError('');
+      setAnalyticsError('');
       setLoading(false);
       setBiLoading(false);
       return;
@@ -163,6 +171,10 @@ export function ProspectingPage() {
     const controller = new AbortController();
     setBiLoading(true);
     setBiError('');
+    setLeadsError('');
+    setOutreachError('');
+    setFollowupsError('');
+    setAnalyticsError('');
     void Promise.allSettled([
       prospectingClient.listLeads(controller.signal),
       prospectingClient.listOutreachDrafts(controller.signal),
@@ -172,14 +184,35 @@ export function ProspectingPage() {
       .then(([leadsRes, draftsRes, followupsRes, analyticsRes]) => {
         if (!mountedRef.current || controller.signal.aborted) return;
         const errorsList: string[] = [];
-        if (leadsRes.status === 'fulfilled') setBiLeads(leadsRes.value);
-        else errorsList.push('线索列表');
-        if (draftsRes.status === 'fulfilled') setBiDrafts(draftsRes.value);
-        else errorsList.push('开发信草稿');
-        if (followupsRes.status === 'fulfilled') setBiFollowups(followupsRes.value);
-        else errorsList.push('跟进日志');
-        if (analyticsRes.status === 'fulfilled') setBiAnalytics(analyticsRes.value);
-        else errorsList.push('触达统计');
+        if (leadsRes.status === 'fulfilled') {
+          setBiLeads(leadsRes.value);
+          setLeadsError('');
+        } else {
+          setLeadsError(readableError(leadsRes.reason instanceof Error ? leadsRes.reason.message : '', '线索列表加载失败'));
+          errorsList.push('线索列表');
+        }
+        if (draftsRes.status === 'fulfilled') {
+          setBiDrafts(draftsRes.value);
+          setOutreachError('');
+        } else {
+          setOutreachError(readableError(draftsRes.reason instanceof Error ? draftsRes.reason.message : '', '开发信草稿加载失败'));
+          errorsList.push('开发信草稿');
+        }
+        if (followupsRes.status === 'fulfilled') {
+          setBiFollowups(followupsRes.value);
+          setFollowupsError('');
+        } else {
+          setBiFollowups(null);
+          setFollowupsError(readableError(followupsRes.reason instanceof Error ? followupsRes.reason.message : '', '跟进数据加载失败'));
+          errorsList.push('跟进日志');
+        }
+        if (analyticsRes.status === 'fulfilled') {
+          setBiAnalytics(analyticsRes.value);
+          setAnalyticsError('');
+        } else {
+          setAnalyticsError(readableError(analyticsRes.reason instanceof Error ? analyticsRes.reason.message : '', '触达统计加载失败'));
+          errorsList.push('触达统计');
+        }
 
         if (errorsList.length > 0) {
           setBiError(`部分实时数据加载失败（${errorsList.join('、')}），已保留其余结果，请重试。`);
@@ -328,6 +361,10 @@ export function ProspectingPage() {
 
   const isBiFramedTab = activeTab === 'overview' || activeTab === 'leads' || activeTab === 'flow';
   const showBatchSelect = activeTab === 'overview' || activeTab === 'leads' || activeTab === 'flow';
+  const effectiveActiveBatchId = useMemo(() => {
+    if (selectedBatchId && batches.some(b => b.id === selectedBatchId)) return selectedBatchId;
+    return batches[0]?.id ?? null;
+  }, [batches, selectedBatchId]);
 
   return (
     <div className="page prospecting-page">
@@ -347,7 +384,7 @@ export function ProspectingPage() {
               <select
                 aria-label={activeTab === 'overview' ? '筛选任务' : '当前任务'}
                 className="pr-select"
-                value={selectedBatchId ?? ''}
+                value={activeTab === 'overview' ? (selectedBatchId ?? '') : (effectiveActiveBatchId ?? '')}
                 onChange={e => setSelectedBatchId(e.target.value || null)}
               >
                 {activeTab === 'overview' && <option value="">全部任务</option>}
@@ -462,6 +499,7 @@ export function ProspectingPage() {
               selectedBatchId={selectedBatchId}
               loading={loading || biLoading}
               error={error || biError}
+              followupsError={followupsError}
               onReload={handleReload}
               onOpenNewTask={() => {
                 setNewTaskPrefill('');
@@ -493,7 +531,7 @@ export function ProspectingPage() {
               drafts={biDrafts}
               followupsQueue={biFollowups}
               analytics={biAnalytics}
-              activeBatchId={selectedBatchId}
+              activeBatchId={effectiveActiveBatchId}
               loadingWorkspace={loading}
               workspaceError={error}
               initialQuery={leadPrefillQuery}
@@ -515,9 +553,15 @@ export function ProspectingPage() {
               leads={biLeads}
               drafts={biDrafts}
               followupsQueue={biFollowups}
+              analytics={biAnalytics}
               mailbox={mailbox}
-              activeBatchId={selectedBatchId}
+              activeBatchId={effectiveActiveBatchId}
               loading={loading || biLoading}
+              biRefreshing={biLoading}
+              leadsError={leadsError}
+              outreachError={outreachError}
+              followupsError={followupsError}
+              analyticsError={analyticsError}
               onSelectBatchId={id => setSelectedBatchId(id)}
               onRefreshAll={handleReload}
               onBatchUpdated={handleBatchSummaryUpsert}

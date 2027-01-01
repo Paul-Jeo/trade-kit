@@ -9037,3 +9037,280 @@ test('Prospecting BI Scheme A Wave 1: 6 KPIs, river, reply gauge (—), priority
     '1440px + 312px Bot sidebar must have 0 horizontal overflow on prospecting BI',
   );
 });
+
+test('Prospecting BI R1 regressions: controlled batch sync, stale-gate live override & refresh brake, failed followups honesty, and Step 1 undo toast', async context => {
+  const nowIso = '2026-12-31T08:00:00.000Z';
+  const data = qaWorkspace();
+  const companyId = data.companies[0].id;
+  const batchAId = 'ba000001-1111-4111-8111-111111111111';
+  const batchBId = 'bb000002-2222-4222-8222-222222222222';
+  const leadStaleId = 'l9000001-1111-4111-8111-111111111111';
+  const leadReadyId = 'l9000002-2222-4222-8222-222222222222';
+  const leadBouncedId = 'l9000003-3333-4333-8333-333333333333';
+
+  const batches = [
+    {
+      id: batchAId,
+      query: '包装设备 越南',
+      sourceMode: 'public_web',
+      effectiveSource: 'public_web',
+      fallbackReason: null,
+      rawHitCount: 1,
+      counts: {new_company: 1, known_new_evidence: 0, unchanged: 0, duplicate: 0, excluded: 0, pending_review: 0, error: 0},
+      mapsUrl: null,
+      createdAt: '2026-12-28T09:00:00.000Z',
+    },
+    {
+      id: batchBId,
+      query: '精密零件 德国',
+      sourceMode: 'public_web',
+      effectiveSource: 'public_web',
+      fallbackReason: null,
+      rawHitCount: 2,
+      counts: {new_company: 1, known_new_evidence: 0, unchanged: 0, duplicate: 0, excluded: 1, pending_review: 0, error: 0},
+      mapsUrl: null,
+      createdAt: '2026-12-29T09:00:00.000Z',
+    },
+  ];
+
+  const batchADetail = {
+    ...batches[0],
+    hits: [
+      {
+        id: 'hit-a-1', companyName: 'Hanoi Pack Ltd', domain: 'hanoipack.vn', email: 'sales@hanoipack.vn',
+        country: '越南', url: 'https://hanoipack.vn', excerpt: 'Batch A company', lineRef: '官网',
+        bucket: 'new_company', leadId: leadStaleId, crmCustomerId: null, duplicateOf: null, restoredFromExcluded: false,
+        audit: [], mapsReviews: [], mapsUrl: null,
+      },
+    ],
+  };
+
+  let batchBHitExcluded = {
+    id: 'hit-b-ex-1', companyName: 'Berlin Precision GmbH', domain: 'berlin-prec.de', email: 'buy@berlin-prec.de',
+    country: '德国', url: 'https://berlin-prec.de', excerpt: 'Excluded by rule in Batch B', lineRef: '官网',
+    bucket: 'excluded', exclusionReason: '规则排除', hardExcluded: false, leadId: null, crmCustomerId: null,
+    duplicateOf: null, restoredFromExcluded: false, audit: [], mapsReviews: [], mapsUrl: null,
+  };
+  const makeBatchBDetail = () => ({
+    ...batches[1],
+    counts: {
+      ...batches[1].counts,
+      new_company: batchBHitExcluded.bucket === 'new_company' ? 2 : 1,
+      excluded: batchBHitExcluded.bucket === 'excluded' ? 1 : 0,
+    },
+    hits: [
+      {
+        id: 'hit-b-1', companyName: 'Munich Parts GmbH', domain: 'munichparts.de', email: 'info@munichparts.de',
+        country: '德国', url: 'https://munichparts.de', excerpt: 'Batch B active company', lineRef: '官网',
+        bucket: 'new_company', leadId: leadReadyId, crmCustomerId: null, duplicateOf: null, restoredFromExcluded: false,
+        audit: [], mapsReviews: [], mapsUrl: null,
+      },
+      batchBHitExcluded,
+    ],
+  });
+
+  const leadStale = {
+    id: leadStaleId, companyName: 'Munich Stale DNC GmbH', domain: 'stalednc.de', email: 'old@stalednc.de',
+    country: '德国', sourceBatchId: batchBId, sourceTypes: ['public_web'], crmCustomerId: null,
+    linkedCrmCustomerId: null, linkedCrm: null, convertedAt: null, dossierUpdatedAt: nowIso,
+    status: 'active', dnc: true, outreachStatus: 'ready_for_manual_send',
+    dimensions: {company_identity: 'verified', product_fit: 'pending', direct_import_signal: 'verified', contact_channel: 'verified'},
+    outreachEligibility: {eligible: false, reason: '关键证据已撤销，产品匹配待核'},
+  };
+  const leadReady = {
+    id: leadReadyId, companyName: 'Munich Parts GmbH', domain: 'munichparts.de', email: 'info@munichparts.de',
+    country: '德国', sourceBatchId: batchBId, sourceTypes: ['public_web'], crmCustomerId: null,
+    linkedCrmCustomerId: null, linkedCrm: null, convertedAt: null, dossierUpdatedAt: nowIso,
+    status: 'active', dnc: false, outreachStatus: 'internal_draft',
+    dimensions: {company_identity: 'verified', product_fit: 'verified', direct_import_signal: 'verified', contact_channel: 'verified'},
+    outreachEligibility: {eligible: true, reason: null},
+  };
+  const leadBounced = {
+    id: leadBouncedId, companyName: 'Hamburg Bounce GmbH', domain: 'hamburgbounce.de', email: 'bad@hamburgbounce.de',
+    country: '德国', sourceBatchId: batchBId, sourceTypes: ['public_web'], crmCustomerId: null,
+    linkedCrmCustomerId: null, linkedCrm: null, convertedAt: null, dossierUpdatedAt: nowIso,
+    status: 'active', dnc: false, hasContacted: true, outreachStatus: 'sent',
+    dimensions: {company_identity: 'verified', product_fit: 'verified', direct_import_signal: 'verified', contact_channel: 'verified'},
+    outreachEligibility: {eligible: true, reason: null},
+  };
+
+  const allPassedGates = [
+    {code: 'dnc', status: 'passed', reason: '未命中禁联名单'},
+    {code: 'historical_bounce', status: 'passed', reason: '无硬退信记录'},
+    {code: 'unsubscribed_or_refused', status: 'passed', reason: '无退订或拒联记录'},
+    {code: 'sender_company_mismatch', status: 'passed', reason: '发件公司有效且一致'},
+    {code: 'dossier_not_eligible', status: 'passed', reason: '背调四维均已核实'},
+    {code: 'evidence_revoked', status: 'passed', reason: '无关键证据撤销记录'},
+    {code: 'over_commitment', status: 'passed', reason: '未发现越权承诺'},
+    {code: 'unresolved_placeholder', status: 'passed', reason: '主题与正文齐备'},
+    {code: 'missing_recipient_or_email', status: 'passed', reason: '收件人和邮箱已核对'},
+  ];
+
+  const draftStale = {
+    id: 'draft-r1-stale', leadId: leadStaleId, senderCompanyId: companyId, recipientName: 'Herr Schmidt', recipientEmail: 'old@stalednc.de',
+    modelSubject: 'CNC Parts', modelBody: 'Hello', editedSubject: 'CNC Parts', editedBody: 'Hello',
+    status: 'ready_for_manual_send', senderEmail: '', mailChannel: '', providerMessageId: null, providerThreadId: null,
+    sentAt: null, sendError: null, invalidatedReason: null, version: 1, createdAt: nowIso, updatedAt: nowIso,
+    lead: leadReady,
+    gates: allPassedGates,
+  };
+  const draftReady = {
+    id: 'draft-r1-ready', leadId: leadReadyId, senderCompanyId: companyId, recipientName: 'Frau Weber', recipientEmail: 'info@munichparts.de',
+    modelSubject: 'Precision Parts', modelBody: 'Hello', editedSubject: 'Precision Parts', editedBody: 'Hello',
+    status: 'internal_draft', senderEmail: '', mailChannel: '', providerMessageId: null, providerThreadId: null,
+    sentAt: null, sendError: null, invalidatedReason: null, version: 1, createdAt: nowIso, updatedAt: nowIso,
+    lead: leadReady,
+    gates: allPassedGates,
+  };
+
+  const mailbox = {
+    id: 'mb-r1', companyId, mailChannel: 'gmail_oauth', senderEmail: 'sales@company.test',
+    displayName: 'Sales', status: 'active', connectedAt: nowIso, updatedAt: nowIso,
+  };
+
+  let failOutreach = false;
+  let failFollowups = false;
+  let analyticsWithBounce = true;
+  const requestedBatchDetails = [];
+  const exclusionOps = [];
+
+  const page = await browser.newPage({viewport: {width: 1440, height: 900}});
+  const errors = [];
+  context.after(async () => {
+    await page.close();
+    assert.deepEqual(errors, []);
+  });
+  page.setDefaultTimeout(6000);
+  page.on('pageerror', err => errors.push(err.message));
+  await page.addInitScript(id => localStorage.setItem('trade-kit-current-company', id), companyId);
+
+  await page.route('**/*', route => {
+    const req = route.request();
+    const {pathname} = new URL(req.url());
+    if (req.isNavigationRequest()) return route.fulfill({path: 'dist/index.html'});
+    if (pathname.startsWith('/assets/')) return route.fulfill({path: join('dist/assets', basename(pathname))});
+    if (pathname === '/favicon.ico' || pathname === '/favicon.svg') return route.fulfill({status: 204});
+    if (pathname === '/api/session') return route.fulfill({json: {configured: true, openAccess: false, standalone: false, user: {id: 'qa', role: 'admin', name: '测试员'}}});
+    if (pathname === '/api/state' && req.method() === 'GET') return route.fulfill({json: {revision: 1, data}});
+    if (pathname === '/api/bots/me') return route.fulfill({json: {pendingReviewCount: 0, policy: {enabled: false}, activeRun: null, killSwitch: {disabled: false, reason: ''}}});
+    if (pathname === '/api/bots/workspace') return route.fulfill({json: {bots: [], chats: [], automations: []}});
+    if (pathname === '/api/bots/chats/by-scope') return route.fulfill({json: {chat: null, messages: []}});
+    if (pathname === '/api/crm/snapshot') return route.fulfill({json: makeBrowserCrmSnapshot([])});
+    if (pathname === '/api/prospecting/workspace') return route.fulfill({json: {permissions: {canResearch: true, canProspect: true}, reports: [], batches, mailbox, mailboxError: null}});
+    if (pathname === '/api/prospecting/leads') return route.fulfill({json: [leadStale, leadReady, leadBounced]});
+    if (pathname === '/api/prospecting/outreach') {
+      if (failOutreach) return route.fulfill({status: 500, json: {error: 'outreach unavailable'}});
+      return route.fulfill({json: [draftStale, draftReady]});
+    }
+    if (pathname === '/api/prospecting/followups') {
+      if (failFollowups) return route.fulfill({status: 500, json: {error: 'followups unavailable'}});
+      return route.fulfill({json: {followups: [], logs: [{id: 'log-b-1', leadId: leadBouncedId, draftId: null, opId: 'op-b-1', eventKind: 'bounced', contactEmail: leadBounced.email, occurredAt: nowIso, createdAt: nowIso}]}});
+    }
+    if (pathname === '/api/prospecting/analytics') {
+      return route.fulfill({
+        json: {
+          totalLeads: 3, draftCount: 2, sentCount: 1, unbouncedCount: 0, repliedCount: 0,
+          bouncedCount: analyticsWithBounce ? 1 : 0, unsubscribedCount: 1, replyRate: 0,
+          repliedLeads: [],
+          bouncedLeads: analyticsWithBounce ? [{leadId: leadBouncedId, companyName: leadBounced.companyName, email: leadBounced.email, occurredAt: nowIso}] : [],
+          recentLogs: [],
+        },
+      });
+    }
+    if (pathname === `/api/prospecting/batches/${batchAId}`) {
+      requestedBatchDetails.push(batchAId);
+      return route.fulfill({json: batchADetail});
+    }
+    if (pathname === `/api/prospecting/batches/${batchBId}`) {
+      requestedBatchDetails.push(batchBId);
+      return route.fulfill({json: makeBatchBDetail()});
+    }
+    if (pathname === `/api/prospecting/batches/${batchBId}/hits/${batchBHitExcluded.id}/restore` && req.method() === 'POST') {
+      exclusionOps.push({batchId: batchBId, hitId: batchBHitExcluded.id, action: 'restore'});
+      batchBHitExcluded = {...batchBHitExcluded, bucket: 'new_company', restoredFromExcluded: true};
+      return route.fulfill({json: makeBatchBDetail()});
+    }
+    if (pathname === `/api/prospecting/batches/${batchBId}/hits/${batchBHitExcluded.id}/undo` && req.method() === 'POST') {
+      exclusionOps.push({batchId: batchBId, hitId: batchBHitExcluded.id, action: 'undo'});
+      batchBHitExcluded = {...batchBHitExcluded, bucket: 'excluded', restoredFromExcluded: false};
+      return route.fulfill({json: makeBatchBDetail()});
+    }
+    errors.push(`unexpected route: ${req.method()} ${pathname}`);
+    return route.fulfill({status: 404, json: {error: 'unexpected'}});
+  });
+
+  // 1. BLOCKER 1: Switching to Batch B in top selector syncs summary card, detail request, LeadsSection select, restore target, and AutoFlow link
+  await page.goto('https://vela.test/prospecting/leads');
+  await page.locator('.pr-batch-summary-card h2', {hasText: '包装设备 越南'}).waitFor();
+  await page.getByLabel('当前任务').selectOption(batchBId);
+  await page.locator('.pr-batch-summary-card h2', {hasText: '精密零件 德国'}).waitFor();
+  assert.equal(await page.locator('#prospecting-batch-select').inputValue(), batchBId);
+  assert.ok(requestedBatchDetails.includes(batchBId), 'switching to Batch B must request Batch B detail');
+  await page.getByText('Berlin Precision GmbH').waitFor();
+  await page.getByRole('button', {name: '移回新增'}).click();
+  await page.waitForTimeout(80);
+  assert.deepEqual(exclusionOps.at(-1), {batchId: batchBId, hitId: 'hit-b-ex-1', action: 'restore'});
+  // Undo so Batch B still has an excluded hit for Step 1 Toast undo test below
+  await page.getByRole('button', {name: '撤销'}).first().click();
+  await page.waitForTimeout(80);
+  assert.deepEqual(exclusionOps.at(-1), {batchId: batchBId, hitId: 'hit-b-ex-1', action: 'undo'});
+  await page.locator('.pr-batch-summary-card').getByRole('button', {name: '进入自动流'}).click();
+  await page.waitForURL(new RegExp(`/prospecting/flow\\?batch=${batchBId}`));
+
+  // 2. NIT: Step 1 restore triggers Toast with Undo button bound to original (batchBId, hitId)
+  await page.locator('[data-autoflow-workspace="true"]').waitFor();
+  await page.getByRole('button', {name: '捞回新增'}).click();
+  const undoToastBtn = page.locator('.toast').getByRole('button', {name: '撤销'});
+  await undoToastBtn.waitFor();
+  await undoToastBtn.click();
+  await page.waitForTimeout(80);
+  assert.deepEqual(exclusionOps.at(-1), {batchId: batchBId, hitId: 'hit-b-ex-1', action: 'undo'});
+
+  // 3. BLOCKER 2: Live lead state overrides stale all-passed draft.gates + outreach failure disables Step 4 send/finalize/checkbox with Retry
+  await page.locator('[data-flow-step="4"]').click();
+  const staleCard = page.locator(`[data-flow-send-lead="${leadStaleId}"]`);
+  const readyCard = page.locator(`[data-flow-send-lead="${leadReadyId}"]`);
+  await staleCard.waitFor();
+  assert.equal(await staleCard.locator('[data-flow-gate-code="dnc"][data-flow-gate-status="blocked"]').count(), 1);
+  assert.equal(await staleCard.locator('[data-flow-gate-code="dossier_not_eligible"][data-flow-gate-status="blocked"]').count(), 1);
+  assert.equal(await staleCard.getByRole('button', {name: '登记为已手工联系'}).isDisabled(), true);
+  assert.equal(await readyCard.getByRole('button', {name: '通过门禁并定稿'}).isDisabled(), false);
+
+  failOutreach = true;
+  await page.getByRole('button', {name: '刷新'}).click();
+  await page.locator('[data-flow-send-error="true"]').waitFor();
+  assert.equal(await readyCard.getByRole('button', {name: '通过门禁并定稿'}).isDisabled(), true);
+  assert.equal(await readyCard.locator('input[type="checkbox"]').isDisabled(), true);
+  assert.equal(await readyCard.getByRole('button', {name: '确认发送此封'}).isDisabled(), true);
+
+  failOutreach = false;
+  await page.locator('[data-flow-send-error="true"]').getByRole('button', {name: '重试'}).click();
+  await page.locator('[data-flow-send-error="true"]').waitFor({state: 'detached'});
+  assert.equal(await readyCard.getByRole('button', {name: '通过门禁并定稿'}).isDisabled(), false);
+
+  // 4. BLOCKER 3: Only followups fails -> never display deterministic '0 家' bounced or '尚未排定', preserve analytics.bouncedLeads & show Retry
+  failFollowups = true;
+  await page.locator('[data-flow-step="5"]').click();
+  await page.getByRole('button', {name: '刷新'}).click();
+  await page.locator('[data-flow-monitor-error="true"]').waitFor();
+  const bouncedText1 = await page.locator('[data-flow-monitor-bounced="true"]').textContent();
+  assert.notEqual(bouncedText1?.trim(), '0 家');
+  assert.match(bouncedText1 || '', /至少 1 家/);
+  const bouncedRow = page.locator(`[data-flow-monitor-lead="${leadBouncedId}"]`);
+  assert.match((await bouncedRow.textContent()) || '', /硬退信/);
+  const normalRow = page.locator(`[data-flow-monitor-lead="${leadReadyId}"]`);
+  assert.equal(await normalRow.locator('[data-flow-monitor-status="unavailable"]').count(), 1);
+  assert.equal((await normalRow.textContent())?.includes('尚未排定'), false);
+
+  // When analytics also has 0 bounced and followups fails -> show '—（跟进数据暂不可用）' instead of '0 家'
+  analyticsWithBounce = false;
+  await page.locator('[data-flow-monitor-error="true"]').getByRole('button', {name: '重试'}).click();
+  await page.locator('[data-flow-monitor-bounced="true"]', {hasText: '—（跟进数据暂不可用）'}).waitFor();
+
+  // Recovery when followups succeeds
+  failFollowups = false;
+  analyticsWithBounce = true;
+  await page.locator('[data-flow-monitor-error="true"]').getByRole('button', {name: '重试'}).click();
+  await page.locator('[data-flow-monitor-error="true"]').waitFor({state: 'detached'});
+  await page.locator('[data-flow-monitor-bounced="true"]', {hasText: /^1 家$/}).waitFor();
+});

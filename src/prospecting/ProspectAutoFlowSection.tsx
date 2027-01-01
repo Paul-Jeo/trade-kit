@@ -4,6 +4,7 @@ import type {
   FollowupQueue,
   LeadDossier,
   LeadSummary,
+  ProspectAnalyticsSummary,
   ProspectBatch,
   ProspectBatchSummary,
   ProspectBucket,
@@ -50,9 +51,15 @@ export function ProspectAutoFlowSection({
   leads,
   drafts,
   followupsQueue,
+  analytics,
   mailbox,
   activeBatchId,
   loading,
+  biRefreshing,
+  leadsError,
+  outreachError,
+  followupsError,
+  analyticsError,
   onSelectBatchId,
   onRefreshAll,
   onBatchUpdated,
@@ -66,9 +73,15 @@ export function ProspectAutoFlowSection({
   leads: readonly LeadSummary[];
   drafts: readonly ProspectOutreachDraft[];
   followupsQueue: FollowupQueue | null;
+  analytics: ProspectAnalyticsSummary | null;
   mailbox: ProspectMailbox | null;
   activeBatchId: string | null;
   loading: boolean;
+  biRefreshing: boolean;
+  leadsError: string;
+  outreachError: string;
+  followupsError: string;
+  analyticsError: string;
   onSelectBatchId: (batchId: string) => void;
   onRefreshAll: () => void;
   onBatchUpdated: (batch: ProspectBatch) => void;
@@ -129,6 +142,32 @@ export function ProspectAutoFlowSection({
     void loadBatchDetail(currentBatch.id);
   }, [currentBatch, batchDetail?.id, loadBatchDetail]);
 
+  const bouncedLeadIds = useMemo(() => {
+    const set = new Set<string>();
+    for (const log of logs) {
+      if (log.eventKind === 'bounced') set.add(log.leadId);
+    }
+    for (const item of analytics?.bouncedLeads ?? []) set.add(item.leadId);
+    return set;
+  }, [logs, analytics]);
+
+  const unsubscribedLeadIds = useMemo(() => {
+    const set = new Set<string>();
+    for (const log of logs) {
+      if (log.eventKind === 'unsubscribed' || log.eventKind === 'refused') set.add(log.leadId);
+    }
+    return set;
+  }, [logs]);
+
+  const repliedLeadIds = useMemo(() => {
+    const set = new Set<string>();
+    for (const log of logs) {
+      if (log.eventKind === 'replied') set.add(log.leadId);
+    }
+    for (const item of analytics?.repliedLeads ?? []) set.add(item.leadId);
+    return set;
+  }, [logs, analytics]);
+
   const stepCounts = useMemo(() => {
     const candidates = batchLeads.length;
     const verified = batchLeads.filter(l => l.outreachEligibility.eligible).length;
@@ -147,10 +186,10 @@ export function ProspectAutoFlowSection({
       );
     }).length;
     const replied = batchLeads.filter(
-      l => l.hasReplied || logs.some(log => log.leadId === l.id && log.eventKind === 'replied'),
+      l => l.hasReplied || repliedLeadIds.has(l.id),
     ).length;
     return [candidates, verified, drafted, contacted, replied] as const;
-  }, [batchLeads, draftByLeadId, logs]);
+  }, [batchLeads, draftByLeadId, logs, repliedLeadIds]);
 
   const completedSteps = useMemo(() => {
     if (stepCounts[3] > 0) return 4;
@@ -166,17 +205,33 @@ export function ProspectAutoFlowSection({
     return batchDetail.hits.filter(h => h.bucket === bucketFilter);
   }, [batchDetail, currentBatch, bucketFilter]);
 
-  async function handleStep1Exclusion(hitId: string, companyName: string, action: 'restore' | 'undo') {
-    if (!currentBatch || busyId) return;
+  async function handleStep1Exclusion(
+    batchId: string,
+    hitId: string,
+    companyName: string,
+    action: 'restore' | 'undo',
+  ) {
+    if (busyId) return;
     setBusyId(hitId);
     try {
-      const updated = await prospectingClient.changeExclusion(currentBatch.id, hitId, action);
-      setBatchDetail(updated);
+      const updated = await prospectingClient.changeExclusion(batchId, hitId, action);
+      setBatchDetail(prev => (!prev || prev.id === updated.id || currentBatch?.id === updated.id ? updated : prev));
       onBatchUpdated(updated);
       onRefreshAll();
       notify({
-        text: action === 'restore' ? `已将「${companyName}」移回新增` : `已撤销「${companyName}」捞回`,
+        text:
+          action === 'restore'
+            ? `已将「${companyName}」移回新增企业`
+            : `已撤销，将「${companyName}」退回排除分桶`,
         kind: action === 'restore' ? 'success' : 'info',
+        ...(action === 'restore'
+          ? {
+              actionLabel: '撤销',
+              onAction: () => {
+                void handleStep1Exclusion(batchId, hitId, companyName, 'undo');
+              },
+            }
+          : {}),
       });
     } catch (err) {
       notify({text: readableError(err instanceof Error ? err.message : '', '操作失败'), kind: 'error'});
@@ -430,22 +485,22 @@ export function ProspectAutoFlowSection({
                         </td>
                         <td className="prospecting-col-actions">
                           <div className="prospecting-row-ops">
-                            {canRestoreExcludedHit(hit) && (
+                            {canRestoreExcludedHit(hit) && currentBatch && (
                               <Btn
                                 quiet
                                 className="prospecting-sm-btn"
                                 disabled={busyId === hit.id}
-                                onClick={() => void handleStep1Exclusion(hit.id, hit.companyName, 'restore')}
+                                onClick={() => void handleStep1Exclusion(currentBatch.id, hit.id, hit.companyName, 'restore')}
                               >
                                 捞回新增
                               </Btn>
                             )}
-                            {canUndoRestoredHit(hit) && (
+                            {canUndoRestoredHit(hit) && currentBatch && (
                               <Btn
                                 quiet
                                 className="prospecting-sm-btn"
                                 disabled={busyId === hit.id}
-                                onClick={() => void handleStep1Exclusion(hit.id, hit.companyName, 'undo')}
+                                onClick={() => void handleStep1Exclusion(currentBatch.id, hit.id, hit.companyName, 'undo')}
                               >
                                 撤销
                               </Btn>
@@ -601,6 +656,11 @@ export function ProspectAutoFlowSection({
           batchLeads={batchLeads}
           draftByLeadId={draftByLeadId}
           mailbox={mailbox}
+          bouncedLeadIds={bouncedLeadIds}
+          unsubscribedLeadIds={unsubscribedLeadIds}
+          biRefreshing={biRefreshing}
+          leadsError={leadsError}
+          outreachError={outreachError}
           onRefreshAll={onRefreshAll}
           onGoToStep={next => setStep(next)}
         />
@@ -610,6 +670,9 @@ export function ProspectAutoFlowSection({
         <ProspectAutoFlowMonitorStep
           batchLeads={batchLeads}
           followupsQueue={followupsQueue}
+          analytics={analytics}
+          followupsError={followupsError}
+          analyticsError={analyticsError}
           mailbox={mailbox}
           contactedCount={stepCounts[3]}
           repliedCount={stepCounts[4]}

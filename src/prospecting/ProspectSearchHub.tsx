@@ -71,7 +71,7 @@ export function ProspectSearchHub({
   onClearInitialQuery: () => void;
   onReloadWorkspace: () => void;
   onBatchSummaryUpsert: (batch: ProspectBatch) => void;
-  onSelectBatchId: (batchId: string) => void;
+  onSelectBatchId: (batchId: string | null) => void;
   onJumpToDossier: (leadId: string) => void;
   onJumpToFlow: (batchId: string) => void;
   onOpenNewTask: (prefillQuery?: string) => void;
@@ -93,6 +93,10 @@ export function ProspectSearchHub({
       onEnsureBiData();
     }
   }, [subTab, onEnsureBiData]);
+
+  useEffect(() => {
+    setBatchDetail(prev => (prev && currentBatch && prev.id === currentBatch.id ? prev : null));
+  }, [currentBatch]);
 
   useEffect(() => {
     if (subTab !== 'cleaning' || !currentBatch) return;
@@ -138,12 +142,12 @@ export function ProspectSearchHub({
     );
   }, [batchDetail, currentBatch]);
 
-  async function handleCleaningAction(hit: ProspectHit, action: 'restore' | 'undo') {
-    if (!currentBatch || busyHitId) return;
+  async function handleCleaningAction(batchId: string, hit: ProspectHit, action: 'restore' | 'undo') {
+    if (busyHitId) return;
     setBusyHitId(hit.id);
     try {
-      const updated = await prospectingClient.changeExclusion(currentBatch.id, hit.id, action);
-      setBatchDetail(updated);
+      const updated = await prospectingClient.changeExclusion(batchId, hit.id, action);
+      setBatchDetail(prev => (!prev || prev.id === updated.id || currentBatch?.id === updated.id ? updated : prev));
       onBatchSummaryUpsert(updated);
       notify({
         text:
@@ -154,7 +158,7 @@ export function ProspectSearchHub({
         ...(action === 'restore'
           ? {
               actionLabel: '撤销',
-              onAction: () => void handleCleaningAction(hit, 'undo'),
+              onAction: () => void handleCleaningAction(batchId, hit, 'undo'),
             }
           : {}),
       });
@@ -225,6 +229,8 @@ export function ProspectSearchHub({
         <div className="pr-box pr-box-flush">
           <LeadsSection
             batches={batches}
+            activeBatchId={currentBatch?.id ?? null}
+            onSelectBatch={id => onSelectBatchId(id)}
             loadingWorkspace={loadingWorkspace}
             workspaceError={workspaceError}
             initialQuery={initialQuery}
@@ -349,7 +355,7 @@ export function ProspectSearchHub({
                               quiet
                               className="prospecting-sm-btn"
                               disabled={busy}
-                              onClick={() => void handleCleaningAction(hit, 'restore')}
+                              onClick={() => void handleCleaningAction(currentBatch.id, hit, 'restore')}
                             >
                               {busy ? '处理中…' : '捞回新增'}
                             </Btn>
@@ -359,7 +365,7 @@ export function ProspectSearchHub({
                               quiet
                               className="prospecting-sm-btn"
                               disabled={busy}
-                              onClick={() => void handleCleaningAction(hit, 'undo')}
+                              onClick={() => void handleCleaningAction(currentBatch.id, hit, 'undo')}
                             >
                               <ArrowCounterClockwise size={12} aria-hidden="true"/>
                               撤销

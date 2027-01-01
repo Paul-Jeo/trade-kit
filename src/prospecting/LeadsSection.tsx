@@ -1,4 +1,4 @@
-import {useEffect, useMemo, useRef, useState, type FormEvent} from 'react';
+import {useCallback, useEffect, useMemo, useRef, useState, type FormEvent} from 'react';
 import {
   ArrowCounterClockwise,
   ArrowSquareOut,
@@ -48,6 +48,8 @@ import {
 
 export function LeadsSection({
   batches,
+  activeBatchId: controlledBatchId,
+  onSelectBatch,
   loadingWorkspace,
   workspaceError,
   initialQuery,
@@ -57,6 +59,8 @@ export function LeadsSection({
   onJumpToDossier,
 }: {
   batches: ProspectBatchSummary[];
+  activeBatchId?: string | null;
+  onSelectBatch?: (batchId: string | null) => void;
   loadingWorkspace: boolean;
   workspaceError: string;
   initialQuery: string;
@@ -77,7 +81,16 @@ export function LeadsSection({
   const [createError, setCreateError] = useState('');
   const [creating, setCreating] = useState(false);
 
-  const [activeBatchId, setActiveBatchId] = useState<string | null>(() => batches[0]?.id ?? null);
+  const isControlled = controlledBatchId !== undefined;
+  const [internalBatchId, setInternalBatchId] = useState<string | null>(() => batches[0]?.id ?? null);
+  const activeBatchId = isControlled ? (controlledBatchId ?? null) : internalBatchId;
+  const setActiveBatchId = useCallback(
+    (next: string | null) => {
+      if (!isControlled) setInternalBatchId(next);
+      onSelectBatch?.(next);
+    },
+    [isControlled, onSelectBatch],
+  );
   const [batchCache, setBatchCache] = useState<Record<string, ProspectBatch>>({});
   const [batchLoading, setBatchLoading] = useState(false);
   const [batchError, setBatchError] = useState('');
@@ -90,12 +103,23 @@ export function LeadsSection({
   const [yieldedNotice, setYieldedNotice] = useState(false);
 
   const mountedRef = useRef(true);
+  const prevBatchIdRef = useRef<string | null>(activeBatchId);
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
     };
   }, []);
+
+  useEffect(() => {
+    if (prevBatchIdRef.current !== activeBatchId) {
+      prevBatchIdRef.current = activeBatchId;
+      setBucketFilter('all');
+      setMapsDrawer(null);
+      setPendingMapsDrawer(null);
+      setBatchError('');
+    }
+  }, [activeBatchId]);
 
   useEffect(() => {
     if (!initialQuery) return;
@@ -105,13 +129,13 @@ export function LeadsSection({
 
   useEffect(() => {
     if (!batches.length) {
-      setActiveBatchId(null);
+      if (activeBatchId !== null) setActiveBatchId(null);
       return;
     }
     if (!activeBatchId || !batches.some(item => item.id === activeBatchId)) {
       setActiveBatchId(batches[0].id);
     }
-  }, [batches, activeBatchId]);
+  }, [batches, activeBatchId, setActiveBatchId]);
 
   const activeBatch = activeBatchId ? (batchCache[activeBatchId] ?? null) : null;
 
@@ -243,7 +267,9 @@ export function LeadsSection({
         sourceModeLabel(batch.sourceMode) + ' 新增 ' + batch.counts.new_company + ' 家，读取失败 ' + batch.counts.error + ' 条',
       ).join(' · '));
       const created = batches.find(b => b.counts.new_company) ?? batches.find(b => b.rawHitCount) ?? batches[0];
+      prevBatchIdRef.current = created.id;
       setMapsDrawer(null);
+      setPendingMapsDrawer(null);
       setActiveBatchId(created.id);
       setBucketFilter('all');
       if (created.sourceMode === 'controlled_maps') {

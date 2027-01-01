@@ -11,6 +11,7 @@ import {
 import type {
   FollowupQueue,
   LeadSummary,
+  ProspectAnalyticsSummary,
   ProspectMailbox,
   ProspectOutreachDraft,
 } from '../prospect-types';
@@ -281,12 +282,22 @@ export function ProspectAutoFlowSendStep({
   batchLeads,
   draftByLeadId,
   mailbox,
+  bouncedLeadIds,
+  unsubscribedLeadIds,
+  biRefreshing,
+  leadsError,
+  outreachError,
   onRefreshAll,
   onGoToStep,
 }: {
   batchLeads: readonly LeadSummary[];
   draftByLeadId: ReadonlyMap<string, ProspectOutreachDraft>;
   mailbox: ProspectMailbox | null;
+  bouncedLeadIds: ReadonlySet<string>;
+  unsubscribedLeadIds: ReadonlySet<string>;
+  biRefreshing: boolean;
+  leadsError: string;
+  outreachError: string;
   onRefreshAll: () => void;
   onGoToStep: (next: 2 | 4) => void;
 }) {
@@ -296,9 +307,10 @@ export function ProspectAutoFlowSendStep({
   const [confirmedSendDraftIds, setConfirmedSendDraftIds] = useState<Set<string>>(() => new Set());
 
   const mailboxAligned = isMailboxCompanyAligned(mailbox, company.id);
+  const sendSafetyBlocked = biRefreshing || Boolean(leadsError) || Boolean(outreachError);
 
   async function handleFinalizeDraft(draft: ProspectOutreachDraft) {
-    if (busyId) return;
+    if (busyId || sendSafetyBlocked) return;
     setBusyId(`finalize:${draft.id}`);
     try {
       await prospectingClient.finalizeOutreachDraft(draft.id, {
@@ -315,7 +327,7 @@ export function ProspectAutoFlowSendStep({
   }
 
   async function handleMarkSent(draft: ProspectOutreachDraft) {
-    if (busyId) return;
+    if (busyId || sendSafetyBlocked) return;
     setBusyId(`mark:${draft.id}`);
     try {
       await prospectingClient.markOutreachSent(draft.id, {
@@ -333,7 +345,7 @@ export function ProspectAutoFlowSendStep({
   }
 
   async function handleConfirmedMailboxSend(draft: ProspectOutreachDraft) {
-    if (!mailbox || !mailboxAligned || !confirmedSendDraftIds.has(draft.id) || busyId) return;
+    if (!mailbox || !mailboxAligned || !confirmedSendDraftIds.has(draft.id) || busyId || sendSafetyBlocked) return;
     setBusyId(`send:${draft.id}`);
     try {
       await prospectingClient.sendOutreachDraft({
@@ -368,22 +380,40 @@ export function ProspectAutoFlowSendStep({
         </div>
       </div>
 
+      {(leadsError || outreachError) && (
+        <div className="prospecting-banner is-danger" role="alert" data-flow-send-error="true">
+          <span>
+            实时资格或开发信状态加载失败（{[leadsError, outreachError].filter(Boolean).join('；')}），已暂停定稿与发送确认，请重试后再核对。
+          </span>
+          <Btn quiet className="prospecting-sm-btn" onClick={onRefreshAll}>重试</Btn>
+        </div>
+      )}
+
+      {biRefreshing && !leadsError && !outreachError && (
+        <div className="prospecting-banner is-info" role="status" data-flow-send-refreshing="true">
+          <span>正在刷新最新潜客资格与发信门禁，刷新完成后方可定稿或发送…</span>
+        </div>
+      )}
+
       {batchLeads.length === 0 ? (
         <p className="pr-note">当前批次尚无待核查企业。</p>
       ) : (
         <div className="pr-flow-list">
           {batchLeads.map(lead => {
             const draft = draftByLeadId.get(lead.id) ?? null;
-            const eval9 = buildNineOutreachGates(draft, lead, undefined, company.id);
+            const eval9 = buildNineOutreachGates(draft, lead, undefined, company.id, {
+              bounced: bouncedLeadIds.has(lead.id),
+              unsubscribedOrRefused: unsubscribedLeadIds.has(lead.id),
+            });
             const isSent = draft?.status === 'sent' || draft?.status === 'manually_sent';
             const canFinalize = Boolean(
-              draft && !isSent && draft.status !== 'ready_for_manual_send' && eval9.allPassed,
+              !sendSafetyBlocked && draft && !isSent && draft.status !== 'ready_for_manual_send' && eval9.allPassed,
             );
             const canMark = Boolean(
-              draft && draft.status === 'ready_for_manual_send' && eval9.allPassed,
+              !sendSafetyBlocked && draft && draft.status === 'ready_for_manual_send' && eval9.allPassed,
             );
             const canMailboxSend = Boolean(
-              draft && !isSent && mailbox && mailboxAligned && eval9.allPassed,
+              !sendSafetyBlocked && draft && !isSent && mailbox && mailboxAligned && eval9.allPassed,
             );
             const isConfirmed = Boolean(draft && confirmedSendDraftIds.has(draft.id));
 
@@ -502,6 +532,9 @@ export function ProspectAutoFlowSendStep({
 export function ProspectAutoFlowMonitorStep({
   batchLeads,
   followupsQueue,
+  analytics,
+  followupsError,
+  analyticsError,
   mailbox,
   contactedCount,
   repliedCount,
@@ -510,6 +543,9 @@ export function ProspectAutoFlowMonitorStep({
 }: {
   batchLeads: readonly LeadSummary[];
   followupsQueue: FollowupQueue | null;
+  analytics: ProspectAnalyticsSummary | null;
+  followupsError: string;
+  analyticsError: string;
   mailbox: ProspectMailbox | null;
   contactedCount: number;
   repliedCount: number;
@@ -519,19 +555,33 @@ export function ProspectAutoFlowMonitorStep({
   const {notify} = useStore();
   const [syncingReplies, setSyncingReplies] = useState(false);
 
-  const logs = followupsQueue?.logs ?? [];
-  const followups = followupsQueue?.followups ?? [];
+  const followupsUnavailable = Boolean(followupsError) || followupsQueue === null;
+  const logs = followupsQueue ? followupsQueue.logs : null;
+  const followups = followupsQueue ? followupsQueue.followups : null;
 
-  const bouncedCount = batchLeads.filter(l =>
-    logs.some(log => log.leadId === l.id && log.eventKind === 'bounced'),
+  const analyticsBouncedSet = new Set((analytics?.bouncedLeads ?? []).map(item => item.leadId));
+  const analyticsRepliedSet = new Set((analytics?.repliedLeads ?? []).map(item => item.leadId));
+
+  const bouncedCount = batchLeads.filter(
+    l =>
+      analyticsBouncedSet.has(l.id) ||
+      Boolean(logs?.some(log => log.leadId === l.id && log.eventKind === 'bounced')),
   ).length;
   const dncCount = batchLeads.filter(
     l =>
       l.dnc ||
-      logs.some(
-        log => log.leadId === l.id && (log.eventKind === 'unsubscribed' || log.eventKind === 'refused'),
+      Boolean(
+        logs?.some(
+          log => log.leadId === l.id && (log.eventKind === 'unsubscribed' || log.eventKind === 'refused'),
+        ),
       ),
   ).length;
+
+  const bouncedLabel = !followupsUnavailable
+    ? `${bouncedCount} 家`
+    : bouncedCount > 0
+      ? `至少 ${bouncedCount} 家（跟进明细暂不可用）`
+      : '—（跟进数据暂不可用）';
 
   async function handleSyncReplies() {
     if (!mailbox || syncingReplies) return;
@@ -575,10 +625,21 @@ export function ProspectAutoFlowMonitorStep({
         </div>
       </div>
 
+      {(followupsError || analyticsError) && (
+        <div className="prospecting-banner is-danger" role="alert" data-flow-monitor-error="true">
+          <span>
+            {followupsError
+              ? `跟进数据加载失败（${followupsError}），未排定状态与完整退信日志暂不可用，请重试。`
+              : `触达统计加载失败（${analyticsError}），请重试。`}
+          </span>
+          <Btn quiet className="prospecting-sm-btn" onClick={onRefreshAll}>重试</Btn>
+        </div>
+      )}
+
       <div className="pr-mini-info">
         <span>已联系 <b className="prospecting-num">{contactedCount} 家</b></span>
         <span>已回复 <b className="prospecting-num">{repliedCount} 家</b></span>
-        <span>退信 <b className="prospecting-num">{bouncedCount} 家</b></span>
+        <span>退信 <b className="prospecting-num" data-flow-monitor-bounced="true">{bouncedLabel}</b></span>
         <span>退订禁联 <b className="prospecting-num">{dncCount} 家</b></span>
         <span>打开 <b className="prospecting-num">—（未接入）</b></span>
         <span>点击 <b className="prospecting-num">—（未接入）</b></span>
@@ -600,11 +661,14 @@ export function ProspectAutoFlowMonitorStep({
           </thead>
           <tbody>
             {batchLeads.map(lead => {
-              const stopState = deriveLeadFollowupStopState(lead, followups, logs);
+              const stopState = deriveLeadFollowupStopState(lead, followups, logs, {
+                bounced: analyticsBouncedSet.has(lead.id),
+                replied: analyticsRepliedSet.has(lead.id),
+              });
               const tone =
                 stopState.status === 'stopped_dnc'
                   ? 'danger'
-                  : stopState.status === 'stopped_event'
+                  : stopState.status === 'stopped_event' || stopState.status === 'unavailable'
                     ? 'warn'
                     : stopState.status === 'completed'
                       ? 'ok'
@@ -612,11 +676,13 @@ export function ProspectAutoFlowMonitorStep({
                         ? 'info'
                         : 'muted';
               return (
-                <tr key={lead.id}>
+                <tr key={lead.id} data-flow-monitor-lead={lead.id}>
                   <td><strong>{lead.companyName}</strong></td>
                   <td className="prospecting-mono">{lead.email || '—'}</td>
                   <td>
-                    <span className={`prospecting-chip is-${tone}`}>{stopState.reason}</span>
+                    <span className={`prospecting-chip is-${tone}`} data-flow-monitor-status={stopState.status}>
+                      {stopState.reason}
+                    </span>
                   </td>
                   <td className="prospecting-col-actions">
                     <Btn

@@ -111,6 +111,7 @@ export function ProspectBiOverview({
   selectedBatchId,
   loading,
   error,
+  followupsError = '',
   onReload,
   onOpenNewTask,
   onOpenBasis,
@@ -129,6 +130,7 @@ export function ProspectBiOverview({
   selectedBatchId: string | null;
   loading: boolean;
   error: string;
+  followupsError?: string;
   onReload: () => void;
   onOpenNewTask: () => void;
   onOpenBasis: () => void;
@@ -208,7 +210,7 @@ export function ProspectBiOverview({
   const kpiCards: {
     key: BiLeadMetricKey;
     label: string;
-    value: number;
+    value: number | string;
     sub: string;
     dotColor: string;
     attention?: boolean;
@@ -251,10 +253,13 @@ export function ProspectBiOverview({
     {
       key: 'due',
       label: '待跟进',
-      value: counts.due,
-      sub: `D+3 ${counts.day3Due} · D+7 ${counts.day7Due}`,
+      value: followupsError || followupsQueue === null ? '—' : counts.due,
+      sub:
+        followupsError || followupsQueue === null
+          ? '跟进数据暂不可用'
+          : `D+3 ${counts.day3Due} · D+7 ${counts.day7Due}`,
       dotColor: 'var(--warn)',
-      attention: counts.due > 0,
+      attention: !followupsError && followupsQueue !== null && counts.due > 0,
     },
   ];
 
@@ -295,7 +300,7 @@ export function ProspectBiOverview({
               <b className={`prospecting-num${card.attention ? ' is-attention' : ''}`}>
                 {card.value}
               </b>
-              <em>家</em>
+              {card.value !== '—' && <em>家</em>}
             </span>
             <ArrowUpRight size={14} className="pr-kpi-arrow" aria-hidden="true"/>
             <small>{card.sub}</small>
@@ -513,7 +518,13 @@ export function ProspectBiOverview({
                 <i className="pr-dot" style={{background: 'var(--warn)'}} aria-hidden="true"/>
                 退信
               </span>
-              <span className="prospecting-num">{counts.bounced} 家</span>
+              <span className="prospecting-num">
+                {followupsError || followupsQueue === null
+                  ? counts.bounced > 0
+                    ? `至少 ${counts.bounced} 家`
+                    : '—'
+                  : `${counts.bounced} 家`}
+              </span>
             </button>
             <button type="button" onClick={() => openMetricDrilldown('dnc')}>
               <span className="pr-tag">
@@ -584,10 +595,14 @@ export function ProspectBiOverview({
               <span className="pr-act-copy">
                 <strong>跟进提醒</strong>
                 <small>
-                  第 3 天 {counts.day3Due} 家 · 第 7 天 {counts.day7Due} 家
+                  {followupsError || followupsQueue === null
+                    ? '跟进数据暂不可用'
+                    : `第 3 天 ${counts.day3Due} 家 · 第 7 天 ${counts.day7Due} 家`}
                 </small>
               </span>
-              <b className="prospecting-num">{counts.due}</b>
+              <b className="prospecting-num">
+                {followupsError || followupsQueue === null ? '—' : counts.due}
+              </b>
               <LinearChevronRightIcon size={14}/>
             </button>
 

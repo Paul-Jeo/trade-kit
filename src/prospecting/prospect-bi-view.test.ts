@@ -307,6 +307,76 @@ test('deriveLeadFollowupStopState stops D3/D7 on reply, bounce, and permanent DN
   assert.match(dnc.reason, /禁联/);
 });
 
+test('buildNineOutreachGates overrides stale all-passed draft.gates when live lead becomes ineligible, DNC, missing email, or bounced', () => {
+  const staleAllPassedGates: OutreachGate[] = [
+    ...makeGates(),
+    {code: 'evidence_revoked', status: 'passed', reason: '无关键证据撤销记录'},
+  ];
+
+  // Case 1: Live lead loses outreachEligibility / evidence revoked while draft.gates are stale passed.
+  const ineligibleLead = makeLead('lead-stale-ineligible', {
+    dimensions: {
+      company_identity: 'verified',
+      product_fit: 'pending',
+      direct_import_signal: 'verified',
+      contact_channel: 'verified',
+    },
+    outreachEligibility: {eligible: false, reason: '关键证据已撤销，产品匹配待核'},
+  });
+  const staleDraft1 = makeDraft(makeLead('lead-stale-ineligible'), {
+    status: 'ready_for_manual_send',
+    gates: staleAllPassedGates,
+  });
+  const evalIneligible = buildNineOutreachGates(staleDraft1, ineligibleLead, undefined, 'company-1');
+  assert.equal(evalIneligible.allPassed, false);
+  const map1 = new Map(evalIneligible.gates.map(g => [g.code, g]));
+  assert.equal(map1.get('dossier_not_eligible')?.status, 'blocked');
+  assert.equal(map1.get('evidence_revoked')?.status, 'blocked');
+
+  // Case 2: Live lead becomes DNC while draft.gates are stale passed.
+  const dncLead = makeLead('lead-stale-dnc', {dnc: true});
+  const staleDraft2 = makeDraft(makeLead('lead-stale-dnc'), {
+    status: 'ready_for_manual_send',
+    gates: staleAllPassedGates,
+  });
+  const evalDnc = buildNineOutreachGates(staleDraft2, dncLead, undefined, 'company-1');
+  assert.equal(evalDnc.allPassed, false);
+  const map2 = new Map(evalDnc.gates.map(g => [g.code, g]));
+  assert.equal(map2.get('dnc')?.status, 'blocked');
+  assert.equal(map2.get('unsubscribed_or_refused')?.status, 'blocked');
+  assert.equal(map2.get('dossier_not_eligible')?.status, 'blocked');
+
+  // Case 3: Live lead has no verified email and is known bounced while draft.gates are stale passed.
+  const missingEmailLead = makeLead('lead-stale-bounce', {email: ''});
+  const staleDraft3 = makeDraft(makeLead('lead-stale-bounce'), {
+    status: 'ready_for_manual_send',
+    gates: staleAllPassedGates,
+  });
+  const evalBounce = buildNineOutreachGates(staleDraft3, missingEmailLead, undefined, 'company-1', {bounced: true});
+  assert.equal(evalBounce.allPassed, false);
+  const map3 = new Map(evalBounce.gates.map(g => [g.code, g]));
+  assert.equal(map3.get('missing_recipient_or_email')?.status, 'blocked');
+  assert.equal(map3.get('historical_bounce')?.status, 'blocked');
+});
+
+test('deriveLeadFollowupStopState distinguishes failed followups (unavailable) from empty schedule and preserves known bounce/DNC', () => {
+  const normalLead = makeLead('lead-normal');
+  const bouncedLead = makeLead('lead-bounced');
+  const dncLead = makeLead('lead-dnc', {dnc: true});
+
+  const unavailable = deriveLeadFollowupStopState(normalLead, null, null);
+  assert.equal(unavailable.status, 'unavailable');
+  assert.equal(unavailable.reason, '跟进数据暂不可用');
+  assert.doesNotMatch(unavailable.reason, /尚未排定/);
+
+  const knownBounce = deriveLeadFollowupStopState(bouncedLead, null, null, {bounced: true});
+  assert.equal(knownBounce.status, 'stopped_event');
+  assert.match(knownBounce.reason, /硬退信/);
+
+  const knownDnc = deriveLeadFollowupStopState(dncLead, null, null);
+  assert.equal(knownDnc.status, 'stopped_dnc');
+});
+
 test('parseNaturalLanguageBrief deterministically parses Chinese and English briefs', () => {
   const cn = parseNaturalLanguageBrief('找越南的包装设备经销商，排除零售门店。');
   assert.equal(cn.market, '越南');
