@@ -24,6 +24,7 @@ import {
 import {
   canRestoreExcludedHit,
   canUndoRestoredHit,
+  cleanSingleLineSnippet,
   formatShortTimestamp,
   sourceModeLabel,
 } from './prospecting-state';
@@ -46,6 +47,8 @@ export function ProspectSearchHub({
   followupsQueue,
   analytics,
   activeBatchId,
+  autoOpenMapsBatchId,
+  onClearAutoOpenMaps,
   loadingWorkspace,
   workspaceError,
   initialQuery,
@@ -56,6 +59,7 @@ export function ProspectSearchHub({
   onJumpToDossier,
   onJumpToFlow,
   onOpenNewTask,
+  onOpenNewMapsTask,
   onEnsureBiData,
 }: {
   batches: ProspectBatchSummary[];
@@ -65,6 +69,8 @@ export function ProspectSearchHub({
   followupsQueue: FollowupQueue | null;
   analytics: ProspectAnalyticsSummary | null;
   activeBatchId: string | null;
+  autoOpenMapsBatchId?: string | null;
+  onClearAutoOpenMaps?: () => void;
   loadingWorkspace: boolean;
   workspaceError: string;
   initialQuery: string;
@@ -75,6 +81,7 @@ export function ProspectSearchHub({
   onJumpToDossier: (leadId: string) => void;
   onJumpToFlow: (batchId: string) => void;
   onOpenNewTask: (prefillQuery?: string) => void;
+  onOpenNewMapsTask: () => void;
   onEnsureBiData: () => void;
 }) {
   const {notify} = useStore();
@@ -228,9 +235,14 @@ export function ProspectSearchHub({
       {subTab === 'results' ? (
         <div className="pr-box pr-box-flush">
           <LeadsSection
+            embeddedInHub
             batches={batches}
             activeBatchId={currentBatch?.id ?? null}
+            autoOpenMapsBatchId={autoOpenMapsBatchId}
+            onClearAutoOpenMaps={onClearAutoOpenMaps}
             onSelectBatch={id => onSelectBatchId(id)}
+            onOpenNewTask={() => onOpenNewTask(currentBatch?.query)}
+            onOpenNewMapsTask={onOpenNewMapsTask}
             loadingWorkspace={loadingWorkspace}
             workspaceError={workspaceError}
             initialQuery={initialQuery}
@@ -344,9 +356,9 @@ export function ProspectSearchHub({
                     return (
                       <div key={hit.id} className="pr-review-row">
                         <span className="pr-label">
-                          <strong>{hit.companyName || '（未识别企业名）'}</strong>
-                          <span className="pr-dim">
-                            {hit.exclusionReason || hit.reviewReason || (hit.restoredFromExcluded ? '已捞回新增' : '待复核')}
+                          <strong className="pr-clamp-2">{hit.companyName || '（未识别企业名）'}</strong>
+                          <span className="pr-dim pr-clamp-2">
+                            {cleanSingleLineSnippet(hit.exclusionReason || hit.reviewReason) || (hit.restoredFromExcluded ? '已捞回新增' : '待复核')}
                           </span>
                         </span>
                         <div className="pr-row">

@@ -27,26 +27,32 @@ const REAL_SOURCE_OPTIONS: readonly {
 
 export function NewSearchTaskModal({
   initialQuery = '',
+  initialSourceMode,
   onClose,
   onCreated,
 }: {
   initialQuery?: string;
+  initialSourceMode?: ProspectSource;
   onClose: () => void;
-  onCreated: (batch: ProspectBatch, openMapsDrawer: boolean) => void;
+  onCreated: (primary: ProspectBatch, openMapsDrawer: boolean, allCreated?: ProspectBatch[]) => void;
 }) {
   const {notify} = useStore();
   const [searchMode, setSearchMode] = useState<'standard' | 'super'>('standard');
-  const [briefFormat, setBriefFormat] = useState<'nl' | 'form'>(initialQuery ? 'form' : 'nl');
+  const [briefFormat, setBriefFormat] = useState<'nl' | 'form'>(
+    initialQuery || initialSourceMode === 'controlled_maps' ? 'form' : 'nl',
+  );
 
   const [goalText, setGoalText] = useState(initialQuery);
-  const [parsedOnce, setParsedOnce] = useState(Boolean(initialQuery));
+  const [parsedOnce, setParsedOnce] = useState(Boolean(initialQuery || initialSourceMode === 'controlled_maps'));
   const [projectName, setProjectName] = useState(initialQuery);
   const [market, setMarket] = useState('');
   const [product, setProduct] = useState(initialQuery);
   const [customerType, setCustomerType] = useState<string>(BRIEF_CUSTOMER_TYPES[0]);
   const [exclude, setExclude] = useState('');
 
-  const [selectedSources, setSelectedSources] = useState<ProspectSource[]>(['public_web']);
+  const [selectedSources, setSelectedSources] = useState<ProspectSource[]>(
+    initialSourceMode ? [initialSourceMode] : ['public_web'],
+  );
   const [manualUrlsText, setManualUrlsText] = useState('');
   const [error, setError] = useState('');
   const [submitting, setSubmitting] = useState(false);
@@ -186,7 +192,7 @@ export function NewSearchTaskModal({
           kind: 'success',
         });
       }
-      onCreated(primary, primary.sourceMode === 'controlled_maps');
+      onCreated(primary, primary.sourceMode === 'controlled_maps', created);
     } catch (err) {
       if (mountedRef.current) {
         setError(readableError(err instanceof Error ? err.message : '', '创建搜客任务失败，请重试'));

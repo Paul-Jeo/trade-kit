@@ -26,12 +26,14 @@ import {useShellChrome} from '../shared/shell-chrome';
 import {useStore} from '../shared/store-context';
 import {Btn, Empty, HelpTip, preventImeSubmit} from '../shared/ui';
 import {readableError} from '../shared/ui-errors';
+import {HitDetailModal} from './HitDetailModal';
 import {MapsReviewDrawer, type MapsDrawerTarget} from './MapsReviewDrawer';
 import {
   SOURCE_MODE_OPTIONS,
   bucketMetaById,
   canRestoreExcludedHit,
   canUndoRestoredHit,
+  cleanSingleLineSnippet,
   collapseSecondaryBucketFilter,
   computeBucketReconciliation,
   filterHitsByBucket,
@@ -48,8 +50,13 @@ import {
 
 export function LeadsSection({
   batches,
+  embeddedInHub = false,
   activeBatchId: controlledBatchId,
+  autoOpenMapsBatchId = null,
+  onClearAutoOpenMaps,
   onSelectBatch,
+  onOpenNewTask,
+  onOpenNewMapsTask,
   loadingWorkspace,
   workspaceError,
   initialQuery,
@@ -59,8 +66,13 @@ export function LeadsSection({
   onJumpToDossier,
 }: {
   batches: ProspectBatchSummary[];
+  embeddedInHub?: boolean;
   activeBatchId?: string | null;
+  autoOpenMapsBatchId?: string | null;
+  onClearAutoOpenMaps?: () => void;
   onSelectBatch?: (batchId: string | null) => void;
+  onOpenNewTask?: () => void;
+  onOpenNewMapsTask?: () => void;
   loadingWorkspace: boolean;
   workspaceError: string;
   initialQuery: string;
@@ -97,6 +109,8 @@ export function LeadsSection({
 
   const [expandBuckets, setExpandBuckets] = useState(false);
   const [bucketFilter, setBucketFilter] = useState<ProspectBucketFilter>('all');
+  const [hitQuery, setHitQuery] = useState('');
+  const [detailHit, setDetailHit] = useState<ProspectHit | null>(null);
   const [busyHitId, setBusyHitId] = useState<string | null>(null);
   const [mapsDrawer, setMapsDrawer] = useState<MapsDrawerTarget | null>(null);
   const [pendingMapsDrawer, setPendingMapsDrawer] = useState<MapsDrawerTarget | null>(null);
@@ -115,6 +129,8 @@ export function LeadsSection({
     if (prevBatchIdRef.current !== activeBatchId) {
       prevBatchIdRef.current = activeBatchId;
       setBucketFilter('all');
+      setHitQuery('');
+      setDetailHit(null);
       setMapsDrawer(null);
       setPendingMapsDrawer(null);
       setBatchError('');
@@ -184,21 +200,30 @@ export function LeadsSection({
     }
   }, [globalBotOpen, isCompactConcurrentViewport, pendingMapsDrawer]);
 
-  function openMapsDrawer(target: MapsDrawerTarget) {
-    if (
-      shouldCloseGlobalBotForMapsDrawer({globalBotOpen, isCompactConcurrentViewport}) &&
-      rightPanel?.source === 'global' &&
-      rightPanel.open
-    ) {
+  const openMapsDrawer = useCallback(
+    (target: MapsDrawerTarget) => {
+      if (
+        shouldCloseGlobalBotForMapsDrawer({globalBotOpen, isCompactConcurrentViewport}) &&
+        rightPanel?.source === 'global' &&
+        rightPanel.open
+      ) {
+        setYieldedNotice(false);
+        setPendingMapsDrawer(target);
+        rightPanel.toggle();
+        return;
+      }
+      setPendingMapsDrawer(null);
       setYieldedNotice(false);
-      setPendingMapsDrawer(target);
-      rightPanel.toggle();
-      return;
-    }
-    setPendingMapsDrawer(null);
-    setYieldedNotice(false);
-    setMapsDrawer(target);
-  }
+      setMapsDrawer(target);
+    },
+    [globalBotOpen, isCompactConcurrentViewport, rightPanel],
+  );
+
+  useEffect(() => {
+    if (!autoOpenMapsBatchId || !activeBatch || activeBatch.id !== autoOpenMapsBatchId) return;
+    openMapsDrawer({mode: 'add'});
+    onClearAutoOpenMaps?.();
+  }, [autoOpenMapsBatchId, activeBatch, openMapsDrawer, onClearAutoOpenMaps]);
 
   function applyUpdatedBatch(next: ProspectBatch) {
     setBatchCache(prev => ({...prev, [next.id]: next}));
@@ -351,10 +376,30 @@ export function LeadsSection({
     () => (activeBatch ? computeBucketReconciliation(activeBatch.counts, activeBatch.rawHitCount) : null),
     [activeBatch],
   );
-  const filteredHits = useMemo(
-    () => (activeBatch ? filterHitsByBucket(activeBatch.hits, bucketFilter) : []),
-    [activeBatch, bucketFilter],
-  );
+  const filteredHits = useMemo(() => {
+    if (!activeBatch) return [];
+    const bucketed = filterHitsByBucket(activeBatch.hits, bucketFilter);
+    const q = hitQuery.trim().toLowerCase();
+    if (!q) return bucketed;
+    return bucketed.filter(hit =>
+      [
+        hit.companyName,
+        hit.domain,
+        hit.country,
+        hit.email,
+        hit.excerpt,
+        hit.exclusionReason,
+        hit.reviewReason,
+      ]
+        .filter(Boolean)
+        .some(part => part!.toLowerCase().includes(q)),
+    );
+  }, [activeBatch, bucketFilter, hitQuery]);
+
+  const syncedDetailHit = useMemo(() => {
+    if (!detailHit || !activeBatch) return null;
+    return activeBatch.hits.find(h => h.id === detailHit.id) ?? null;
+  }, [detailHit, activeBatch]);
 
   // Keep open review drawer synchronized with latest hit data.
   const syncedDrawerTarget: MapsDrawerTarget | null = useMemo(() => {
@@ -402,7 +447,8 @@ export function LeadsSection({
 
   return (
     <div className="prospecting-leads-shell">
-      <div className="prospecting-batch-builder">
+      {!embeddedInHub && (
+        <div className="prospecting-batch-builder">
         <div className="prospecting-builder-head">
           <div className="prospecting-mode-seg" role="radiogroup" aria-label="找客来源模式">
             <button type="button" role="radio" aria-checked={sourceMode === 'combined'} disabled={creating}
@@ -495,6 +541,7 @@ export function LeadsSection({
           )}
         </form>
       </div>
+      )}
 
       {workspaceError && (
         <div className="prospecting-banner is-danger" role="alert">
@@ -503,7 +550,7 @@ export function LeadsSection({
         </div>
       )}
 
-      {batches.length > 0 && (
+      {!embeddedInHub && batches.length > 0 && (
         <div className="prospecting-batch-strip">
           <div className="prospecting-batch-select-wrap">
             <label htmlFor="prospecting-batch-select">当前批次</label>
@@ -572,8 +619,12 @@ export function LeadsSection({
             quiet
             className="prospecting-sm-btn"
             onClick={() => {
-              setSourceMode('manual_import');
-              setShowUrlsInput(true);
+              if (embeddedInHub && onOpenNewTask) {
+                onOpenNewTask();
+              } else {
+                setSourceMode('manual_import');
+                setShowUrlsInput(true);
+              }
             }}
           >
             粘贴企业官网链接
@@ -610,42 +661,86 @@ export function LeadsSection({
       )}
 
       {activeBatch && (
-        <div className="prospecting-reconcile-bar" aria-label="七桶对账筛选">
-          <div className="prospecting-bucket-row">
-            {visiblePills.map(pill => {
-              const selected = bucketFilter === pill.id;
-              return (
-                <button
-                  key={pill.id}
-                  type="button"
-                  className={`prospecting-bucket-btn${pill.isTotal ? ' is-total' : ''}${selected ? ' is-active' : ''}`}
-                  aria-pressed={selected}
-                  data-bucket={pill.id}
-                  onClick={() => setBucketFilter(pill.id)}
-                >
-                  <span>{pill.label}</span>
-                  <strong className="prospecting-num">{pill.count}</strong>
-                </button>
-              );
-            })}
-            <button
-              type="button"
-              className="btn quiet prospecting-sm-btn prospecting-expand-btn"
-              aria-expanded={expandBuckets}
-              onClick={toggleExpandBuckets}
-            >
-              {expandBuckets ? (
-                <>
-                  收起次桶
-                  <CaretUp size={12} aria-hidden="true"/>
-                </>
-              ) : (
-                <>
-                  展开全部 7 分桶（+无变化/重复/错误）
-                  <CaretDown size={12} aria-hidden="true"/>
-                </>
-              )}
-            </button>
+        <div className="prospecting-reconcile-bar pr-cand-toolbar" aria-label="七桶对账筛选">
+          <div className="pr-between pr-wrap">
+            <div className="prospecting-bucket-row">
+              {visiblePills.map(pill => {
+                const selected = bucketFilter === pill.id;
+                return (
+                  <button
+                    key={pill.id}
+                    type="button"
+                    className={`prospecting-bucket-btn${pill.isTotal ? ' is-total' : ''}${selected ? ' is-active' : ''}`}
+                    aria-pressed={selected}
+                    data-bucket={pill.id}
+                    onClick={() => setBucketFilter(pill.id)}
+                  >
+                    <span>{pill.label}</span>
+                    <strong className="prospecting-num">{pill.count}</strong>
+                  </button>
+                );
+              })}
+              <button
+                type="button"
+                className="btn quiet prospecting-sm-btn prospecting-expand-btn"
+                aria-expanded={expandBuckets}
+                onClick={toggleExpandBuckets}
+              >
+                {expandBuckets ? (
+                  <>
+                    收起次桶
+                    <CaretUp size={12} aria-hidden="true"/>
+                  </>
+                ) : (
+                  <>
+                    展开全部 7 分桶
+                    <CaretDown size={12} aria-hidden="true"/>
+                  </>
+                )}
+              </button>
+            </div>
+
+            {embeddedInHub && (
+              <div className="pr-cand-tools">
+                <input
+                  type="search"
+                  className="pr-cand-search"
+                  aria-label="筛选候选企业"
+                  placeholder="筛选企业、国家或域名…"
+                  value={hitQuery}
+                  onChange={e => setHitQuery(e.target.value)}
+                />
+                {activeBatch.mapsUrl && (
+                  <a
+                    href={activeBatch.mapsUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="btn quiet prospecting-sm-btn"
+                  >
+                    官方 Maps
+                    <ArrowSquareOut size={13} aria-hidden="true"/>
+                  </a>
+                )}
+                {activeBatch.sourceMode === 'controlled_maps' ? (
+                  <Btn
+                    className="prospecting-sm-btn"
+                    onClick={() => openMapsDrawer({mode: 'add'})}
+                  >
+                    <LinearPlusIcon size={13}/>
+                    登记 Maps 人工核对
+                  </Btn>
+                ) : onOpenNewMapsTask ? (
+                  <Btn
+                    quiet
+                    className="prospecting-sm-btn"
+                    onClick={onOpenNewMapsTask}
+                  >
+                    <MapPin size={13} aria-hidden="true"/>
+                    人工 Maps 核对
+                  </Btn>
+                ) : null}
+              </div>
+            )}
           </div>
 
           {expandBuckets && equation && (
@@ -709,14 +804,20 @@ export function LeadsSection({
               </div>
             ) : (
               <div className="prospecting-table-wrap">
-                <table className="prospecting-table">
+                <table className="prospecting-table pr-cand-table">
+                  <colgroup>
+                    <col className="pr-col-company"/>
+                    <col className="pr-col-country"/>
+                    <col className="pr-col-bucket"/>
+                    <col className="pr-col-summary"/>
+                    <col className="pr-col-actions"/>
+                  </colgroup>
                   <thead>
                     <tr>
                       <th>潜客企业</th>
                       <th>国家</th>
-                      <th>来源摘录</th>
                       <th>对账分桶</th>
-                      <th>原因 / 说明</th>
+                      <th>来源摘要</th>
                       <th className="prospecting-col-actions">操作</th>
                     </tr>
                   </thead>
@@ -728,111 +829,62 @@ export function LeadsSection({
                       const isBusy = busyHitId === hit.id;
                       const isDrawerHit =
                         syncedDrawerTarget?.mode === 'review' && syncedDrawerTarget.hit.id === hit.id;
+                      const reasonText = renderHitReason(hit);
+                      const cleanExcerpt = cleanSingleLineSnippet(hit.excerpt);
+                      const summaryText =
+                        hit.bucket === 'excluded' || hit.bucket === 'pending_review' || hit.bucket === 'error'
+                          ? cleanSingleLineSnippet(reasonText) || cleanExcerpt || '—'
+                          : cleanExcerpt || cleanSingleLineSnippet(reasonText) || '—';
 
                       return (
-                        <tr key={hit.id} className={isDrawerHit ? 'is-selected' : undefined}>
+                        <tr key={hit.id} data-candidate-hit={hit.id} className={isDrawerHit ? 'is-selected' : undefined}>
                           <td>
                             <div className="prospecting-cell-company">
-                              <strong>{hit.companyName || '（未识别企业名）'}</strong>
-                              <span className="prospecting-cell-sub">
-                                {[hit.domain, hit.contactPerson].filter(Boolean).join(' · ') || '—'}
-                              </span>
+                              <button type="button" className="pr-cell-btn" onClick={() => setDetailHit(hit)}>
+                                <strong className="pr-clamp-2">{hit.companyName || '（未识别企业名）'}</strong>
+                                <span className="prospecting-cell-sub pr-ellipsis">
+                                  {[hit.domain, hit.contactPerson, !hit.domain ? hit.email : ''].filter(Boolean).join(' · ') || '—'}
+                                </span>
+                              </button>
                               {(hit.email || hit.phone || hit.whatsapp) && (
                                 <div className="prospecting-cw-hit-contacts">
-                                  {hit.email && (
-                                    <span className="prospecting-cw-hit-contact">
-                                      <LinearMailIcon size={12}/>
-                                      {hit.email}
-                                    </span>
-                                  )}
-                                  {hit.phone && (
-                                    <span className="prospecting-cw-hit-contact">
-                                      <LinearPhoneIcon size={12}/>
-                                      {hit.phone}
-                                    </span>
-                                  )}
-                                  {hit.whatsapp && (
-                                    <span className="prospecting-cw-hit-contact">
-                                      <LinearWhatsAppIcon size={12}/>
-                                      {hit.whatsapp}
-                                    </span>
-                                  )}
+                                  {hit.email && <span className="prospecting-cw-hit-contact pr-ellipsis" title={hit.email}><LinearMailIcon size={12}/>{hit.email}</span>}
+                                  {hit.phone && <span className="prospecting-cw-hit-contact pr-ellipsis" title={hit.phone}><LinearPhoneIcon size={12}/>{hit.phone}</span>}
+                                  {hit.whatsapp && <span className="prospecting-cw-hit-contact pr-ellipsis" title={hit.whatsapp}><LinearWhatsAppIcon size={12}/>{hit.whatsapp}</span>}
                                 </div>
                               )}
                             </div>
                           </td>
-                          <td>{hit.country || '—'}</td>
-                          <td>
-                            <div className="prospecting-cell-excerpt">
-                              <span className="prospecting-cell-lineref">{hit.lineRef || '公开记录'}</span>
-                              <p>{hit.excerpt || '—'}</p>
-                              {hit.url && !hit.error && (
-                                <a
-                                  href={hit.url}
-                                  target="_blank"
-                                  rel="noopener noreferrer"
-                                  className="prospecting-ext-link"
-                                >
-                                  原始链接
-                                  <ArrowSquareOut size={12} aria-hidden="true"/>
-                                </a>
-                              )}
-                            </div>
-                          </td>
+                          <td className="pr-col-country-cell">{hit.country || '—'}</td>
                           <td>
                             <div className="prospecting-cell-bucket">
                               <span className={`prospecting-chip is-${meta.tone}`}>{meta.label}</span>
-                              {hit.restoredFromExcluded && (
-                                <span className="prospecting-chip is-muted">已捞回</span>
-                              )}
+                              {hit.restoredFromExcluded && <span className="prospecting-chip is-muted">已捞回</span>}
+                              {hit.bucket === 'excluded' && hit.hardExcluded && <span className="prospecting-hard-tag">不可捞回</span>}
                             </div>
                           </td>
-                          <td className="prospecting-cell-reason">
-                            <span>{renderHitReason(hit)}</span>
-                            {hit.bucket === 'excluded' && hit.hardExcluded && (
-                              <span className="prospecting-hard-tag">不可捞回</span>
-                            )}
+                          <td>
+                            <button type="button" className="pr-cell-btn prospecting-cell-excerpt" title={summaryText} onClick={() => setDetailHit(hit)}>
+                              <p className="pr-clamp-2">{summaryText}</p>
+                            </button>
                           </td>
                           <td className="prospecting-col-actions">
                             <div className="prospecting-row-ops">
                               {restorable && (
-                                <Btn
-                                  quiet
-                                  className="prospecting-sm-btn"
-                                  disabled={isBusy}
-                                  onClick={() => void handleRestoreHit(activeBatch, hit)}
-                                >
+                                <Btn quiet className="prospecting-sm-btn" disabled={isBusy} onClick={() => void handleRestoreHit(activeBatch, hit)}>
                                   {isBusy ? '处理中…' : '移回新增'}
                                 </Btn>
                               )}
                               {undoable && (
-                                <Btn
-                                  quiet
-                                  className="prospecting-sm-btn"
-                                  disabled={isBusy}
-                                  onClick={() => void handleUndoRestore(activeBatch.id, hit.id, hit.companyName)}
-                                >
-                                  <ArrowCounterClockwise size={12} aria-hidden="true"/>
-                                  撤销
+                                <Btn quiet className="prospecting-sm-btn" disabled={isBusy} onClick={() => void handleUndoRestore(activeBatch.id, hit.id, hit.companyName)}>
+                                  <ArrowCounterClockwise size={12} aria-hidden="true"/>撤销
                                 </Btn>
                               )}
                               {hit.leadId && hit.bucket !== 'error' && (
-                                <Btn
-                                  quiet
-                                  className="prospecting-sm-btn"
-                                  onClick={() => onJumpToDossier(hit.leadId!)}
-                                >
-                                  查看背调
-                                </Btn>
+                                <Btn quiet className="prospecting-sm-btn" onClick={() => onJumpToDossier(hit.leadId!)}>查看背调</Btn>
                               )}
                               {hit.bucket !== 'error' && (
-                                <Btn
-                                  quiet
-                                  className="prospecting-sm-btn"
-                                  onClick={() => openMapsDrawer({mode: 'review', hit})}
-                                >
-                                  在 Maps 核对
-                                </Btn>
+                                <Btn quiet className="prospecting-sm-btn" onClick={() => openMapsDrawer({mode: 'review', hit})}>Maps 核对</Btn>
                               )}
                             </div>
                           </td>
@@ -858,6 +910,35 @@ export function LeadsSection({
           )}
         </div>
       ) : null}
+
+      {syncedDetailHit && activeBatch && (
+        <HitDetailModal
+          hit={syncedDetailHit}
+          reason={renderHitReason(syncedDetailHit)}
+          busy={busyHitId === syncedDetailHit.id}
+          onClose={() => setDetailHit(null)}
+          onRestore={
+            canRestoreExcludedHit(syncedDetailHit)
+              ? () => {
+                  const target = syncedDetailHit;
+                  setDetailHit(null);
+                  void handleRestoreHit(activeBatch, target);
+                }
+              : undefined
+          }
+          onUndo={
+            canUndoRestoredHit(syncedDetailHit)
+              ? () => {
+                  const target = syncedDetailHit;
+                  setDetailHit(null);
+                  void handleUndoRestore(activeBatch.id, target.id, target.companyName);
+                }
+              : undefined
+          }
+          onJumpToDossier={onJumpToDossier}
+          onOpenMapsReview={hit => openMapsDrawer({mode: 'review', hit})}
+        />
+      )}
     </div>
   );
 }

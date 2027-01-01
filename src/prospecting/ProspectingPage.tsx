@@ -11,6 +11,7 @@ import type {
   ProspectLeadStage,
   ProspectMailbox,
   ProspectOutreachDraft,
+  ProspectSource,
 } from '../prospect-types';
 import {useSession} from '../shared/Accounts';
 import {LinearPlusIcon, LinearRadarIcon} from '../shared/LinearIcons';
@@ -82,6 +83,8 @@ export function ProspectingPage() {
   );
   const [newTaskOpen, setNewTaskOpen] = useState(false);
   const [newTaskPrefill, setNewTaskPrefill] = useState('');
+  const [newTaskSourceMode, setNewTaskSourceMode] = useState<ProspectSource | undefined>(undefined);
+  const [autoOpenMapsBatchId, setAutoOpenMapsBatchId] = useState<string | null>(null);
   const [basisOpen, setBasisOpen] = useState(false);
 
   const [leadPrefillQuery, setLeadPrefillQuery] = useState('');
@@ -266,6 +269,11 @@ export function ProspectingPage() {
     (prefillQuery: string) => {
       setLeadPrefillQuery(prefillQuery);
       navigate(prospectingTabPath('leads'));
+      if (prefillQuery.trim()) {
+        setNewTaskPrefill(prefillQuery.trim());
+        setNewTaskSourceMode(undefined);
+        setNewTaskOpen(true);
+      }
     },
     [navigate],
   );
@@ -403,6 +411,7 @@ export function ProspectingPage() {
               className="prospecting-sm-btn"
               onClick={() => {
                 setNewTaskPrefill('');
+                setNewTaskSourceMode(undefined);
                 setNewTaskOpen(true);
               }}
             >
@@ -446,7 +455,11 @@ export function ProspectingPage() {
             <button
               type="button"
               className="pr-aux-link"
-              onClick={() => selectTab('leads')}
+              onClick={() => {
+                setNewTaskPrefill('');
+                setNewTaskSourceMode('controlled_maps');
+                setNewTaskOpen(true);
+              }}
             >
               <MapPin size={13} aria-hidden="true"/>
               人工地图核对
@@ -532,6 +545,8 @@ export function ProspectingPage() {
               followupsQueue={biFollowups}
               analytics={biAnalytics}
               activeBatchId={effectiveActiveBatchId}
+              autoOpenMapsBatchId={autoOpenMapsBatchId}
+              onClearAutoOpenMaps={() => setAutoOpenMapsBatchId(null)}
               loadingWorkspace={loading}
               workspaceError={error}
               initialQuery={leadPrefillQuery}
@@ -543,6 +558,12 @@ export function ProspectingPage() {
               onJumpToFlow={handleJumpToFlow}
               onOpenNewTask={prefill => {
                 setNewTaskPrefill(prefill ?? '');
+                setNewTaskSourceMode(undefined);
+                setNewTaskOpen(true);
+              }}
+              onOpenNewMapsTask={() => {
+                setNewTaskPrefill('');
+                setNewTaskSourceMode('controlled_maps');
                 setNewTaskOpen(true);
               }}
               onEnsureBiData={handleEnsureBiData}
@@ -614,15 +635,23 @@ export function ProspectingPage() {
       {newTaskOpen && (
         <NewSearchTaskModal
           initialQuery={newTaskPrefill}
-          onClose={() => setNewTaskOpen(false)}
-          onCreated={(batch, openMaps) => {
-            handleBatchSummaryUpsert(batch);
+          initialSourceMode={newTaskSourceMode}
+          onClose={() => {
+            setNewTaskOpen(false);
+            setNewTaskSourceMode(undefined);
+          }}
+          onCreated={(batch, openMaps, allCreated) => {
+            for (const item of allCreated ?? [batch]) handleBatchSummaryUpsert(item);
             setSelectedBatchId(batch.id);
             setNewTaskOpen(false);
-            handleReload();
+            setNewTaskSourceMode(undefined);
             if (openMaps) {
+              setAutoOpenMapsBatchId(batch.id);
+              selectTab('leads');
+            } else if (activeTab === 'leads') {
               selectTab('leads');
             } else {
+              handleReload();
               handleJumpToFlow(batch.id);
             }
           }}

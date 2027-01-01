@@ -443,3 +443,17 @@ export function formatShortTimestamp(iso: string): string {
   if (!iso) return '';
   return iso.replace('T', ' ').slice(0, 16);
 }
+
+export function cleanSingleLineSnippet(text: string | null | undefined): string {
+  if (!text) return '';
+  return text.replace(/[\r\n\t]+/g, ' ').replace(/\s{2,}/g, ' ').trim();
+}
+
+export function formatReadableExcerpt(text: string | null | undefined): string {
+  if (!text) return '';
+  return text
+    .replace(/\r\n?/g, '\n')
+    .replace(/[ \t]+\n/g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}

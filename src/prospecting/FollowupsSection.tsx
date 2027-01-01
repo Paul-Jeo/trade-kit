@@ -46,6 +46,7 @@ import {
 } from './OutreachAnalyticsPanel';
 import {mailChannelLabel} from './outreach-send-state';
 import {createOutreachOpId} from './outreach-state';
+import {cleanSingleLineSnippet} from './prospecting-state';
 
 function RecordContactEventModal({
   leads,
@@ -661,13 +662,13 @@ export function FollowupsSection({
                       </td>
                       <td className="prospecting-cell-reason">
                         {item.cancelReason ? (
-                          <span>{item.cancelReason}</span>
+                          <span className="pr-clamp-2" title={item.cancelReason}>{cleanSingleLineSnippet(item.cancelReason)}</span>
                         ) : item.resolvedAt ? (
                           <span className="prospecting-num">
                             完成于 {formatShanghaiDateTime(item.resolvedAt)}
                           </span>
                         ) : item.stopped ? (
-                          <span>已命中回信或禁联规则</span>
+                          <span className="pr-clamp-2">已命中回信或禁联规则</span>
                         ) : (
                           <span className="prospecting-muted-note">待按时手工跟进</span>
                         )}
@@ -770,7 +771,11 @@ export function FollowupsSection({
                         </span>
                       )}
                     </div>
-                    {log.note && <p className="prospecting-log-note">{log.note}</p>}
+                    {log.note && (
+                      <p className="prospecting-log-note pr-clamp-2" title={log.note}>
+                        {cleanSingleLineSnippet(log.note)}
+                      </p>
+                    )}
                   </div>
                   <span className="prospecting-log-time prospecting-num">
                     {formatShanghaiDateTime(log.occurredAt)}

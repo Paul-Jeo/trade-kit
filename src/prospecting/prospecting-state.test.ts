@@ -6,10 +6,12 @@ import {
   MAPS_REVIEW_RESULT_OPTIONS,
   canRestoreExcludedHit,
   canUndoRestoredHit,
+  cleanSingleLineSnippet,
   collapseSecondaryBucketFilter,
   computeBucketReconciliation,
   filterHitsByBucket,
   formatMapsReviewSummary,
+  formatReadableExcerpt,
   getMapsResultOptions,
   getVisibleBucketPills,
   mapsDrawerPolicyText,
@@ -343,4 +345,16 @@ test('searchProviderLabel formats degraded and unavailable zero-key states clean
   assert.equal(searchProviderLabel('degraded'), '免费搜索受限');
   assert.equal(searchProviderLabel('unavailable'), '检索不可用');
   assert.equal(searchProviderLabel('tavily'), 'Tavily 海外搜索');
+});
+
+test('cleanSingleLineSnippet and formatReadableExcerpt normalize scraped multi-line text', () => {
+  assert.equal(
+    cleanSingleLineSnippet('  Home\r\n\n\tProducts   About Us\n  Contact  '),
+    'Home Products About Us Contact',
+  );
+  assert.equal(cleanSingleLineSnippet(null), '');
+  assert.equal(
+    formatReadableExcerpt('Line 1   \r\n\r\n\r\n\r\nLine 2\t\n'),
+    'Line 1\n\nLine 2',
+  );
 });

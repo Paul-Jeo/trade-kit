@@ -3478,16 +3478,23 @@ test('M4 prospecting U04 market research, U05 7-bucket reconciliation, restore/u
   assert.equal(await page.locator('.prospecting-bucket-btn[data-bucket="excluded"] strong').textContent(), '2');
   assert.equal(await page.locator('.prospecting-bucket-btn[data-bucket="new_company"] strong').textContent(), '1');
 
-  await page.getByLabel('找客关键词').fill('LED wholesale HCMC');
-  await page.getByRole('button',{name:'一键找客'}).click();
-  await page.getByText(/海关公开资料检索失败/).waitFor();
-  await page.getByText(/互联网 新增 0 家.*Google Maps 新增 0 家/).waitFor();
-  assert.equal(await page.getByLabel('找客关键词').inputValue(),'LED wholesale HCMC');
+  // Multi-source search via unified NewSearchTaskModal: customs_public 502 reports partial failure while keeping succeeded sources
+  await page.getByRole('button', {name: '新建搜客任务'}).click();
+  const multiModal = page.getByRole('dialog', {name: '新建搜客任务'});
+  await multiModal.getByRole('button', {name: '结构化表单'}).click();
+  await multiModal.locator('input[name="product"]').fill('LED wholesale HCMC');
+  await multiModal.getByLabel('公开网页').uncheck();
+  await multiModal.getByLabel('互联网检索').check();
+  await multiModal.getByLabel('海关公开资料').check();
+  await multiModal.getByLabel('Google Maps 摘要').check();
+  await multiModal.getByRole('button', {name: '开始搜客'}).click();
+  await page.locator('.toast').getByText(/海关公开资料 检索失败，其余来源已保存结果/).waitFor();
 
-  // 3. Controlled Maps batch creation & manual entry + <=1440px concurrent yield across 1440 / 1000 / 390px
-  await page.getByRole('radio', {name: '受控 Maps 人工核对'}).click();
-  await page.getByLabel('找客关键词').fill('LED wholesale HCMC');
-  await page.getByRole('button', {name: '新建 Maps 核对批次'}).click();
+  // 3. Controlled Maps batch creation via compact toolbar button & manual entry + <=1440px concurrent yield across 1440 / 1000 / 390px
+  await page.getByRole('button', {name: '人工 Maps 核对'}).click();
+  const mapsModal = page.getByRole('dialog', {name: '新建搜客任务'});
+  await mapsModal.locator('input[name="product"]').fill('LED wholesale HCMC');
+  await mapsModal.getByRole('button', {name: '建立 Maps 核对批次'}).click();
   await page.locator('.prospecting-maps-drawer').waitFor();
 
   await page.locator('.prospecting-maps-drawer').getByLabel(/企业名称/).fill('Mekong Lighting Corp');
@@ -9421,6 +9428,12 @@ test('Prospecting BI R1 regressions: controlled batch sync, stale-gate live over
     bucket: 'excluded', exclusionReason: '规则排除', hardExcluded: false, leadId: null, crmCustomerId: null,
     duplicateOf: null, restoredFromExcluded: false, audit: [], mapsReviews: [], mapsUrl: null,
   };
+  const longScrapedExcerpt = Array.from(
+    {length: 16},
+    (_, i) => `Navigation Menu Item ${i + 1}: CNC Turning, Milling, Hydraulic Valves, Precision Shafts, ISO 9001 Industrial Supply Chain Catalogue`,
+  ).join('\n\n');
+  assert.ok(longScrapedExcerpt.length > 600, 'fixture excerpt must exceed 600 chars');
+
   const makeBatchBDetail = () => ({
     ...batches[1],
     counts: {
@@ -9431,7 +9444,7 @@ test('Prospecting BI R1 regressions: controlled batch sync, stale-gate live over
     hits: [
       {
         id: 'hit-b-1', companyName: 'Munich Parts GmbH', domain: 'munichparts.de', email: 'info@munichparts.de',
-        country: '德国', url: 'https://munichparts.de', excerpt: 'Batch B active company', lineRef: '官网',
+        country: '德国', url: 'https://munichparts.de', excerpt: longScrapedExcerpt, lineRef: '官网导航全页',
         bucket: 'new_company', leadId: leadReadyId, crmCustomerId: null, duplicateOf: null, restoredFromExcluded: false,
         audit: [], mapsReviews: [], mapsUrl: null,
       },
@@ -9569,14 +9582,31 @@ test('Prospecting BI R1 regressions: controlled batch sync, stale-gate live over
     return route.fulfill({status: 404, json: {error: 'unexpected'}});
   });
 
-  // 1. BLOCKER 1: Switching to Batch B in top selector syncs summary card, detail request, LeadsSection select, restore target, and AutoFlow link
+  // 1. BLOCKER 1 + Polish guards: single controlled batch select (no duplicate #prospecting-batch-select or 8-radio bar), 600+ char excerpt clamped <=110px row height, full excerpt in detail modal
   await page.goto('https://vela.test/prospecting/leads');
   await page.locator('.pr-batch-summary-card h2', {hasText: '包装设备 越南'}).waitFor();
+  assert.equal(await page.locator('.prospecting-batch-builder').count(), 0, 'legacy 8-button builder bar must not render in Search Hub');
+  assert.equal(await page.locator('.prospecting-mode-seg').count(), 0, 'legacy source mode radio strip must not render in Search Hub');
+  assert.equal(await page.locator('#prospecting-batch-select').count(), 0, 'duplicate batch select must not render in Search Hub');
+  assert.equal(await page.locator('select[aria-label="当前任务"]').count(), 1, 'only top bar batch select should exist');
+
   await page.getByLabel('当前任务').selectOption(batchBId);
   await page.locator('.pr-batch-summary-card h2', {hasText: '精密零件 德国'}).waitFor();
-  assert.equal(await page.locator('#prospecting-batch-select').inputValue(), batchBId);
   assert.ok(requestedBatchDetails.includes(batchBId), 'switching to Batch B must request Batch B detail');
   await page.getByText('Berlin Precision GmbH').waitFor();
+
+  // 600+ char multi-line excerpt must stay clamped to <=110px row height, while clicking opens full excerpt detail modal
+  const longRow = page.locator('tr[data-candidate-hit="hit-b-1"]');
+  await longRow.waitFor();
+  const longRowBox = await longRow.boundingBox();
+  assert.ok(longRowBox && longRowBox.height <= 110, `600+ char excerpt row must stay compact (<=110px), got ${longRowBox?.height}`);
+  await longRow.locator('.pr-cell-btn').first().click();
+  const detailDialog = page.getByRole('dialog', {name: 'Munich Parts GmbH'});
+  await detailDialog.waitFor();
+  await detailDialog.getByText(/Navigation Menu Item 16/).waitFor();
+  await page.keyboard.press('Escape');
+  await detailDialog.waitFor({state: 'detached'});
+
   await page.getByRole('button', {name: '移回新增'}).click();
   await page.waitForTimeout(80);
   assert.deepEqual(exclusionOps.at(-1), {batchId: batchBId, hitId: 'hit-b-ex-1', action: 'restore'});

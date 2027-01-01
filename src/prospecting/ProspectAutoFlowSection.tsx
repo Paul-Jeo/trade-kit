@@ -8,6 +8,7 @@ import type {
   ProspectBatch,
   ProspectBatchSummary,
   ProspectBucket,
+  ProspectHit,
   ProspectMailbox,
   ProspectOutreachDraft,
 } from '../prospect-types';
@@ -17,6 +18,7 @@ import {useStore} from '../shared/store-context';
 import {Btn, Empty} from '../shared/ui';
 import {readableError} from '../shared/ui-errors';
 import {ConvertCrmModal} from './ConvertCrmModal';
+import {HitDetailModal} from './HitDetailModal';
 import {
   DOSSIER_DIMENSION_META,
   dossierDimensionLabel,
@@ -33,6 +35,7 @@ import {
   bucketMetaById,
   canRestoreExcludedHit,
   canUndoRestoredHit,
+  cleanSingleLineSnippet,
   sourceModeLabel,
 } from './prospecting-state';
 
@@ -99,6 +102,7 @@ export function ProspectAutoFlowSection({
   const [busyId, setBusyId] = useState<string | null>(null);
   const [expandedDossier, setExpandedDossier] = useState<LeadDossier | null>(null);
   const [crmLead, setCrmLead] = useState<LeadDossier | null>(null);
+  const [detailHit, setDetailHit] = useState<ProspectHit | null>(null);
 
   const currentBatch = useMemo(
     () => batches.find(b => b.id === activeBatchId) ?? batches[0] ?? null,
@@ -457,31 +461,54 @@ export function ProspectAutoFlowSection({
             <p className="pr-note">当前分桶暂无命中记录，可切换分桶或进入第 2 步查看已入池企业。</p>
           ) : (
             <div className="prospecting-table-wrap">
-              <table className="prospecting-table">
+              <table className="prospecting-table pr-cand-table">
+                <colgroup>
+                  <col className="pr-col-company"/>
+                  <col className="pr-col-country"/>
+                  <col className="pr-col-bucket"/>
+                  <col className="pr-col-summary"/>
+                  <col className="pr-col-actions"/>
+                </colgroup>
                 <thead>
                   <tr>
                     <th>企业</th>
                     <th>国家</th>
                     <th>分桶</th>
-                    <th>说明</th>
+                    <th>来源摘要</th>
                     <th className="prospecting-col-actions">操作</th>
                   </tr>
                 </thead>
                 <tbody>
                   {filteredHits.map(hit => {
                     const meta = bucketMetaById(hit.bucket);
+                    const summaryText = cleanSingleLineSnippet(
+                      hit.exclusionReason || hit.reviewReason || hit.error || hit.excerpt,
+                    );
                     return (
                       <tr key={hit.id}>
                         <td>
-                          <strong>{hit.companyName || '（未识别企业名）'}</strong>
-                          <div className="pr-dim">{hit.domain || hit.email || '—'}</div>
+                          <button
+                            type="button"
+                            className="pr-cell-btn"
+                            onClick={() => setDetailHit(hit)}
+                          >
+                            <strong className="pr-clamp-2">{hit.companyName || '（未识别企业名）'}</strong>
+                            <span className="pr-dim pr-ellipsis">{hit.domain || hit.email || '—'}</span>
+                          </button>
                         </td>
                         <td>{hit.country || '—'}</td>
                         <td>
                           <span className={`prospecting-chip is-${meta.tone}`}>{meta.label}</span>
                         </td>
-                        <td className="pr-dim">
-                          {hit.exclusionReason || hit.reviewReason || hit.error || hit.excerpt || '—'}
+                        <td>
+                          <button
+                            type="button"
+                            className="pr-cell-btn"
+                            title={summaryText || undefined}
+                            onClick={() => setDetailHit(hit)}
+                          >
+                            <span className="pr-dim pr-clamp-2">{summaryText || '—'}</span>
+                          </button>
                         </td>
                         <td className="prospecting-col-actions">
                           <div className="prospecting-row-ops">
@@ -619,7 +646,7 @@ export function ProspectAutoFlowSection({
                                 <span>
                                   {dossierDimensionLabel(ev.dimensionKey)} · {ev.status === 'revoked' ? '已撤销' : '有效'}
                                 </span>
-                                <span className="pr-dim">{ev.excerpt}</span>
+                                <span className="pr-dim pr-clamp-2">{cleanSingleLineSnippet(ev.excerpt) || '—'}</span>
                               </span>
                               <Btn
                                 quiet
@@ -678,6 +705,34 @@ export function ProspectAutoFlowSection({
           repliedCount={stepCounts[4]}
           onRefreshAll={onRefreshAll}
           onJumpToFollowups={onJumpToFollowups}
+        />
+      )}
+
+      {detailHit && (
+        <HitDetailModal
+          hit={detailHit}
+          reason={cleanSingleLineSnippet(detailHit.exclusionReason || detailHit.reviewReason || detailHit.error) || '公开命中记录'}
+          busy={busyId === detailHit.id}
+          onClose={() => setDetailHit(null)}
+          onRestore={
+            currentBatch && canRestoreExcludedHit(detailHit)
+              ? () => {
+                  const target = detailHit;
+                  setDetailHit(null);
+                  void handleStep1Exclusion(currentBatch.id, target.id, target.companyName, 'restore');
+                }
+              : undefined
+          }
+          onUndo={
+            currentBatch && canUndoRestoredHit(detailHit)
+              ? () => {
+                  const target = detailHit;
+                  setDetailHit(null);
+                  void handleStep1Exclusion(currentBatch.id, target.id, target.companyName, 'undo');
+                }
+              : undefined
+          }
+          onJumpToDossier={onJumpToDossier}
         />
       )}
 
