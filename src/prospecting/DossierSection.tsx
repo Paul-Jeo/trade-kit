@@ -14,6 +14,7 @@ import type {
   ProspectConversion,
   ProspectEvidence,
   ProspectLeadFilters,
+  ProspectLeadStage,
 } from '../prospect-types';
 import {
   LinearAiNodeIcon,
@@ -55,6 +56,8 @@ import {ScreeningTable} from './ScreeningTable';
 export function DossierSection({
   initialLeadId,
   onClearInitialLeadId,
+  initialStage,
+  onClearInitialStage,
   onJumpToLeads,
   onJumpToOutreach,
   onBatchReady,
@@ -64,6 +67,8 @@ export function DossierSection({
   initialFailures: GenerationSummary['failed'];
   initialLeadId: string | null;
   onClearInitialLeadId: () => void;
+  initialStage?: ProspectLeadStage | null;
+  onClearInitialStage?: () => void;
   onJumpToLeads: () => void;
   onJumpToOutreach?: (leadId: string) => void;
 }) {
@@ -74,7 +79,9 @@ export function DossierSection({
   const [leadsLoading, setLeadsLoading] = useState(true);
   const [leadsLoaded, setLeadsLoaded] = useState(false);
   const [leadsError, setLeadsError] = useState('');
-  const [filters, setFilters] = useState<ProspectLeadFilters>({});
+  const [filters, setFilters] = useState<ProspectLeadFilters>(() =>
+    initialStage ? {stage: initialStage} : {},
+  );
 
   const [selectedLeadId, setSelectedLeadId] = useState<string | null>(initialLeadId);
   const [dossier, setDossier] = useState<LeadDossier | null>(null);
@@ -141,6 +148,12 @@ export function DossierSection({
     setSelectedLeadId(initialLeadId);
     onClearInitialLeadId();
   }, [initialLeadId, onClearInitialLeadId]);
+
+  useEffect(() => {
+    if (!initialStage) return;
+    setFilters(prev => ({...prev, stage: initialStage}));
+    onClearInitialStage?.();
+  }, [initialStage, onClearInitialStage]);
 
   useEffect(() => {
     if (leadsLoaded && selectedLeadId && !leads.some(l => l.id === selectedLeadId)) {

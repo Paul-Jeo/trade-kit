@@ -1,29 +1,40 @@
 import {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {useLocation, useNavigate} from 'react-router-dom';
+import {Info, MapPin} from '@phosphor-icons/react';
 import type {
+  FollowupQueue,
+  LeadSummary,
   MarketResearchReport,
+  ProspectAnalyticsSummary,
   ProspectBatch,
   ProspectBatchSummary,
+  ProspectLeadStage,
   ProspectMailbox,
+  ProspectOutreachDraft,
 } from '../prospect-types';
 import {useSession} from '../shared/Accounts';
+import {LinearPlusIcon, LinearRadarIcon} from '../shared/LinearIcons';
 import {prospectingClient} from '../shared/prospecting-client';
 import {useRegisterBotContext} from '../shared/shell-chrome';
-import {LinearRadarIcon} from '../shared/LinearIcons';
 import {ShellRightPanelToggle} from '../shared/ShellRightPanelToggle';
+import {Btn, IconBtn, Modal} from '../shared/ui';
 import {readableError} from '../shared/ui-errors';
-import {Btn} from '../shared/ui';
 import type {GenerationSummary} from './dossier-state';
 import {DossierSection} from './DossierSection';
 import {FollowupsSection} from './FollowupsSection';
-import {LeadsSection} from './LeadsSection';
+import {NewSearchTaskModal} from './NewSearchTaskModal';
 import {OutreachSection} from './OutreachSection';
+import {ProspectAutoFlowSection} from './ProspectAutoFlowSection';
+import {ProspectBiOverview} from './ProspectBiOverview';
+import {ProspectSearchHub} from './ProspectSearchHub';
 import {ResearchSection} from './ResearchSection';
 import {
+  PROSPECTING_PRIMARY_TABS,
   PROSPECTING_TABS,
   prospectingTabPath,
   resolveProspectingRouteTab,
   resolveProspectingTab,
+  sourceModeLabel,
   type ProspectingTabId,
 } from './prospecting-state';
 
@@ -52,7 +63,25 @@ export function ProspectingPage() {
   const [mailboxError, setMailboxError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
+
+  // Shared BI & AutoFlow real data (loaded only when overview/flow/search-analytics needs it).
+  const [biLeads, setBiLeads] = useState<LeadSummary[]>([]);
+  const [biDrafts, setBiDrafts] = useState<ProspectOutreachDraft[]>([]);
+  const [biFollowups, setBiFollowups] = useState<FollowupQueue | null>(null);
+  const [biAnalytics, setBiAnalytics] = useState<ProspectAnalyticsSummary | null>(null);
+  const [biLoading, setBiLoading] = useState(false);
+  const [biError, setBiError] = useState('');
+  const [biLoadedOnce, setBiLoadedOnce] = useState(false);
+
+  const [selectedBatchId, setSelectedBatchId] = useState<string | null>(() =>
+    new URLSearchParams(location.search).get('batch'),
+  );
+  const [newTaskOpen, setNewTaskOpen] = useState(false);
+  const [newTaskPrefill, setNewTaskPrefill] = useState('');
+  const [basisOpen, setBasisOpen] = useState(false);
+
   const [leadPrefillQuery, setLeadPrefillQuery] = useState('');
+  const [dossierStageFilter, setDossierStageFilter] = useState<ProspectLeadStage | null>(null);
   const [selectedDossierLeadId, setSelectedDossierLeadId] = useState<string | null>(() =>
     resolveProspectingRouteTab(location.pathname, location.search) === 'dossier'
       ? new URLSearchParams(location.search).get('lead')
@@ -68,9 +97,11 @@ export function ProspectingPage() {
       ? new URLSearchParams(location.search).get('lead')
       : null,
   );
-  const [generation,setGeneration] = useState<GenerationSummary | null>(null);
-  const [retryFailures,setRetryFailures] = useState<GenerationSummary['failed']>([]);
+  const [generation, setGeneration] = useState<GenerationSummary | null>(null);
+  const [retryFailures, setRetryFailures] = useState<GenerationSummary['failed']>([]);
   const [reloadTick, setReloadTick] = useState(0);
+  const [biTick, setBiTick] = useState(0);
+
   const mountedRef = useRef(true);
   const lastQueryLeadKeyRef = useRef<string>(
     (() => {
@@ -92,8 +123,14 @@ export function ProspectingPage() {
       setBatches([]);
       setMailbox(null);
       setMailboxError(null);
+      setBiLeads([]);
+      setBiDrafts([]);
+      setBiFollowups(null);
+      setBiAnalytics(null);
       setError('');
+      setBiError('');
       setLoading(false);
+      setBiLoading(false);
       return;
     }
     const controller = new AbortController();
@@ -118,6 +155,43 @@ export function ProspectingPage() {
     return () => controller.abort();
   }, [blocked, reloadTick]);
 
+  const needsBiData = !blocked && (activeTab === 'overview' || activeTab === 'flow' || biTick > 0);
+
+  useEffect(() => {
+    if (!needsBiData) return;
+    if (activeTab !== 'overview' && activeTab !== 'flow' && biLoadedOnce && biTick === 0) return;
+    const controller = new AbortController();
+    setBiLoading(true);
+    setBiError('');
+    void Promise.allSettled([
+      prospectingClient.listLeads(controller.signal),
+      prospectingClient.listOutreachDrafts(controller.signal),
+      prospectingClient.listFollowups(controller.signal),
+      prospectingClient.getProspectAnalytics(controller.signal),
+    ])
+      .then(([leadsRes, draftsRes, followupsRes, analyticsRes]) => {
+        if (!mountedRef.current || controller.signal.aborted) return;
+        const errorsList: string[] = [];
+        if (leadsRes.status === 'fulfilled') setBiLeads(leadsRes.value);
+        else errorsList.push('线索列表');
+        if (draftsRes.status === 'fulfilled') setBiDrafts(draftsRes.value);
+        else errorsList.push('开发信草稿');
+        if (followupsRes.status === 'fulfilled') setBiFollowups(followupsRes.value);
+        else errorsList.push('跟进日志');
+        if (analyticsRes.status === 'fulfilled') setBiAnalytics(analyticsRes.value);
+        else errorsList.push('触达统计');
+
+        if (errorsList.length > 0) {
+          setBiError(`部分实时数据加载失败（${errorsList.join('、')}），已保留其余结果，请重试。`);
+        }
+        setBiLoadedOnce(true);
+      })
+      .finally(() => {
+        if (mountedRef.current && !controller.signal.aborted) setBiLoading(false);
+      });
+    return () => controller.abort();
+  }, [needsBiData, activeTab, reloadTick, biTick]);
+
   useRegisterBotContext(
     blocked
       ? null
@@ -131,6 +205,10 @@ export function ProspectingPage() {
 
   const handleReload = useCallback(() => {
     setReloadTick(prev => prev + 1);
+  }, []);
+
+  const handleEnsureBiData = useCallback(() => {
+    setBiTick(prev => (prev === 0 ? 1 : prev));
   }, []);
 
   const handleReportCreated = useCallback((report: MarketResearchReport) => {
@@ -163,6 +241,14 @@ export function ProspectingPage() {
     setLeadPrefillQuery('');
   }, []);
 
+  const handleJumpToFlow = useCallback(
+    (batchId: string) => {
+      setSelectedBatchId(batchId);
+      navigate(`${prospectingTabPath('flow')}?batch=${encodeURIComponent(batchId)}`);
+    },
+    [navigate],
+  );
+
   const handleJumpToDossier = useCallback(
     (leadId: string) => {
       setSelectedDossierLeadId(leadId);
@@ -171,8 +257,20 @@ export function ProspectingPage() {
     [navigate],
   );
 
+  const handleJumpToListStage = useCallback(
+    (stage?: ProspectLeadStage) => {
+      setDossierStageFilter(stage ?? null);
+      navigate(prospectingTabPath('dossier'));
+    },
+    [navigate],
+  );
+
   const handleClearDossierLeadId = useCallback(() => {
     setSelectedDossierLeadId(null);
+  }, []);
+
+  const handleClearDossierStage = useCallback(() => {
+    setDossierStageFilter(null);
   }, []);
 
   const handleJumpToOutreach = useCallback(
@@ -201,7 +299,11 @@ export function ProspectingPage() {
   }, []);
 
   useEffect(() => {
-    const queryLead = new URLSearchParams(location.search).get('lead');
+    const params = new URLSearchParams(location.search);
+    const queryBatch = params.get('batch');
+    if (queryBatch) setSelectedBatchId(queryBatch);
+
+    const queryLead = params.get('lead');
     if (!queryLead) {
       lastQueryLeadKeyRef.current = '';
       return;
@@ -224,16 +326,59 @@ export function ProspectingPage() {
     navigate(prospectingTabPath(next), {replace: true});
   }
 
+  const isBiFramedTab = activeTab === 'overview' || activeTab === 'leads' || activeTab === 'flow';
+  const showBatchSelect = activeTab === 'overview' || activeTab === 'leads' || activeTab === 'flow';
+
   return (
     <div className="page prospecting-page">
-      <header className="page-heading prospecting-heading">
-        <div className="prospecting-head-left">
-          <h1 className="prospecting-head-title">
-            <LinearRadarIcon size={16}/>
-            <span>主动获客</span>
-          </h1>
+      <div className="pr-app">
+        <header className="pr-bar">
+          <div className="pr-row pr-title-row">
+            <div className="pr-row pr-identity">
+              <span className="pr-radar" aria-hidden="true">
+                <LinearRadarIcon size={20}/>
+              </span>
+              <h1>主动获客</h1>
+            </div>
+          </div>
+
+          <div className="pr-row pr-head-filters">
+            {showBatchSelect && batches.length > 0 && (
+              <select
+                aria-label={activeTab === 'overview' ? '筛选任务' : '当前任务'}
+                className="pr-select"
+                value={selectedBatchId ?? ''}
+                onChange={e => setSelectedBatchId(e.target.value || null)}
+              >
+                {activeTab === 'overview' && <option value="">全部任务</option>}
+                {batches.map(b => (
+                  <option key={b.id} value={b.id}>
+                    {b.query} · {sourceModeLabel(b.effectiveSource)}
+                  </option>
+                ))}
+              </select>
+            )}
+            <IconBtn compact label="统计口径" onClick={() => setBasisOpen(true)}>
+              <Info size={15} aria-hidden="true"/>
+            </IconBtn>
+            <Btn
+              primary={activeTab !== 'flow'}
+              className="prospecting-sm-btn"
+              onClick={() => {
+                setNewTaskPrefill('');
+                setNewTaskOpen(true);
+              }}
+            >
+              <LinearPlusIcon size={14}/>
+              新建搜客任务
+            </Btn>
+            <ShellRightPanelToggle placement="header"/>
+          </div>
+        </header>
+
+        <div className="pr-between pr-navrow">
           <div className="prospecting-subtabs" role="tablist" aria-label="主动获客阶段">
-            {PROSPECTING_TABS.map(tab => {
+            {PROSPECTING_PRIMARY_TABS.map(tab => {
               const selected = tab.id === activeTab;
               return (
                 <button
@@ -241,6 +386,7 @@ export function ProspectingPage() {
                   type="button"
                   role="tab"
                   aria-selected={selected}
+                  aria-current={selected ? 'page' : undefined}
                   className={`prospecting-subtab${selected ? ' is-active' : ''}`}
                   onClick={() => selectTab(tab.id)}
                 >
@@ -249,84 +395,234 @@ export function ProspectingPage() {
               );
             })}
           </div>
-        </div>
-        <div className="prospecting-head-actions">
-          <ShellRightPanelToggle placement="header"/>
-        </div>
-      </header>
 
-      <section
-        className="prospecting-panel is-workspace"
-        role="tabpanel"
-        aria-label={currentMeta.label}
-      >
-        {activeTab === 'outreach' && generation && (
-          <div role="status" className={`prospecting-banner ${generation.failed.length ? 'is-warn' : 'is-info'}`}>
-            <span>{generation.summary}</span>
-            <div className="prospecting-banner-actions">
-              {!!generation.failed.length && <Btn quiet onClick={() => {
-                setRetryFailures(generation.failed);
-                setGeneration(null);
-                selectTab('dossier');
-              }}>查看失败客户</Btn>}
-              <Btn quiet onClick={() => setGeneration(null)}>关闭</Btn>
-            </div>
+          <div className="pr-row pr-nav-extra">
+            <button
+              type="button"
+              className={`pr-aux-link${activeTab === 'research' ? ' is-active' : ''}`}
+              aria-current={activeTab === 'research' ? 'page' : undefined}
+              onClick={() => selectTab('research')}
+            >
+              市场调研
+            </button>
+            <span className="pr-divide" aria-hidden="true"/>
+            <button
+              type="button"
+              className="pr-aux-link"
+              onClick={() => selectTab('leads')}
+            >
+              <MapPin size={13} aria-hidden="true"/>
+              人工地图核对
+            </button>
+            <span className="pr-divide" aria-hidden="true"/>
+            <button
+              type="button"
+              className={`pr-aux-link${activeTab === 'outreach' ? ' is-active' : ''}`}
+              aria-current={activeTab === 'outreach' ? 'page' : undefined}
+              onClick={() => selectTab('outreach')}
+            >
+              开发信
+            </button>
           </div>
-        )}
-        {activeTab === 'research' ? (
-          <ResearchSection
-            reports={reports}
-            loading={loading}
-            error={error}
-            onReload={handleReload}
-            onReportCreated={handleReportCreated}
-            onReportUpdated={handleReportUpdated}
-            onJumpToLeads={handleJumpToLeads}
-          />
-        ) : activeTab === 'leads' ? (
-          <LeadsSection
-            batches={batches}
-            loadingWorkspace={loading}
-            workspaceError={error}
-            initialQuery={leadPrefillQuery}
-            onClearInitialQuery={handleClearPrefill}
-            onReloadWorkspace={handleReload}
-            onBatchSummaryUpsert={handleBatchSummaryUpsert}
-            onJumpToDossier={handleJumpToDossier}
-          />
-        ) : activeTab === 'dossier' ? (
-          <DossierSection
-            initialFailures={retryFailures}
-            onBatchReady={summary => {
-              handleJumpToOutreach(summary.firstLeadId);
-              setGeneration(summary);
-              setRetryFailures([]);
-            }}
-            initialLeadId={selectedDossierLeadId}
-            onClearInitialLeadId={handleClearDossierLeadId}
-            onJumpToLeads={() => selectTab('leads')}
-            onJumpToOutreach={handleJumpToOutreach}
-          />
-        ) : activeTab === 'outreach' ? (
-          <OutreachSection
-            mailbox={mailbox}
-            mailboxError={mailboxError}
-            initialLeadId={selectedOutreachLeadId}
-            onClearInitialLeadId={handleClearOutreachLeadId}
-            onJumpToDossier={handleJumpToDossier}
-            onJumpToFollowups={handleJumpToFollowups}
-            onJumpToLeads={() => selectTab('leads')}
-          />
-        ) : (
-          <FollowupsSection
-            mailbox={mailbox}
-            mailboxError={mailboxError}
-            initialLeadId={selectedFollowupLeadId}
-            onClearInitialLeadId={handleClearFollowupLeadId}
-            onJumpToOutreach={handleJumpToOutreach}
-          />
-        )}
-      </section>
+        </div>
+
+        <section
+          className={`prospecting-panel is-workspace${isBiFramedTab ? ' is-bi-stage' : ' is-surface-card'}`}
+          role="tabpanel"
+          aria-label={currentMeta.label}
+        >
+          {activeTab === 'outreach' && generation && (
+            <div role="status" className={`prospecting-banner ${generation.failed.length ? 'is-warn' : 'is-info'}`}>
+              <span>{generation.summary}</span>
+              <div className="prospecting-banner-actions">
+                {!!generation.failed.length && (
+                  <Btn
+                    quiet
+                    onClick={() => {
+                      setRetryFailures(generation.failed);
+                      setGeneration(null);
+                      selectTab('dossier');
+                    }}
+                  >
+                    查看失败客户
+                  </Btn>
+                )}
+                <Btn quiet onClick={() => setGeneration(null)}>关闭</Btn>
+              </div>
+            </div>
+          )}
+
+          {activeTab === 'overview' ? (
+            <ProspectBiOverview
+              batches={batches}
+              leads={biLeads}
+              drafts={biDrafts}
+              followupsQueue={biFollowups}
+              analytics={biAnalytics}
+              selectedBatchId={selectedBatchId}
+              loading={loading || biLoading}
+              error={error || biError}
+              onReload={handleReload}
+              onOpenNewTask={() => {
+                setNewTaskPrefill('');
+                setNewTaskOpen(true);
+              }}
+              onOpenBasis={() => setBasisOpen(true)}
+              onJumpToResearch={() => selectTab('research')}
+              onJumpToFlow={handleJumpToFlow}
+              onJumpToList={stage => handleJumpToListStage(stage)}
+              onJumpToOutreach={handleJumpToOutreach}
+              onJumpToFollowups={handleJumpToFollowups}
+              onJumpToDossierLead={handleJumpToDossier}
+            />
+          ) : activeTab === 'research' ? (
+            <ResearchSection
+              reports={reports}
+              loading={loading}
+              error={error}
+              onReload={handleReload}
+              onReportCreated={handleReportCreated}
+              onReportUpdated={handleReportUpdated}
+              onJumpToLeads={handleJumpToLeads}
+            />
+          ) : activeTab === 'leads' ? (
+            <ProspectSearchHub
+              batches={batches}
+              reports={reports}
+              leads={biLeads}
+              drafts={biDrafts}
+              followupsQueue={biFollowups}
+              analytics={biAnalytics}
+              activeBatchId={selectedBatchId}
+              loadingWorkspace={loading}
+              workspaceError={error}
+              initialQuery={leadPrefillQuery}
+              onClearInitialQuery={handleClearPrefill}
+              onReloadWorkspace={handleReload}
+              onBatchSummaryUpsert={handleBatchSummaryUpsert}
+              onSelectBatchId={id => setSelectedBatchId(id)}
+              onJumpToDossier={handleJumpToDossier}
+              onJumpToFlow={handleJumpToFlow}
+              onOpenNewTask={prefill => {
+                setNewTaskPrefill(prefill ?? '');
+                setNewTaskOpen(true);
+              }}
+              onEnsureBiData={handleEnsureBiData}
+            />
+          ) : activeTab === 'flow' ? (
+            <ProspectAutoFlowSection
+              batches={batches}
+              leads={biLeads}
+              drafts={biDrafts}
+              followupsQueue={biFollowups}
+              mailbox={mailbox}
+              activeBatchId={selectedBatchId}
+              loading={loading || biLoading}
+              onSelectBatchId={id => setSelectedBatchId(id)}
+              onRefreshAll={handleReload}
+              onBatchUpdated={handleBatchSummaryUpsert}
+              onOpenNewTask={() => {
+                setNewTaskPrefill('');
+                setNewTaskOpen(true);
+              }}
+              onJumpToMaps={() => selectTab('leads')}
+              onJumpToDossier={handleJumpToDossier}
+              onJumpToOutreach={handleJumpToOutreach}
+              onJumpToFollowups={handleJumpToFollowups}
+            />
+          ) : activeTab === 'dossier' ? (
+            <DossierSection
+              initialFailures={retryFailures}
+              onBatchReady={summary => {
+                handleJumpToOutreach(summary.firstLeadId);
+                setGeneration(summary);
+                setRetryFailures([]);
+              }}
+              initialLeadId={selectedDossierLeadId}
+              onClearInitialLeadId={handleClearDossierLeadId}
+              initialStage={dossierStageFilter}
+              onClearInitialStage={handleClearDossierStage}
+              onJumpToLeads={() => selectTab('leads')}
+              onJumpToOutreach={handleJumpToOutreach}
+            />
+          ) : activeTab === 'outreach' ? (
+            <OutreachSection
+              mailbox={mailbox}
+              mailboxError={mailboxError}
+              initialLeadId={selectedOutreachLeadId}
+              onClearInitialLeadId={handleClearOutreachLeadId}
+              onJumpToDossier={handleJumpToDossier}
+              onJumpToFollowups={handleJumpToFollowups}
+              onJumpToLeads={() => selectTab('leads')}
+            />
+          ) : (
+            <FollowupsSection
+              mailbox={mailbox}
+              mailboxError={mailboxError}
+              initialLeadId={selectedFollowupLeadId}
+              onClearInitialLeadId={handleClearFollowupLeadId}
+              onJumpToOutreach={handleJumpToOutreach}
+            />
+          )}
+        </section>
+      </div>
+
+      {newTaskOpen && (
+        <NewSearchTaskModal
+          initialQuery={newTaskPrefill}
+          onClose={() => setNewTaskOpen(false)}
+          onCreated={(batch, openMaps) => {
+            handleBatchSummaryUpsert(batch);
+            setSelectedBatchId(batch.id);
+            setNewTaskOpen(false);
+            handleReload();
+            if (openMaps) {
+              selectTab('leads');
+            } else {
+              handleJumpToFlow(batch.id);
+            }
+          }}
+        />
+      )}
+
+      {basisOpen && (
+        <Modal
+          title="统计口径与数据边界"
+          subtitle="全部指标均基于当前登录账号的真实接口聚合，零虚构数据。"
+          onClose={() => setBasisOpen(false)}
+        >
+          <dl className="pr-dl">
+            <div className="pr-pair">
+              <dt>数据范围</dt>
+              <dd>当前仅统计登录账号本人的获客批次与潜客，按企业身份（lead.id）同批去重；跨成员团队视角待后续后端权限就绪后开放。</dd>
+            </div>
+            <div className="pr-pair">
+              <dt>已入清单</dt>
+              <dd>当前活跃且未被忽略的企业，以及已有联系记录的企业。</dd>
+            </div>
+            <div className="pr-pair">
+              <dt>通过背调</dt>
+              <dd>四维证据（企业主体、产品匹配、直接进口、联系方式）均核实通过；发信前仍实时校验全部 9 项服务端硬门禁。</dd>
+            </div>
+            <div className="pr-pair">
+              <dt>已联系</dt>
+              <dd>仅计入实际发出或已登记手工联系的企业，内部草稿、待定稿与发送失败草稿绝不计入。</dd>
+            </div>
+            <div className="pr-pair">
+              <dt>企业回复率</dt>
+              <dd>同批收到回复的企业数 ÷ 已联系企业数；已联系为 0 时显示 —。</dd>
+            </div>
+            <div className="pr-pair">
+              <dt>待跟进</dt>
+              <dd>已排定且未停发的 D+3 / D+7 工作日提醒，自动剔除已回复、硬退信与永久禁联企业。</dd>
+            </div>
+            <div className="pr-pair">
+              <dt>打开 / 点击</dt>
+              <dd>后端尚未接入邮件打开与点击追踪像素，统一显示 —（未接入）。</dd>
+            </div>
+          </dl>
+        </Modal>
+      )}
     </div>
   );
 }

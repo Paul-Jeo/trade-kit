@@ -2971,6 +2971,8 @@ test('M2 global right Bot sidebar, navigation convergence, fused chat Bot panel,
       if (pathname === '/api/chat/reminders') return route.fulfill({json: {reminders: []}});
       if (pathname === '/api/prospecting/workspace') return route.fulfill({json: {permissions: {canResearch: true, canProspect: true}, reports: [], batches: []}});
       if (pathname === '/api/prospecting/outreach' || pathname === '/api/prospecting/leads') return route.fulfill({json: []});
+      if (pathname === '/api/prospecting/followups') return route.fulfill({json: {followups: [], logs: []}});
+      if (pathname === '/api/prospecting/analytics') return route.fulfill({json: {totalLeads: 0, draftCount: 0, sentCount: 0, unbouncedCount: 0, repliedCount: 0, bouncedCount: 0, unsubscribedCount: 0, replyRate: 0, repliedLeads: [], bouncedLeads: [], recentLogs: []}});
       errors.push(`unexpected route: ${req.method()} ${pathname}`);
       return route.fulfill({status: 404, json: {error: 'unexpected'}});
     });
@@ -3005,8 +3007,8 @@ test('M2 global right Bot sidebar, navigation convergence, fused chat Bot panel,
   await page.waitForURL(/\/prospecting/);
   await page.locator('.prospecting-subtab').first().waitFor();
   const prospectingTabs = await page.locator('.prospecting-subtab').allTextContents();
-  assert.deepEqual(prospectingTabs, ['市场调研', '客户寻找', '客户筛选', '首封开发信', '回信与跟进']);
-  await page.getByRole('tab', {name: '首封开发信'}).click();
+  assert.deepEqual(prospectingTabs, ['获客概览', '搜客', '自动流获客', '搜客清单', '线索跟进']);
+  await page.getByRole('button', {name: '开发信', exact: true}).click();
   await page.getByText('不会自动外发邮件').waitFor();
   assert.equal(await countVisibleRightToggles(page), 1);
 
@@ -3449,7 +3451,7 @@ test('M4 prospecting U04 market research, U05 7-bucket reconciliation, restore/u
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth), 0);
 
   // 2. U05 /prospecting/leads: fallback transparency, 7-bucket expand/filter, exclusion restore + undo toast
-  await page.getByRole('tab', {name: '客户寻找'}).click();
+  await page.getByRole('tab', {name: '搜客', exact: true}).click();
   await page.waitForURL(/\/prospecting\/leads/);
   await page.getByText(/未配置专用服务，改用公开网页/).waitFor();
 
@@ -8803,4 +8805,235 @@ test('Overview BI Scheme B: 6 KPIs, stacked trend + prior dashed line, gauge, sc
   assert.ok(botBox && Math.abs(botBox.width - 312) <= 2, `expected ~312px bot sidebar, got ${botBox?.width}`);
   const botOverflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
   assert.equal(botOverflow, 0, `1440px + 312px bot sidebar overflow=${botOverflow}`);
+});
+
+test('Prospecting BI Scheme A Wave 1: 6 KPIs, river, reply gauge (—), priority, tasks, 7d trend, 5-step AutoFlow 9-gate blocks, legacy routes, no team toggle, themes & 0 overflow', async context => {
+  const nowIso = '2026-12-31T08:00:00.000Z';
+  const data = qaWorkspace();
+  const companyId = data.companies[0].id;
+  const botId = '11111111-1111-4111-8111-111111111199';
+  const homeChatId = '22222222-2222-4222-8222-222222222299';
+  const mockBot = {
+    id: botId, name: '获客助手', description: '', avatar: 'robot', presetKind: 'crm',
+    agent: 'codex', model: 'gpt-5.4', reasoningEffort: 'medium', paused: false, soul: '', memory: '',
+    enabledMcpIds: [], capabilities: {crmSync: true, orderPrefill: true, browserAutomation: true},
+    createdAt: nowIso, updatedAt: nowIso,
+  };
+
+  const batch1Id = 'b1111111-1111-4111-8111-111111111111';
+  const batch2Id = 'b2222222-2222-4222-8222-222222222222';
+  const lead1Id = 'l1111111-1111-4111-8111-111111111111';
+  const lead2Id = 'l2222222-2222-4222-8222-222222222222';
+
+  const batches = [
+    {
+      id: batch1Id,
+      query: '包装设备经销商 越南',
+      sourceMode: 'public_web',
+      effectiveSource: 'public_web',
+      fallbackReason: null,
+      rawHitCount: 4,
+      counts: {new_company: 2, known_new_evidence: 0, unchanged: 0, duplicate: 1, excluded: 1, pending_review: 0, error: 0},
+      mapsUrl: null,
+      createdAt: '2026-12-28T09:00:00.000Z',
+    },
+    {
+      id: batch2Id,
+      query: 'LED floodlight 德国',
+      sourceMode: 'customs_public',
+      effectiveSource: 'customs_public',
+      fallbackReason: null,
+      rawHitCount: 2,
+      counts: {new_company: 0, known_new_evidence: 0, unchanged: 0, duplicate: 0, excluded: 2, pending_review: 0, error: 0},
+      mapsUrl: null,
+      createdAt: '2026-12-29T09:00:00.000Z',
+    },
+  ];
+
+  const batch1Detail = {
+    ...batches[0],
+    hits: [
+      {
+        id: 'hit-bi-1', companyName: 'Saigon Pack Equip Co.', domain: 'saigonpack.vn', email: '',
+        country: '越南', url: 'https://saigonpack.vn', excerpt: 'Packaging distributor in HCMC', lineRef: '官网',
+        bucket: 'new_company', leadId: lead1Id, crmCustomerId: null, duplicateOf: null, restoredFromExcluded: false,
+        audit: [], mapsReviews: [], mapsUrl: null,
+      },
+      {
+        id: 'hit-bi-2', companyName: 'Mekong DNC Trading', domain: 'mekongdnc.vn', email: 'stop@mekongdnc.vn',
+        country: '越南', url: 'https://mekongdnc.vn', excerpt: 'Unsubscribed company', lineRef: '官网',
+        bucket: 'excluded', exclusionReason: '永久禁联', hardExcluded: true, leadId: lead2Id, crmCustomerId: null,
+        duplicateOf: null, restoredFromExcluded: false, audit: [], mapsReviews: [], mapsUrl: null,
+      },
+    ],
+  };
+
+  const lead1 = {
+    id: lead1Id, companyName: 'Saigon Pack Equip Co.', domain: 'saigonpack.vn', email: '',
+    country: '越南', sourceBatchId: batch1Id, sourceTypes: ['public_web'], crmCustomerId: null,
+    linkedCrmCustomerId: null, linkedCrm: null, convertedAt: null, dossierUpdatedAt: nowIso,
+    status: 'active', dnc: false, outreachStatus: 'internal_draft',
+    dimensions: {company_identity: 'verified', product_fit: 'pending', direct_import_signal: 'not_found', contact_channel: 'not_found'},
+    outreachEligibility: {eligible: false, reason: '产品匹配待核、直接进口未查到、联系方式未查到'},
+  };
+  const lead2 = {
+    id: lead2Id, companyName: 'Mekong DNC Trading', domain: 'mekongdnc.vn', email: 'stop@mekongdnc.vn',
+    country: '越南', sourceBatchId: batch1Id, sourceTypes: ['public_web'], crmCustomerId: null,
+    linkedCrmCustomerId: null, linkedCrm: null, convertedAt: null, dossierUpdatedAt: nowIso,
+    status: 'active', dnc: true, outreachStatus: 'invalidated',
+    dimensions: {company_identity: 'verified', product_fit: 'verified', direct_import_signal: 'pending', contact_channel: 'verified'},
+    outreachEligibility: {eligible: false, reason: '永久禁联、直接进口待核'},
+  };
+
+  const draft1 = {
+    id: 'draft-bi-1', leadId: lead1Id, senderCompanyId: companyId, recipientName: '', recipientEmail: '',
+    modelSubject: 'Packaging inquiry', modelBody: 'Hello', editedSubject: 'Packaging inquiry', editedBody: 'Hello',
+    status: 'internal_draft', senderEmail: '', mailChannel: '', providerMessageId: null, providerThreadId: null,
+    sentAt: null, sendError: null, invalidatedReason: null, version: 1, createdAt: nowIso, updatedAt: nowIso,
+    lead: lead1,
+    gates: [
+      {code: 'dnc', status: 'passed', reason: '未命中禁联名单'},
+      {code: 'historical_bounce', status: 'passed', reason: '无硬退信记录'},
+      {code: 'unsubscribed_or_refused', status: 'passed', reason: '无退订或拒联记录'},
+      {code: 'sender_company_mismatch', status: 'passed', reason: '发件公司有效且一致'},
+      {code: 'dossier_not_eligible', status: 'blocked', reason: '产品匹配待核、直接进口未查到、联系方式未查到'},
+      {code: 'over_commitment', status: 'passed', reason: '未发现越权承诺'},
+      {code: 'unresolved_placeholder', status: 'passed', reason: '主题与正文齐备'},
+      {code: 'missing_recipient_or_email', status: 'blocked', reason: '请填写收件人和已核实的联系邮箱，目前只能保存内部草稿'},
+    ],
+  };
+  const draft2 = {
+    id: 'draft-bi-2', leadId: lead2Id, senderCompanyId: companyId, recipientName: 'Mr. Binh', recipientEmail: 'stop@mekongdnc.vn',
+    modelSubject: 'Follow up', modelBody: 'Hello', editedSubject: 'Follow up', editedBody: 'Hello',
+    status: 'invalidated', senderEmail: '', mailChannel: '', providerMessageId: null, providerThreadId: null,
+    sentAt: null, sendError: null, invalidatedReason: '关键证据已撤销', version: 2, createdAt: nowIso, updatedAt: nowIso,
+    lead: lead2,
+    gates: [
+      {code: 'dnc', status: 'blocked', reason: '已永久禁联，不能继续联系'},
+      {code: 'historical_bounce', status: 'blocked', reason: '该潜客或邮箱有硬退信记录'},
+      {code: 'unsubscribed_or_refused', status: 'blocked', reason: '对方已退订或明确拒绝联系'},
+      {code: 'sender_company_mismatch', status: 'passed', reason: '发件公司有效且一致'},
+      {code: 'evidence_revoked', status: 'blocked', reason: '关键证据已撤销，请重新核实'},
+      {code: 'over_commitment', status: 'passed', reason: '未发现越权承诺'},
+      {code: 'unresolved_placeholder', status: 'passed', reason: '主题与正文齐备'},
+      {code: 'missing_recipient_or_email', status: 'passed', reason: '收件人和邮箱已核对'},
+    ],
+  };
+
+  const page = await browser.newPage({viewport: {width: 1440, height: 900}});
+  const errors = [];
+  context.after(async () => {
+    await page.close();
+    assert.deepEqual(errors, []);
+  });
+  page.setDefaultTimeout(6000);
+  page.on('pageerror', err => errors.push(err.message));
+  await page.addInitScript(id => localStorage.setItem('trade-kit-current-company', id), companyId);
+
+  await page.route('**/*', route => {
+    const req = route.request();
+    const {pathname} = new URL(req.url());
+    if (req.isNavigationRequest()) return route.fulfill({path: 'dist/index.html'});
+    if (pathname.startsWith('/assets/')) return route.fulfill({path: join('dist/assets', basename(pathname))});
+    if (pathname === '/favicon.ico' || pathname === '/favicon.svg') return route.fulfill({status: 204});
+    if (pathname === '/api/session') return route.fulfill({json: {configured: true, openAccess: false, standalone: false, user: {id: 'qa', role: 'admin', name: '测试员'}}});
+    if (pathname === '/api/state' && req.method() === 'GET') return route.fulfill({json: {revision: 1, data}});
+    if (pathname === '/api/bots/me') return route.fulfill({json: {pendingReviewCount: 0, policy: {enabled: false}, activeRun: null, killSwitch: {disabled: false, reason: ''}}});
+    if (pathname === '/api/bots/workspace') return route.fulfill({json: {bots: [mockBot], chats: [{id: homeChatId, botId, title: '主聊天', isHome: true, contextScopeKey: null, codexThreadId: null, lastMessagePreview: '', lastMessageAt: nowIso, createdAt: nowIso, updatedAt: nowIso}], automations: []}});
+    if (pathname === '/api/bots/chats/by-scope') return route.fulfill({json: {chat: null, messages: []}});
+    if (pathname.startsWith('/api/bots/chats/') && pathname.endsWith('/messages')) return route.fulfill({json: {messages: []}});
+    if (pathname === '/api/crm/snapshot') return route.fulfill({json: makeBrowserCrmSnapshot([])});
+    if (pathname === '/api/prospecting/workspace') return route.fulfill({json: {permissions: {canResearch: true, canProspect: true}, reports: [], batches, mailbox: null, mailboxError: null}});
+    if (pathname === '/api/prospecting/leads') return route.fulfill({json: [lead1, lead2]});
+    if (pathname === '/api/prospecting/outreach') return route.fulfill({json: [draft1, draft2]});
+    if (pathname === `/api/prospecting/leads/${lead1Id}/outreach`) return route.fulfill({json: draft1});
+    if (pathname === `/api/prospecting/leads/${lead2Id}/outreach`) return route.fulfill({json: draft2});
+    if (pathname === '/api/prospecting/followups') return route.fulfill({json: {followups: [], logs: []}});
+    if (pathname === '/api/prospecting/analytics') return route.fulfill({json: {totalLeads: 2, draftCount: 2, sentCount: 0, unbouncedCount: 0, repliedCount: 0, bouncedCount: 0, unsubscribedCount: 1, replyRate: 0, repliedLeads: [], bouncedLeads: [], recentLogs: []}});
+    if (pathname === `/api/prospecting/batches/${batch1Id}`) return route.fulfill({json: batch1Detail});
+    if (pathname === `/api/prospecting/batches/${batch2Id}`) return route.fulfill({json: {...batches[1], hits: []}});
+    errors.push(`unexpected route: ${req.method()} ${pathname}`);
+    return route.fulfill({status: 404, json: {error: 'unexpected'}});
+  });
+
+  // 1. Default /prospecting renders BI homepage: 6 KPIs, river SVG, reply gauge showing — (0 contacted, drafts NOT counted), priority 4, tasks, 7d trend, open/click —, NO team toggle
+  await page.goto('https://vela.test/prospecting');
+  await page.locator('[data-bi-kpi="candidates"]').waitFor();
+  assert.equal(await page.locator('[data-bi-kpi]').count(), 6);
+  assert.equal(await page.locator('[data-bi-kpi="candidates"] b').textContent(), '2');
+  assert.equal(await page.locator('[data-bi-kpi="contacted"] b').textContent(), '0', 'drafts must never count as contacted');
+  assert.equal(await page.locator('[data-bi-reply-rate="true"]').textContent(), '—');
+  await page.locator('.pr-river').waitFor();
+  await page.locator('[data-bi-trend="true"]').waitFor();
+  await page.locator('[data-bi-untracked="true"]').getByText(/—（未接入）/).waitFor();
+  assert.equal(await page.locator('.pr-act').count(), 4);
+  assert.equal(await page.getByRole('button', {name: '团队', exact: true}).count(), 0, 'team toggle must stay hidden');
+  assert.equal(await page.getByText('Aster Trading').count(), 0, 'no fictional companies allowed');
+
+  // 2. New Search Task Modal: natural language parse + honest Wave 2 disabled super search
+  await page.getByRole('button', {name: '新建搜客任务'}).click();
+  const newModal = page.getByRole('dialog', {name: '新建搜客任务'});
+  await newModal.getByLabel('想找什么客户？').fill('找越南的包装设备经销商，排除零售门店。');
+  await newModal.getByRole('button', {name: '解析并编辑条件'}).click();
+  assert.equal(await newModal.locator('input[name="market"]').inputValue(), '越南');
+  assert.equal(await newModal.locator('input[name="product"]').inputValue(), '包装设备');
+  await newModal.getByRole('button', {name: /超级搜索/}).click();
+  await newModal.getByText(/暂未接入（Wave 2 后端规划）/).waitFor();
+  assert.equal(await newModal.getByRole('button', {name: '暂未接入（Wave 2）', exact: true}).isDisabled(), true);
+  await page.keyboard.press('Escape');
+  await newModal.waitFor({state: 'detached'});
+
+  // 3. Click task '继续' -> enters 5-step AutoFlow workspace -> switch to Step 4 -> verify 9 real-time gates & hard blocks
+  await page.locator(`[data-bi-batch-id="${batch1Id}"]`).getByRole('button', {name: '继续'}).click();
+  await page.waitForURL(new RegExp(`/prospecting/flow\\?batch=${batch1Id}`));
+  await page.locator('[data-autoflow-workspace="true"]').waitFor();
+  assert.equal(await page.locator('[data-flow-step]').count(), 5);
+  await page.locator('[data-flow-step="4"]').click();
+  const lead1SendCard = page.locator(`[data-flow-send-lead="${lead1Id}"]`);
+  const lead2SendCard = page.locator(`[data-flow-send-lead="${lead2Id}"]`);
+  await lead1SendCard.waitFor();
+  assert.equal(await lead1SendCard.locator('[data-flow-gate-code]').count(), 9);
+  assert.equal(await lead1SendCard.locator('[data-flow-gate-code="dossier_not_eligible"][data-flow-gate-status="blocked"]').count(), 1);
+  assert.equal(await lead1SendCard.locator('[data-flow-gate-code="missing_recipient_or_email"][data-flow-gate-status="blocked"]').count(), 1);
+  assert.equal(await lead1SendCard.getByRole('button', {name: '通过门禁并定稿'}).isDisabled(), true);
+  assert.equal(await lead2SendCard.locator('[data-flow-gate-code="dnc"][data-flow-gate-status="blocked"]').count(), 1);
+  assert.equal(await lead2SendCard.locator('[data-flow-gate-code="historical_bounce"][data-flow-gate-status="blocked"]').count(), 1);
+  assert.equal(await lead2SendCard.locator('[data-flow-gate-code="evidence_revoked"][data-flow-gate-status="blocked"]').count(), 1);
+
+  // Step 5 monitor shows — for open/click
+  await page.locator('[data-flow-step="5"]').click();
+  await page.getByText(/打开与点击追踪像素尚未接入后端/).waitFor();
+
+  // 4. Legacy route compatibility: /prospecting/research, /prospecting/outreach, /prospecting/followups
+  await page.goto('https://vela.test/prospecting/research');
+  await page.getByRole('button', {name: '一键调研'}).waitFor();
+  await page.goto('https://vela.test/prospecting/outreach');
+  await page.locator('.prospecting-outreach-bar').waitFor();
+  await page.goto('https://vela.test/prospecting/followups');
+  await page.locator('[data-analytics-metrics="true"]').waitFor();
+
+  // 5. Light & Dark themes + 1440px+312px Bot sidebar + 390px mobile -> 0 horizontal overflow on BI homepage
+  await page.goto('https://vela.test/prospecting');
+  await page.locator('[data-bi-kpi="candidates"]').waitFor();
+  for (const theme of ['light', 'dark']) {
+    await page.emulateMedia({colorScheme: theme});
+    for (const [width, height] of [[1440, 900], [390, 844]]) {
+      await page.setViewportSize({width, height});
+      await page.waitForTimeout(80);
+      assert.equal(
+        await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth),
+        0,
+        `${theme} ${width}x${height} prospecting BI overflow`,
+      );
+    }
+  }
+  await page.emulateMedia({colorScheme: 'light'});
+  await page.setViewportSize({width: 1440, height: 900});
+  await page.locator('[data-shell-right-toggle="header"]').click();
+  await page.locator('.global-bot-sidebar').waitFor();
+  assert.equal(
+    await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth),
+    0,
+    '1440px + 312px Bot sidebar must have 0 horizontal overflow on prospecting BI',
+  );
 });

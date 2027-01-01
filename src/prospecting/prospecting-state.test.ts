@@ -49,17 +49,27 @@ function makeHit(overrides: Partial<ProspectHit>): ProspectHit {
   };
 }
 
-test('resolveProspectingRouteTab resolves /prospecting/{tab} deep links and ?tab= fallback', () => {
-  assert.equal(resolveProspectingRouteTab('/prospecting'), 'research');
+test('resolveProspectingRouteTab defaults /prospecting to overview and keeps all legacy/new routes & ?tab= compatible', () => {
+  assert.equal(resolveProspectingRouteTab('/prospecting'), 'overview');
+  assert.equal(resolveProspectingRouteTab('/prospecting/overview'), 'overview');
   assert.equal(resolveProspectingRouteTab('/prospecting/research'), 'research');
   assert.equal(resolveProspectingRouteTab('/prospecting/leads'), 'leads');
+  assert.equal(resolveProspectingRouteTab('/prospecting/search'), 'leads');
+  assert.equal(resolveProspectingRouteTab('/prospecting/flow'), 'flow');
+  assert.equal(resolveProspectingRouteTab('/prospecting/auto'), 'flow');
   assert.equal(resolveProspectingRouteTab('/prospecting/dossier'), 'dossier');
+  assert.equal(resolveProspectingRouteTab('/prospecting/list'), 'dossier');
   assert.equal(resolveProspectingRouteTab('/prospecting/outreach'), 'outreach');
   assert.equal(resolveProspectingRouteTab('/prospecting/followups'), 'followups');
-  assert.equal(resolveProspectingRouteTab('/prospecting/unknown'), 'research');
+  assert.equal(resolveProspectingRouteTab('/prospecting/follow'), 'followups');
+  assert.equal(resolveProspectingRouteTab('/prospecting/unknown'), 'overview');
   assert.equal(resolveProspectingRouteTab('/prospecting', '?tab=leads'), 'leads');
+  assert.equal(resolveProspectingRouteTab('/prospecting', '?tab=research'), 'research');
+  assert.equal(resolveProspectingRouteTab('/prospecting', '?tab=flow'), 'flow');
   assert.equal(resolveProspectingRouteTab('/prospecting/leads', '?tab=outreach'), 'leads');
+  assert.equal(prospectingTabPath('overview'), '/prospecting');
   assert.equal(prospectingTabPath('leads'), '/prospecting/leads');
+  assert.equal(prospectingTabPath('flow'), '/prospecting/flow');
 });
 
 test('U04 validateResearchDraft accepts productName-only input and rejects blank productName', () => {

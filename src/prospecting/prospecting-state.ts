@@ -17,7 +17,40 @@ import type {
   RestoreAction,
 } from '../prospect-types.ts';
 
-export const PROSPECTING_TABS = [
+export const PROSPECTING_PRIMARY_TABS = [
+  {
+    id: 'overview',
+    label: '获客概览',
+    emptyTitle: '还没有搜客任务',
+    emptyDesc: '用一句话描述想找的客户，也可以先做市场调研。',
+  },
+  {
+    id: 'leads',
+    label: '搜客',
+    emptyTitle: '还没有找客批次',
+    emptyDesc: '可检索公开网页、海关公开资料与 Google Maps 公开摘要，并按 7 桶对账与受控 Maps 人工核对。',
+  },
+  {
+    id: 'flow',
+    label: '自动流获客',
+    emptyTitle: '还没有可推进的搜客任务',
+    emptyDesc: '将获客、背调、定制开发信、9 项门禁发送与数据监控串联在同一工作区。',
+  },
+  {
+    id: 'dossier',
+    label: '搜客清单',
+    emptyTitle: '还没有可背调的潜客',
+    emptyDesc: '在「搜客」添加企业后，可按地区和来源筛选、核对证据、批量起草或转入 CRM。',
+  },
+  {
+    id: 'followups',
+    label: '线索跟进',
+    emptyTitle: '还没有 +3 / +7 跟进提醒',
+    emptyDesc: '发出开发信并登记状态后，系统按上海工作日排定 D+3 / D+7 跟进，并在回信、退信或退订拒联时立即停发。',
+  },
+] as const;
+
+export const PROSPECTING_AUX_TABS = [
   {
     id: 'research',
     label: '市场调研',
@@ -25,36 +58,40 @@ export const PROSPECTING_TABS = [
     emptyDesc: '只需填写产品名称即可启动研究，系统会列出候选 HS 编码与核验方向，供你切换口径与留存版本。',
   },
   {
-    id: 'leads',
-    label: '客户寻找',
-    emptyTitle: '还没有找客批次',
-    emptyDesc: '可检索公开网页、海关公开资料与 Google Maps 的公开摘要。',
-  },
-  {
-    id: 'dossier',
-    label: '客户筛选',
-    emptyTitle: '还没有可背调的潜客',
-    emptyDesc: '在「客户寻找」添加企业后，可按地区和来源筛选、核对证据或转入 CRM。',
-  },
-  {
     id: 'outreach',
     label: '首封开发信',
     emptyTitle: '还没有可起草开发信的潜客',
-    emptyDesc: '系统保存只读模型初稿与独立人工编辑稿并逐项核查 8 项发前门禁，供你复制或用本地邮箱手工发送，绝不自动外发邮件。',
-  },
-  {
-    id: 'followups',
-    label: '回信与跟进',
-    emptyTitle: '还没有 +3 / +7 跟进提醒',
-    emptyDesc: '手工发出开发信并登记状态后，系统按上海工作日自动排定 D+3 / D+7 跟进，并在登记回信、退信或退订拒联时立即停发。',
+    emptyDesc: '系统保存只读模型初稿与独立人工编辑稿并逐项核查发前门禁，供你复制或用绑定邮箱确认发送，绝不自动外发邮件。',
   },
 ] as const;
 
+export const PROSPECTING_TABS = [
+  ...PROSPECTING_PRIMARY_TABS,
+  ...PROSPECTING_AUX_TABS,
+] as const;
+
+export type ProspectingPrimaryTabId = (typeof PROSPECTING_PRIMARY_TABS)[number]['id'];
 export type ProspectingTabId = (typeof PROSPECTING_TABS)[number]['id'];
+
+const TAB_ALIASES: Record<string, ProspectingTabId> = {
+  overview: 'overview',
+  home: 'overview',
+  leads: 'leads',
+  search: 'leads',
+  flow: 'flow',
+  auto: 'flow',
+  autopilot: 'flow',
+  dossier: 'dossier',
+  list: 'dossier',
+  followups: 'followups',
+  follow: 'followups',
+  research: 'research',
+  outreach: 'outreach',
+};
 
 export function resolveProspectingTab(raw: string | null | undefined): ProspectingTabId {
   const clean = (raw ?? '').trim().toLowerCase();
-  return PROSPECTING_TABS.find(t => t.id === clean)?.id ?? 'research';
+  return TAB_ALIASES[clean] ?? 'overview';
 }
 
 export function resolveProspectingRouteTab(pathname: string, search = ''): ProspectingTabId {
@@ -67,7 +104,7 @@ export function resolveProspectingRouteTab(pathname: string, search = ''): Prosp
 }
 
 export function prospectingTabPath(tab: ProspectingTabId): string {
-  return `/prospecting/${tab}`;
+  return tab === 'overview' ? '/prospecting' : `/prospecting/${tab}`;
 }
 
 export interface ResearchDraft {

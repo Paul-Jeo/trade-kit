@@ -1,65 +1,340 @@
-/* 主动获客工作台（方案 B Linear 极简克制版：48px 页头、6px 语义点、1px 细线、零嵌套卡片、零硬编码 hex） */
-.prospecting-page { display: flex; flex-direction: column; gap: 0; min-width: 0; max-width: 100%; padding: 0; }
-.prospecting-heading {
-  height: var(--head-h); min-height: var(--head-h); padding: 0 var(--sp-3); margin-bottom: 0;
-  border-bottom: 1px solid var(--sep); background: var(--surface);
-  display: flex; align-items: center; justify-content: space-between; gap: var(--sp-2);
+/* 主动获客工作台（获客分析 BI 定稿 + GoodJob 五步工作区 + 全站 A 选中态 · 零硬编码 hex · 零装饰 Emoji） */
+.workbench-shell .main-shell:has(.prospecting-page) { background: var(--paper-stage); }
+.prospecting-page {
+  container-type: inline-size; display: flex; flex-direction: column; gap: 0;
+  min-width: 0; width: 100%; max-width: 100%; min-height: 100%; padding: 0;
+  background: var(--paper-stage); color: var(--ink); font-variant-numeric: tabular-nums;
 }
-.prospecting-head-left {
-  display: flex; align-items: center; gap: var(--sp-3); min-width: 0; flex: 1 1 auto; height: 100%;
+.pr-app {
+  --pr-pad: clamp(14px, 1.65cqw, 24px); --pr-g: clamp(8px, 1cqw, 16px);
+  padding: 0 var(--pr-g) var(--pr-g); max-width: 1580px; width: 100%; margin: 0 auto;
+  font-size: var(--fs-14); min-width: 0;
 }
-.prospecting-head-title {
-  margin: 0; font-size: var(--fs-16); font-weight: 600; letter-spacing: -0.02em; color: var(--ink);
-  white-space: nowrap; display: inline-flex; align-items: center; gap: var(--sp-1); flex-shrink: 0;
-}
-.prospecting-head-actions { display: inline-flex; align-items: center; gap: var(--sp-1); flex-shrink: 0; }
+.pr-app h1, .pr-app h2, .pr-app h3 { margin: 0; line-height: 1.4; font-weight: 600; color: var(--ink); text-wrap: balance; }
+.pr-app h2, .pr-app h3 { font-size: var(--fs-14); }
+.pr-row, .pr-between, .pr-bar, .pr-key, .pr-section-head, .pr-tabset { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.pr-between, .pr-bar, .pr-section-head { justify-content: space-between; }
+.pr-wrap, .pr-bar, .pr-section-head { flex-wrap: wrap; }
+.pr-dim, .pr-legend, .pr-count, .pr-key, .pr-silent { font-size: var(--fs-12); color: var(--ink-2); font-weight: 400; }
+.pr-dim, .pr-count { color: var(--muted); }
+.pr-subline { margin: 0; font-size: var(--fs-12); color: var(--ink-2); line-height: 1.6; overflow-wrap: anywhere; }
+.pr-ellipsis { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; min-width: 0; }
 
-.prospecting-subtabs {
-  display: inline-flex; align-items: center; gap: var(--sp-2); height: 100%;
-  overflow-x: auto; scrollbar-width: none; min-width: 0;
+/* 顶栏与 5 段业务导航（Scheme A 选中态：蓝底线 + 蓝字） */
+.pr-bar { padding: 14px 4px 10px; gap: 8px; }
+.pr-title-row { gap: 12px; flex: 0 1 auto; }
+.pr-identity { gap: 10px; }
+.pr-identity h1 { font-size: var(--fs-20); letter-spacing: -0.02em; white-space: nowrap; }
+.pr-radar { color: var(--brand); display: inline-flex; align-items: center; flex-shrink: 0; }
+.pr-head-filters { gap: 8px; flex-wrap: wrap; flex: 0 1 auto; }
+.pr-select {
+  min-height: var(--ctrl-h); height: var(--ctrl-h); padding: 0 8px; max-width: min(220px, 42cqw);
+  border: 1px solid var(--sep-strong); border-radius: var(--r-sm); background-color: var(--surface);
+  color: var(--ink); font-size: var(--fs-12); cursor: pointer;
 }
+.pr-select:hover { border-color: var(--muted); }
+.pr-divide { width: 1px; height: 14px; background: var(--sep-strong); flex-shrink: 0; display: inline-block; }
+
+.pr-navrow { padding: 0 4px; margin-bottom: var(--pr-g); border-bottom: 1px solid var(--sep-strong); gap: 6px 12px; flex-wrap: wrap; }
+.prospecting-subtabs { display: inline-flex; align-items: center; gap: 20px; overflow-x: auto; scrollbar-width: none; min-width: 0; }
 .prospecting-subtab {
-  flex: 0 0 auto; height: 100%; padding: 0 2px; border: 0; border-bottom: 2px solid transparent;
-  background: transparent; color: var(--muted); font-size: var(--fs-14); font-weight: 500; white-space: nowrap; cursor: pointer;
-  display: inline-flex; align-items: center;
-  transition: color var(--t-press) linear, border-color var(--t-press) linear;
+  flex: 0 0 auto; min-height: 40px; padding: 0 0 2px; border: 0; border-bottom: 2px solid transparent;
+  background: transparent; color: var(--ink-2); font-size: var(--fs-14); font-weight: 500; white-space: nowrap; cursor: pointer;
+  display: inline-flex; align-items: center; transition: color var(--t-quick) linear, border-color var(--t-quick) linear;
 }
-.prospecting-subtab:hover { color: var(--ink); }
-.prospecting-subtab.is-active { color: var(--ink); border-bottom-color: var(--ink); font-weight: 600; }
+.prospecting-subtab:hover { color: var(--brand); }
+.prospecting-subtab.is-active { color: var(--brand); border-bottom: 2px solid var(--brand); font-weight: 600; }
+
+.pr-nav-extra { gap: 8px; flex-shrink: 0; }
+.pr-aux-link, .pr-link {
+  display: inline-flex; align-items: center; gap: 4px; padding: 0 3px; min-height: 30px; border: 0;
+  background: transparent; color: var(--ink-2); font-size: var(--fs-12); font-weight: 500; cursor: pointer; white-space: nowrap;
+  transition: color var(--t-quick) linear;
+}
+.pr-aux-link:hover, .pr-aux-link.is-active, .pr-link:hover { color: var(--brand); }
+.pr-aux-link.is-active { font-weight: 600; }
+
+/* Scheme A 分段切换（蓝框 + 蓝字 + 白底） */
+.pr-tabset { display: inline-flex; padding: 0; gap: 0; flex-wrap: wrap; background: var(--surface); border-radius: var(--r-sm); }
+.pr-tabset button {
+  background: var(--surface); color: var(--ink-2); border: 1px solid var(--sep-strong); margin-left: -1px;
+  min-height: var(--ctrl-h); padding: 0 11px; border-radius: 0; position: relative; font-size: var(--fs-12); cursor: pointer;
+  transition: color var(--t-quick) linear, background-color var(--t-quick) linear, border-color var(--t-quick) linear;
+}
+.pr-tabset button:first-child { margin-left: 0; border-radius: var(--r-sm) 0 0 var(--r-sm); }
+.pr-tabset button:last-child { border-radius: 0 var(--r-sm) var(--r-sm) 0; }
+.pr-tabset button:hover:enabled { background: var(--surface-hover); color: var(--ink); }
+.pr-tabset button[aria-pressed="true"] {
+  border-color: var(--brand); color: var(--brand); background: var(--surface); font-weight: 600; z-index: 1;
+}
+.pr-tabset button:focus-visible { z-index: 2; }
 
 .prospecting-panel {
-  border: 0; border-radius: 0; background: var(--surface);
-  padding: 40px var(--sp-3); min-height: 260px; display: flex; align-items: center; justify-content: center;
-  min-width: 0; overflow: hidden;
+  border: 0; border-radius: 0; background: transparent; padding: 0; min-height: 260px;
+  display: flex; flex-direction: column; align-items: stretch; justify-content: flex-start; min-width: 0;
 }
-.prospecting-panel.is-workspace { padding: 0; align-items: stretch; justify-content: flex-start; flex-direction: column; }
+.prospecting-panel.is-surface-card {
+  background: var(--surface); border: 1px solid var(--sep); border-radius: var(--r-lg); overflow: hidden;
+}
+.prospecting-panel.is-bi-stage { background: transparent; }
 
+/* ===== BI 首页卡片、6 指标横带、河流图、72 刻度仪表、优先处理、任务表、7 日柱图 ===== */
+.pr-stack { display: grid; gap: var(--pr-g); grid-template-columns: minmax(0, 1fr); min-width: 0; }
+.pr-box, .pr-strip { background: var(--surface); border: 1px solid var(--sep); border-radius: var(--r-lg); min-width: 0; }
+.pr-box { padding: var(--pr-pad); }
+.pr-box-flush { padding: 0; overflow: hidden; }
+.pr-section-head { margin-bottom: 12px; gap: 6px 12px; }
+.pr-alert {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
+  padding: 10px 14px; border-radius: var(--r-md); background: var(--surface); border: 1px solid var(--sep);
+  font-size: var(--fs-12); color: var(--danger);
+}
+.pr-waiting, .pr-zero { display: flex; align-items: center; justify-content: center; flex-direction: column; gap: 12px; min-height: 240px; text-align: center; padding: 24px; }
+.pr-empty-btns { margin-top: 12px; justify-content: center; }
+.pr-empty-inline { padding: 20px 0; font-size: var(--fs-12); color: var(--muted); text-align: center; }
+
+.pr-dot, .pr-sw { width: 6px; height: 6px; display: inline-block; flex: none; border-radius: 50%; background: var(--muted); }
+.pr-sw { width: 8px; height: 8px; border-radius: 2px; }
+.pr-tag { font-size: var(--fs-12); display: inline-flex; align-items: center; gap: 6px; color: var(--ink-2); }
+
+.pr-strip { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); padding: 14px 0; gap: 0; }
+.pr-kpi {
+  display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 4px 3px; text-align: left;
+  padding: 2px var(--pr-pad); border: 0; border-radius: 0; background: transparent; color: var(--ink);
+  min-width: 0; cursor: pointer; transition: background-color var(--t-quick) linear;
+}
+.pr-kpi + .pr-kpi { border-left: 1px solid var(--sep); }
+.pr-kpi:hover { background: var(--surface-hover); }
+.pr-kpi .pr-key, .pr-kpi small { grid-column: 1 / -1; }
+.pr-kpi small { font-size: var(--fs-12); color: var(--ink-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pr-kpi-val { display: inline-flex; align-items: baseline; gap: 4px; }
+.pr-kpi b { font-size: var(--fs-20); line-height: 1.3; font-weight: 600; letter-spacing: -0.02em; color: var(--ink); }
+.pr-kpi b.is-attention { color: var(--warn); }
+.pr-kpi em { color: var(--ink-2); font-size: var(--fs-12); font-style: normal; }
+.pr-kpi-arrow { color: var(--muted); justify-self: end; transition: color var(--t-quick) linear; }
+.pr-kpi:hover .pr-kpi-arrow, .pr-kpi:hover b { color: var(--brand); }
+
+.pr-business { display: grid; grid-template-columns: minmax(0, 1.62fr) minmax(208px, 0.85fr) minmax(255px, 1fr); padding: 0; }
+.pr-business > section { padding: var(--pr-pad); min-width: 0; display: flex; flex-direction: column; }
+.pr-business > section + section { border-left: 1px solid var(--sep); }
+.pr-sales { display: flex; flex-direction: column; min-width: 0; }
+.pr-big { font-size: calc(var(--fs-20) * 1.55); letter-spacing: -0.035em; line-height: 1.2; font-weight: 600; color: var(--ink); }
+.pr-hintrow { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; line-height: 1.5; }
+.pr-charts { position: relative; display: grid; align-content: center; flex: 1; padding: 8px 0; }
+.pr-river { width: 100%; height: clamp(132px, 12cqw, 178px); overflow: visible; display: block; }
+.pr-rband path { pointer-events: none; }
+.pr-fsteps { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 2px; margin-top: 4px; }
+.pr-fsteps button {
+  display: grid; gap: 3px; justify-content: start; justify-items: start; white-space: normal; text-align: left;
+  font-size: var(--fs-12); min-width: 0; padding: 6px; border: 0; border-radius: var(--r-sm); background: transparent;
+  position: relative; color: var(--ink-2); cursor: pointer; transition: background-color var(--t-quick) linear, color var(--t-quick) linear;
+}
+.pr-fsteps button b { font-size: var(--fs-16); font-weight: 600; color: var(--ink); }
+.pr-fsteps button:hover { background: var(--brand-soft); color: var(--brand); }
+.pr-fsteps button:not(:last-child)::after { content: ""; width: 1px; height: 62%; background: var(--sep); position: absolute; right: 0; top: 19%; }
+
+.pr-ringbox { justify-content: space-between; }
+.pr-art {
+  display: block; position: relative; margin: 6px auto; padding: 0; width: min(100%, 182px); aspect-ratio: 1;
+  border: 0; background: transparent; cursor: pointer;
+}
+.pr-art svg { width: 100%; height: 100%; overflow: visible; display: block; }
+.pr-art-center { display: grid; align-content: center; justify-items: center; position: absolute; inset: 0; gap: 3px; }
+.pr-art-center strong { font-size: var(--fs-20); font-weight: 600; letter-spacing: -0.02em; color: var(--ink); }
+.pr-art-center small { font-size: var(--fs-12); color: var(--ink-2); }
+.pr-stats { margin-top: 10px; }
+.pr-stats button, .pr-stat-muted {
+  display: flex; align-items: center; justify-content: space-between; border: 0; border-top: 1px solid var(--sep);
+  min-height: 32px; padding: 0 2px; width: 100%; background: transparent; color: var(--ink); font-size: var(--fs-12);
+}
+.pr-stats button { cursor: pointer; transition: background-color var(--t-quick) linear; }
+.pr-stats button:hover { background: var(--surface-hover); }
+
+.pr-todos { flex: 1; display: grid; }
+.pr-act {
+  display: grid; align-items: center; text-align: left; grid-template-columns: 32px minmax(0, 1fr) auto 14px;
+  gap: 8px; width: 100%; min-height: 58px; border: 0; border-top: 1px solid var(--sep); border-radius: 0;
+  padding: 8px 2px; background: transparent; color: var(--ink); cursor: pointer; transition: background-color var(--t-quick) linear;
+}
+.pr-act:hover { background: var(--surface-hover); }
+.pr-act-copy { display: grid; gap: 3px; min-width: 0; }
+.pr-act-copy strong { font-size: var(--fs-14); font-weight: 500; color: var(--ink); }
+.pr-act-copy small { font-size: var(--fs-12); color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pr-act > b { font-weight: 600; font-size: var(--fs-16); text-align: right; color: var(--ink); }
+.pr-chip-ic { width: 30px; height: 30px; display: grid; place-items: center; border-radius: var(--r-md); }
+.pr-chip-ic.is-warn { color: var(--warn); background: var(--warn-soft); }
+.pr-chip-ic.is-brand { color: var(--brand); background: var(--brand-soft); }
+.pr-chip-ic.is-violet { color: var(--tone-violet-bar); background: var(--tone-violet-bg); }
+.pr-chip-ic.is-ok { color: var(--ok); background: var(--ok-soft); }
+
+.pr-twocol { display: grid; grid-template-columns: minmax(0, 1.62fr) minmax(280px, 1fr); gap: var(--pr-g); }
+.pr-metricline, .pr-metricline-static {
+  display: grid; width: 100%; grid-template-columns: 106px minmax(30px, 1fr) 34px 46px;
+  align-items: center; gap: 10px; padding: 4px 0; min-height: 36px; text-align: left;
+  border: 0; background: transparent; color: var(--ink); font-size: var(--fs-12);
+}
+.pr-metricline { cursor: pointer; border-radius: var(--r-sm); transition: background-color var(--t-quick) linear; }
+.pr-metricline:hover { background: var(--surface-hover); }
+.pr-metricline b, .pr-metricline small, .pr-metricline-static b, .pr-metricline-static small { text-align: right; }
+.pr-rail { height: 8px; border-radius: 2px; overflow: hidden; background: var(--surface-2); width: 100%; display: block; min-width: 0; }
+.pr-rail-fill { display: block; height: 100%; border-radius: inherit; transform-origin: left; }
+
+.pr-table { display: grid; grid-template-columns: minmax(0, 1fr); width: 100%; align-content: start; }
+.pr-tr {
+  display: grid; grid-template-columns: var(--pr-grid); align-items: center; gap: 12px;
+  border-top: 1px solid var(--sep); padding: 10px 0; min-height: 46px; width: 100%; min-width: 0; font-size: var(--fs-14);
+}
+.pr-tr > * { min-width: 0; }
+.pr-th { color: var(--muted); font-size: var(--fs-12); border-top: 0; min-height: 28px; padding: 0 0 8px; }
+.pr-num { text-align: right; font-variant-numeric: tabular-nums; }
+.pr-right { text-align: right; justify-self: end; }
+.pr-label { display: grid; gap: 3px; justify-items: start; min-width: 0; }
+.pr-textlink {
+  padding: 0; border: 0; background: transparent; color: var(--ink); font-size: var(--fs-14); font-weight: 500;
+  text-align: left; cursor: pointer; overflow-wrap: anywhere; max-width: 100%;
+}
+.pr-textlink:hover { color: var(--brand); }
+.pr-go {
+  display: inline-flex; align-items: center; gap: 4px; padding: 0 6px; min-height: 28px; border: 0; border-radius: var(--r-sm);
+  background: transparent; color: var(--brand); font-size: var(--fs-12); font-weight: 500; cursor: pointer;
+  justify-self: end; white-space: nowrap; transition: background-color var(--t-quick) linear;
+}
+.pr-go:hover { background: var(--brand-soft); }
+.pr-jobgrid { --pr-grid: minmax(150px, 1.9fr) minmax(110px, 1fr) 60px 68px 60px 60px 84px; }
+.pr-jobgrid-compact { --pr-grid: minmax(150px, 1.8fr) 74px 64px 64px 76px; }
+
+.pr-trend { display: flex; align-items: stretch; min-height: 172px; gap: 4px; padding-top: 4px; }
+.pr-trend button {
+  flex: 1; min-width: 0; font-size: var(--fs-12); display: flex; flex-direction: column; gap: 6px;
+  border: 0; border-radius: var(--r-sm); padding: 4px 2px; justify-content: flex-end; align-items: center;
+  background: transparent; color: var(--ink-2); cursor: pointer; transition: background-color var(--t-quick) linear;
+}
+.pr-trend button:hover { background: var(--surface-hover); }
+.pr-bars { display: flex; align-items: flex-end; justify-content: center; gap: 3px; width: 100%; height: 112px; border-bottom: 1px solid var(--sep); }
+.pr-bars i { width: 28%; max-width: 20px; display: block; border-radius: 3px 3px 0 0; transform-origin: bottom; }
+
+.pr-mini-info {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px 16px; flex-wrap: wrap;
+  padding-top: 12px; border-top: 1px solid var(--sep); margin-top: 10px; font-size: var(--fs-12); color: var(--ink-2);
+}
+.pr-mini-info b { color: var(--ink); font-size: var(--fs-14); margin-left: 4px; }
+
+/* ===== 五步自动流工作区 & 搜客子视图 & 新建弹窗 ===== */
+.pr-steps { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 0; margin: 10px 0; }
+.pr-step {
+  padding: 12px 10px 10px; text-align: left; display: grid; grid-template-columns: 1fr; justify-items: start;
+  align-content: start; gap: 7px; position: relative; white-space: normal; min-width: 0; border: 0;
+  border-radius: var(--r-sm); background: transparent; color: var(--ink-2); cursor: pointer;
+  transition: background-color var(--t-quick) linear, color var(--t-quick) linear;
+}
+.pr-step:hover { background: var(--surface-hover); }
+.pr-step[aria-selected="true"] { color: var(--brand); background: var(--brand-soft); box-shadow: inset 0 0 0 1px var(--brand); }
+.pr-step-badge {
+  width: 24px; height: 24px; display: grid; place-items: center; font-size: var(--fs-12); font-weight: 600;
+  color: var(--muted); background: var(--surface); border: 1px solid var(--sep-strong); border-radius: 50%; z-index: 1;
+}
+.pr-step.is-done .pr-step-badge { background: var(--brand); color: var(--brand-btn-fg); border-color: transparent; }
+.pr-step.is-current .pr-step-badge { color: var(--brand); border-color: var(--brand); }
+.pr-step strong { font-size: var(--fs-14); font-weight: 600; color: var(--ink); }
+.pr-step-rule { position: absolute; left: 42px; right: 0; top: 23px; height: 2px; background: var(--sep); }
+.pr-step.is-done .pr-step-rule { background: var(--brand); }
+.pr-step:last-child .pr-step-rule { display: none; }
+.pr-step-val { font-size: var(--fs-12); color: var(--ink-2); }
+.pr-step-val b { color: var(--ink); font-size: var(--fs-16); font-weight: 600; }
+
+.pr-action-bar {
+  display: flex; justify-content: space-between; gap: 10px; flex-wrap: wrap; align-items: center;
+  padding-top: 12px; border-top: 1px solid var(--sep);
+}
+.pr-action-bar .pr-subline { flex: 1 1 200px; }
+.pr-toolbar { display: flex; align-items: center; gap: 6px 10px; flex-wrap: wrap; }
+.pr-flow-list { display: flex; flex-direction: column; }
+.pr-flow-item { padding: 12px 0; border-top: 1px solid var(--sep); display: flex; flex-direction: column; gap: 10px; }
+.pr-flow-item:first-child { border-top: 0; padding-top: 4px; }
+.pr-flow-item-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.pr-dim-inline { display: flex; align-items: center; gap: 8px 14px; flex-wrap: wrap; }
+.pr-ev-inline-box {
+  padding: 12px; border-radius: var(--r-md); background: var(--bg); border: 1px solid var(--sep);
+  display: flex; flex-direction: column; gap: 8px;
+}
+.pr-nine-gates {
+  list-style: none; margin: 0; padding: 0; display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px;
+}
+.pr-gate-pill {
+  padding: 8px 10px; border-radius: var(--r-sm); border: 1px solid var(--sep); background: var(--bg);
+  display: flex; flex-direction: column; gap: 3px; font-size: var(--fs-12);
+}
+.pr-gate-pill.is-passed .pr-gate-head { color: var(--ok); }
+.pr-gate-pill.is-blocked { border-color: var(--danger); background: var(--danger-soft); }
+.pr-gate-pill.is-blocked .pr-gate-head { color: var(--danger); }
+.pr-gate-head { display: inline-flex; align-items: center; gap: 5px; font-weight: 600; }
+.pr-gate-pill small { color: var(--ink-2); line-height: 1.4; overflow-wrap: anywhere; }
+.pr-confirm-send-bar {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+  padding: 8px 10px; border-radius: var(--r-sm); background: var(--brand-soft); border: 1px solid var(--sep);
+}
+
+.pr-dl { margin: 0; padding: 0; }
+.pr-pair {
+  display: grid; grid-template-columns: minmax(96px, 0.7fr) minmax(0, 2fr); gap: 14px;
+  font-size: var(--fs-14); align-items: start; padding: 10px 0; border-bottom: 1px solid var(--sep);
+}
+.pr-pair:last-child { border-bottom: 0; }
+.pr-pair dt { color: var(--ink-2); font-size: var(--fs-12); }
+.pr-pair dd { margin: 0; color: var(--ink); overflow-wrap: anywhere; line-height: 1.55; }
+.pr-review-row {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+  min-height: 40px; padding: 8px 0; border-top: 1px solid var(--sep); font-size: var(--fs-12);
+}
+.pr-cleaning-ops { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--sep); display: flex; flex-direction: column; gap: 6px; }
+.pr-pagefoot {
+  display: flex; align-items: center; justify-content: space-between; padding-top: 10px;
+  border-top: 1px solid var(--sep); font-size: var(--fs-12); color: var(--muted); gap: 8px; flex-wrap: wrap;
+}
+.pr-note {
+  margin: 8px 0; padding: 10px 12px; border-radius: var(--r-sm); font-size: var(--fs-12);
+  background: var(--surface-2); color: var(--ink-2); line-height: 1.6; overflow-wrap: anywhere;
+}
+.pr-note.pr-warn { background: var(--warn-soft); color: var(--warn); }
+.pr-pre { margin: 6px 0 0; white-space: pre-wrap; font-family: inherit; font-size: var(--fs-12); color: var(--ink-2); }
+.pr-batch-summary-card .pr-mini-info { margin-top: 6px; padding-top: 10px; }
+
+.pr-modal-list { display: flex; flex-direction: column; max-height: 420px; overflow-y: auto; overscroll-behavior: contain; }
+.pr-task-row {
+  display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 3px 12px; width: 100%; text-align: left;
+  border: 0; border-top: 1px solid var(--sep); padding: 10px 4px; background: transparent; color: var(--ink); cursor: pointer;
+}
+.pr-task-row:first-child { border-top: 0; }
+.pr-task-row:hover { background: var(--surface-hover); }
+.pr-task-row b { font-size: var(--fs-14); font-weight: 500; }
+
+.modal.pr-new-task-modal { width: 640px; max-height: min(760px, 86vh); padding: 20px 22px; display: flex; flex-direction: column; overflow: hidden; }
+.pr-modal-form { display: flex; flex-direction: column; gap: 12px; overflow-y: auto; overscroll-behavior: contain; }
+.pr-nl-block { display: flex; flex-direction: column; gap: 6px; }
+.pr-formgrid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 12px; }
+.pr-wide { grid-column: 1 / -1; }
+.pr-source-group { display: flex; flex-direction: column; gap: 8px; }
+.pr-source-checks, .pr-wave2-row { display: flex; align-items: center; gap: 8px 14px; flex-wrap: wrap; }
+.pr-check { display: inline-flex; align-items: center; gap: 6px; font-size: var(--fs-12); color: var(--ink); cursor: pointer; }
+.pr-check.is-disabled { color: var(--muted); cursor: default; opacity: 0.72; }
+.pr-check input[type="checkbox"] { width: 15px; height: 15px; margin: 0; accent-color: var(--brand); }
+.pr-wave2-box { padding: 10px 12px; border-radius: var(--r-sm); background: var(--bg); border: 1px dashed var(--sep-strong); display: flex; flex-direction: column; gap: 6px; }
+.pr-wave2-inline { padding: 5px 12px; border-bottom: 1px solid var(--sep); background: var(--bg); font-size: 11.5px; color: var(--muted); }
+.pr-modal-foot { margin-top: 6px; padding-top: 12px; justify-content: flex-end; gap: 8px; }
+
+/* ===== 既有 U04/U05/U06/U07/U08 核心样式与 A 选中态统一 ===== */
 .prospecting-num { font-variant-numeric: tabular-nums; }
 .prospecting-mono { font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace; font-size: var(--fs-12); font-variant-numeric: tabular-nums; }
-
-.prospecting-sm-btn {
-  min-height: var(--ctrl-h); height: var(--ctrl-h); padding: 0 10px; font-size: var(--fs-12);
-  display: inline-flex; align-items: center; gap: 6px; white-space: nowrap;
-}
-
-/* 方案 B 单色 6px 语义圆点 + 清晰文字（零彩底胶囊堆砌） */
-.prospecting-dot {
-  width: 6px; height: 6px; border-radius: 50%; flex-shrink: 0; display: inline-block; background: var(--muted);
-}
+.prospecting-sm-btn { min-height: var(--ctrl-h); height: var(--ctrl-h); padding: 0 10px; font-size: var(--fs-12); display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+.prospecting-dot { width: 6px; height: 6px; border-radius: 50%; flex-shrink: 0; display: inline-block; background: var(--muted); }
 .prospecting-dot.is-ok { background: var(--ok); }
 .prospecting-dot.is-warn { background: var(--warn); }
 .prospecting-dot.is-danger { background: var(--danger); }
 .prospecting-dot.is-info { background: var(--brand); }
 .prospecting-dot.is-muted { background: var(--muted); }
-
-.prospecting-chip {
-  display: inline-flex; align-items: center; gap: 6px; padding: 0;
-  border-radius: 0; background: transparent; color: var(--ink-2);
-  font-size: var(--fs-12); font-weight: 500; white-space: nowrap;
-}
-.prospecting-chip::before {
-  content: ""; width: 6px; height: 6px; border-radius: 50%; flex-shrink: 0; background: var(--muted);
-}
+.prospecting-chip { display: inline-flex; align-items: center; gap: 6px; padding: 0; border-radius: 0; background: transparent; color: var(--ink-2); font-size: var(--fs-12); font-weight: 500; white-space: nowrap; }
+.prospecting-chip::before { content: ""; width: 6px; height: 6px; border-radius: 50%; flex-shrink: 0; background: var(--muted); }
 .prospecting-chip.is-ok::before { background: var(--ok); }
 .prospecting-chip.is-warn::before { background: var(--warn); }
 .prospecting-chip.is-danger { color: var(--danger); }
@@ -68,35 +343,22 @@
 .prospecting-chip.is-muted { color: var(--muted); }
 .prospecting-chip.is-muted::before { background: var(--muted); }
 
-.prospecting-banner {
-  display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
-  padding: 9px 16px; border-bottom: 1px solid var(--sep); font-size: 12.5px;
-}
+.prospecting-banner { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; padding: 9px 16px; border-bottom: 1px solid var(--sep); font-size: 12.5px; }
 .prospecting-banner-lead { display: inline-flex; align-items: center; gap: 7px; min-width: 0; }
 .prospecting-banner-actions { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .prospecting-banner.is-warn { background: var(--warn-soft); color: var(--warn); }
 .prospecting-banner.is-danger { background: var(--danger-soft); color: var(--danger); }
 .prospecting-banner.is-info { background: var(--brand-soft); color: var(--brand); }
-
-.prospecting-state-box {
-  padding: 36px 20px; display: flex; align-items: center; justify-content: center;
-  text-align: center; color: var(--muted); font-size: 13px;
-}
+.prospecting-state-box { padding: 36px 20px; display: flex; align-items: center; justify-content: center; text-align: center; color: var(--muted); font-size: 13px; }
 .prospecting-empty-actions { margin-top: 12px; display: flex; align-items: center; justify-content: center; gap: 8px; }
-.prospecting-inline-error {
-  margin: 0; font-size: 12.5px; color: var(--danger);
-  display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap;
-}
+.prospecting-inline-error { margin: 0; font-size: 12.5px; color: var(--danger); display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .prospecting-link-btn { border: 0; padding: 0; background: transparent; color: var(--brand); font-size: 12px; font-weight: 600; cursor: pointer; }
 .prospecting-link-btn:hover { text-decoration: underline; }
-.prospecting-ext-link {
-  display: inline-flex; align-items: center; gap: 4px; color: var(--brand);
-  font-size: 12px; font-weight: 500; text-decoration: none; white-space: nowrap;
-}
+.prospecting-ext-link { display: inline-flex; align-items: center; gap: 4px; color: var(--brand); font-size: 12px; font-weight: 500; text-decoration: none; white-space: nowrap; }
 .prospecting-ext-link:hover { text-decoration: underline; }
 .prospecting-muted-note, .prospecting-form-hint { margin: 0; font-size: 12px; color: var(--muted); }
 
-/* ===== U04 市场研究 ===== */
+/* U04 市场研究 */
 .prospecting-research-shell { display: flex; flex-direction: column; min-width: 0; width: 100%; }
 .prospecting-research-create { padding: 14px 16px; border-bottom: 1px solid var(--sep); background: var(--bg); }
 .prospecting-section-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 10px; }
@@ -105,111 +367,71 @@
 .prospecting-research-form { display: flex; flex-direction: column; gap: 10px; }
 .prospecting-form-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
 .prospecting-form-foot { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
-
+.prospecting-form-foot select { width: min(260px, 100%); height: 32px; padding: 0 8px; font-size: 12.5px; }
+.prospecting-form-foot .primary { margin-left: auto; }
 .prospecting-research-split { display: grid; grid-template-columns: 264px minmax(0, 1fr); min-height: 360px; min-width: 0; }
 .prospecting-report-list { border-right: 1px solid var(--sep); background: var(--bg); display: flex; flex-direction: column; min-width: 0; }
-.prospecting-list-head {
-  height: 38px; padding: 0 12px; border-bottom: 1px solid var(--sep);
-  display: flex; align-items: center; justify-content: space-between; font-size: 12px; font-weight: 600; color: var(--muted);
-}
+.prospecting-list-head { height: 38px; padding: 0 12px; border-bottom: 1px solid var(--sep); display: flex; align-items: center; justify-content: space-between; font-size: 12px; font-weight: 600; color: var(--muted); }
 .prospecting-list-scroll { overflow-y: auto; max-height: 540px; overscroll-behavior: contain; }
-
-.prospecting-report-item {
-  width: 100%; border: 0; border-bottom: 1px solid var(--sep); background: transparent;
-  padding: 10px 12px; text-align: left; display: flex; flex-direction: column; gap: 5px; cursor: pointer;
-}
+.prospecting-report-item { width: 100%; border: 0; border-bottom: 1px solid var(--sep); background: transparent; padding: 10px 12px; text-align: left; display: flex; flex-direction: column; gap: 5px; cursor: pointer; }
 .prospecting-report-item:hover { background: var(--fill); }
 .prospecting-report-item.is-active { background: var(--surface); box-shadow: inset 2px 0 0 var(--brand); }
 .prospecting-report-item-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
 .prospecting-report-item-top strong { font-size: 13px; color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .prospecting-report-item-meta { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; font-size: 11.5px; color: var(--muted); }
-
 .prospecting-report-detail { display: flex; flex-direction: column; min-width: 0; background: var(--surface); }
-.prospecting-detail-head {
-  padding: 14px 18px; border-bottom: 1px solid var(--sep);
-  display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; flex-wrap: wrap;
-}
+.prospecting-detail-head { padding: 14px 18px; border-bottom: 1px solid var(--sep); display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
 .prospecting-detail-title { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
 .prospecting-detail-title-row { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
 .prospecting-detail-title-row h3 { margin: 0; font-size: 15px; font-weight: 650; }
 .prospecting-detail-meta { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; font-size: 12px; color: var(--muted); }
 .prospecting-keyword-list { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
 .prospecting-detail-actions { display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap; max-width: 100%; }
-
 .prospecting-detail-block { padding: var(--sp-3); border-bottom: 1px solid var(--sep); display: flex; flex-direction: column; gap: var(--sp-2); }
 .prospecting-detail-block:last-child { border-bottom: 0; }
 .prospecting-detail-block h4 { margin: 0; font-size: 13px; font-weight: 600; color: var(--ink); }
 .prospecting-block-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
 .prospecting-summary-text { margin: 0; font-size: 13px; line-height: 1.6; color: var(--ink-2); }
-
-.prospecting-hs-list, .prospecting-source-list, .prospecting-history-list {
-  list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column;
-}
-.prospecting-hs-row {
-  display: flex; align-items: center; justify-content: space-between; gap: 10px;
-  padding: 9px 10px; border-top: 1px solid var(--sep); border-radius: var(--r-sm);
-}
+.prospecting-hs-list, .prospecting-source-list, .prospecting-history-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
+.prospecting-hs-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 9px 10px; border-top: 1px solid var(--sep); border-radius: var(--r-sm); }
 .prospecting-hs-row:first-child { border-top: 0; }
-.prospecting-hs-row.is-selected { background: var(--nav-active-surface); }
+.prospecting-hs-row.is-selected { background: var(--brand-soft); }
 .prospecting-hs-info { display: flex; align-items: center; gap: 10px; min-width: 0; flex-wrap: wrap; }
 .prospecting-hs-code { font-weight: 650; color: var(--ink); }
 .prospecting-hs-label { font-size: 12.5px; color: var(--ink-2); }
-
-.prospecting-source-row {
-  display: flex; align-items: flex-start; justify-content: space-between; gap: 12px;
-  padding: 9px 0; border-top: 1px solid var(--sep);
-}
+.prospecting-source-row { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; padding: 9px 0; border-top: 1px solid var(--sep); }
 .prospecting-source-row:first-child { border-top: 0; padding-top: 0; }
 .prospecting-source-main { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; min-width: 0; }
 .prospecting-source-main p { margin: 0; font-size: 12.5px; color: var(--ink-2); line-height: 1.5; overflow-wrap: anywhere; }
-
 .prospecting-history-row { display: flex; align-items: center; gap: 10px; padding: 6px 0; border-top: 1px solid var(--sep); font-size: 12px; }
 .prospecting-history-row:first-child { border-top: 0; padding-top: 0; }
-
-.prospecting-form-foot select { width: min(260px, 100%); height: 32px; padding: 0 8px; font-size: 12.5px; }
-.prospecting-form-foot .primary { margin-left: auto; }
 .prospecting-market-table td { overflow-wrap: anywhere; }
-.prospecting-market-table :is(th,td):is(:nth-child(3),:nth-child(4)) {
-  text-align: right; font-variant-numeric: tabular-nums;
-}
+.prospecting-market-table :is(th, td):is(:nth-child(3), :nth-child(4)) { text-align: right; font-variant-numeric: tabular-nums; }
 
-/* ===== U05 找潜客、7 互斥分桶与受控 Maps 抽屉 ===== */
+/* U05 找潜客、7 桶与受控 Maps 抽屉（Scheme A 选中态） */
 .prospecting-leads-shell { display: flex; flex-direction: column; width: 100%; min-width: 0; }
-.prospecting-batch-builder {
-  padding: 12px 16px; border-bottom: 1px solid var(--sep); background: var(--bg);
-  display: flex; flex-direction: column; gap: 10px;
-}
+.prospecting-batch-builder { padding: 12px 16px; border-bottom: 1px solid var(--sep); background: var(--bg); display: flex; flex-direction: column; gap: 10px; }
 .prospecting-builder-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.prospecting-mode-seg {
-  display: inline-flex; align-items: center; flex-wrap: wrap; gap: 2px; padding: 2px;
-  border: 1px solid var(--sep); border-radius: var(--r-sm); background: var(--surface-2);
-}
+.prospecting-mode-seg { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 0; padding: 0; border-radius: var(--r-sm); background: var(--surface); }
 .prospecting-mode-btn {
-  height: 26px; padding: 0 10px; border: 0; border-radius: 4px; background: transparent;
-  color: var(--ink-2); font-size: 12px; font-weight: 500; white-space: nowrap; cursor: pointer;
+  height: 30px; padding: 0 10px; border: 1px solid var(--sep-strong); margin-left: -1px; border-radius: 0;
+  background: var(--surface); color: var(--ink-2); font-size: 12px; font-weight: 500; white-space: nowrap; cursor: pointer; position: relative;
 }
-.prospecting-mode-btn:hover { color: var(--ink); background: var(--fill); }
-.prospecting-mode-btn.is-active { background: var(--surface); color: var(--ink); font-weight: 600; }
-
+.prospecting-mode-btn:first-child { margin-left: 0; border-radius: var(--r-sm) 0 0 var(--r-sm); }
+.prospecting-mode-btn:last-child { border-radius: 0 var(--r-sm) var(--r-sm) 0; }
+.prospecting-mode-btn:hover { color: var(--ink); background: var(--surface-hover); }
+.prospecting-mode-btn.is-active { background: var(--surface); color: var(--brand); border-color: var(--brand); font-weight: 600; z-index: 1; }
 .prospecting-batch-form { display: flex; flex-direction: column; gap: 8px; }
 .prospecting-batch-input-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .prospecting-query-input { flex: 1 1 260px; min-width: 0; height: 34px; padding: 0 10px; font-size: 13px; }
 .prospecting-urls-box { max-width: 720px; }
 .prospecting-urls-box textarea { width: 100%; padding: 7px 10px; font-size: 12.5px; resize: vertical; }
-
-.prospecting-batch-strip {
-  padding: 9px 16px; border-bottom: 1px solid var(--sep); background: var(--surface);
-  display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
-}
+.prospecting-batch-strip { padding: 9px 16px; border-bottom: 1px solid var(--sep); background: var(--surface); display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
 .prospecting-batch-select-wrap { display: inline-flex; align-items: center; gap: 8px; min-width: 0; flex: 1 1 260px; }
 .prospecting-batch-select-wrap label { font-size: 12px; font-weight: 600; color: var(--muted); white-space: nowrap; }
 .prospecting-batch-select-wrap select { flex: 1 1 220px; min-width: 0; max-width: 480px; height: 30px; padding: 0 8px; font-size: 12.5px; }
 .prospecting-batch-actions { display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-
-.prospecting-reconcile-bar {
-  padding: 9px 16px; border-bottom: 1px solid var(--sep); background: var(--bg);
-  display: flex; flex-direction: column; gap: 7px;
-}
+.prospecting-reconcile-bar { padding: 9px 16px; border-bottom: 1px solid var(--sep); background: var(--bg); display: flex; flex-direction: column; gap: 7px; }
 .prospecting-bucket-row { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
 .prospecting-bucket-btn {
   height: 28px; padding: 0 9px; border-radius: var(--r-sm); border: 1px solid var(--sep);
@@ -219,24 +441,19 @@
 .prospecting-bucket-btn strong { color: var(--ink); font-weight: 650; }
 .prospecting-bucket-btn:hover { background: var(--fill); color: var(--ink); }
 .prospecting-bucket-btn.is-total { background: var(--surface-2); font-weight: 600; }
-.prospecting-bucket-btn.is-active { border-color: var(--nav-active-border); background: var(--nav-active-surface); color: var(--nav-active-ink); }
-.prospecting-bucket-btn.is-active strong { color: var(--nav-active-ink); }
+.prospecting-bucket-btn.is-active { border-color: var(--brand); background: var(--brand-soft); color: var(--brand-hover); font-weight: 600; }
+.prospecting-bucket-btn.is-active strong { color: var(--brand-hover); }
 .prospecting-expand-btn { color: var(--ink-2); }
 .prospecting-equation-line { font-size: 12px; color: var(--ink-2); display: flex; align-items: center; flex-wrap: wrap; gap: 4px; }
-
 .prospecting-leads-workspace { display: flex; align-items: stretch; min-height: 320px; min-width: 0; width: 100%; }
 .prospecting-leads-main { flex: 1 1 auto; min-width: 0; overflow: hidden; }
 .prospecting-table-wrap { width: 100%; overflow-x: auto; }
 .prospecting-table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
-.prospecting-table th {
-  text-align: left; font-size: 11.5px; font-weight: 600; color: var(--muted);
-  padding: 8px 12px; border-bottom: 1px solid var(--sep); background: var(--surface-2); white-space: nowrap;
-}
+.prospecting-table th { text-align: left; font-size: 11.5px; font-weight: 600; color: var(--muted); padding: 8px 12px; border-bottom: 1px solid var(--sep); background: var(--surface-2); white-space: nowrap; }
 .prospecting-table td { padding: 10px 12px; border-bottom: 1px solid var(--sep); vertical-align: top; color: var(--ink); }
 .prospecting-table tbody tr:last-child td { border-bottom: 0; }
 .prospecting-table tbody tr:hover td { background: var(--fill); }
-.prospecting-table tbody tr.is-selected td { background: var(--nav-active-surface); }
-
+.prospecting-table tbody tr.is-selected td { background: var(--brand-soft); }
 .prospecting-cell-company { display: flex; flex-direction: column; gap: 2px; min-width: 140px; }
 .prospecting-cell-company strong { font-size: 13px; color: var(--ink); }
 .prospecting-cell-sub { font-size: 11.5px; color: var(--muted); overflow-wrap: anywhere; }
@@ -249,21 +466,11 @@
 .prospecting-col-actions { text-align: right; white-space: nowrap; }
 .prospecting-row-ops { display: inline-flex; align-items: center; justify-content: flex-end; gap: 4px; flex-wrap: wrap; }
 
-/* 受控 Google Maps 右侧单层抽屉 */
-.prospecting-maps-drawer {
-  width: 304px; flex: 0 0 304px; border-left: 1px solid var(--sep);
-  background: var(--surface); display: flex; flex-direction: column; min-width: 0;
-}
-.prospecting-drawer-head {
-  height: 44px; padding: 0 12px; border-bottom: 1px solid var(--sep);
-  display: flex; align-items: center; justify-content: space-between; gap: 8px;
-}
+.prospecting-maps-drawer { width: 304px; flex: 0 0 304px; border-left: 1px solid var(--sep); background: var(--surface); display: flex; flex-direction: column; min-width: 0; }
+.prospecting-drawer-head { height: 44px; padding: 0 12px; border-bottom: 1px solid var(--sep); display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .prospecting-drawer-title { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; font-weight: 650; color: var(--ink); }
-.prospecting-drawer-body { padding: 12px; display: flex; flex-direction: column; gap: 10px; overflow-y: auto; }
-.prospecting-drawer-policy {
-  margin: 0; padding: 7px 9px; border-radius: var(--r-sm); background: var(--surface-2);
-  color: var(--ink-2); font-size: 11.5px; line-height: 1.45;
-}
+.prospecting-drawer-body { padding: 12px; display: flex; flex-direction: column; gap: 10px; overflow-y: auto; overscroll-behavior: contain; }
+.prospecting-drawer-policy { margin: 0; padding: 7px 9px; border-radius: var(--r-sm); background: var(--surface-2); color: var(--ink-2); font-size: 11.5px; line-height: 1.45; }
 .prospecting-drawer-subject { display: flex; flex-direction: column; gap: 2px; padding-bottom: 8px; border-bottom: 1px solid var(--sep); }
 .prospecting-drawer-subject strong { font-size: 13px; color: var(--ink); }
 .prospecting-drawer-subject span { font-size: 11.5px; color: var(--muted); overflow-wrap: anywhere; }
@@ -271,7 +478,6 @@
 .prospecting-drawer-row-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
 .prospecting-drawer-body textarea { width: 100%; padding: 7px 9px; font-size: 12.5px; resize: vertical; }
 .prospecting-drawer-foot { display: flex; align-items: center; justify-content: flex-end; gap: 8px; padding-top: 6px; border-top: 1px solid var(--sep); }
-
 .prospecting-review-history { padding-top: 10px; border-top: 1px solid var(--sep); display: flex; flex-direction: column; gap: 8px; }
 .prospecting-review-history h4 { margin: 0; font-size: 12px; font-weight: 600; color: var(--muted); }
 .prospecting-review-history ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
@@ -280,208 +486,307 @@
 .prospecting-review-history-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
 .prospecting-review-history p { margin: 0; font-size: 12px; color: var(--ink-2); overflow-wrap: anywhere; }
 
-/* ===== U06 Chatwoot 三栏线索工作台（左 184px 分组筛选 | 中 288px 三段线索列 | 右弹性详情） ===== */
+/* U06 三栏搜客清单与背调 */
 .prospecting-dossier-shell { width: 100%; min-width: 0; container-type: inline-size; }
-.prospecting-cw-3pane {
-  display: grid; grid-template-columns: 184px 296px minmax(0, 1fr);
-  min-height: 560px; min-width: 0; background: var(--surface);
-}
-.prospecting-cw-sidebar {
-  border-right: 1px solid var(--sep); background: var(--side-bg);
-  display: flex; flex-direction: column; min-width: 0;
-}
+.prospecting-cw-3pane { display: grid; grid-template-columns: 184px 296px minmax(0, 1fr); min-height: 560px; min-width: 0; background: var(--surface); }
+.prospecting-cw-sidebar { border-right: 1px solid var(--sep); background: var(--side-bg); display: flex; flex-direction: column; min-width: 0; }
 .prospecting-cw-sidebar-top { padding: var(--sp-1); border-bottom: 1px solid var(--sep); }
-.prospecting-cw-discover-btn {
-  width: 100%; justify-content: center; gap: 6px;
-}
-.prospecting-cw-stage-nav {
-  padding: var(--sp-1); border-bottom: 1px solid var(--sep);
-  display: flex; flex-direction: column; gap: 2px;
-}
-.prospecting-cw-stage-item {
-  width: 100%; height: var(--ctrl-h); padding: 0 10px; border: 0; border-radius: var(--r-sm);
-  background: transparent; color: var(--ink-2); font-size: var(--fs-14); font-weight: 450;
-  display: flex; align-items: center; justify-content: space-between; gap: var(--sp-1); cursor: pointer;
-  white-space: nowrap;
-  transition: background-color var(--t-press) linear, color var(--t-press) linear;
-}
+.prospecting-cw-discover-btn { width: 100%; justify-content: center; gap: 6px; }
+.prospecting-cw-stage-nav { padding: var(--sp-1); border-bottom: 1px solid var(--sep); display: flex; flex-direction: column; gap: 2px; }
+.prospecting-cw-stage-item { width: 100%; height: var(--ctrl-h); padding: 0 10px; border: 0; border-radius: var(--r-sm); background: transparent; color: var(--ink-2); font-size: var(--fs-14); font-weight: 450; display: flex; align-items: center; justify-content: space-between; gap: var(--sp-1); cursor: pointer; white-space: nowrap; }
 .prospecting-cw-stage-item:hover { background: var(--fill); color: var(--ink); }
-.prospecting-cw-stage-item.is-active {
-  background: var(--nav-active-bg); color: var(--nav-active-ink); font-weight: 600;
-}
+.prospecting-cw-stage-item.is-active { background: var(--brand-soft); color: var(--brand-hover); font-weight: 600; }
 .prospecting-cw-stage-label { display: inline-flex; align-items: center; gap: var(--sp-1); min-width: 0; }
 .prospecting-cw-stage-count { font-size: var(--fs-12); color: var(--muted); text-align: right; }
-.prospecting-cw-stage-item.is-active .prospecting-cw-stage-count { color: var(--ink); font-weight: 600; }
-
-.prospecting-cw-filters {
-  padding: var(--sp-2) var(--sp-1); display: flex; flex-direction: column; gap: var(--sp-1); min-width: 0;
-}
-.prospecting-cw-filter-head {
-  display: flex; align-items: center; justify-content: space-between; padding: 0 4px;
-  font-size: var(--fs-12); font-weight: 600; color: var(--muted);
-}
+.prospecting-cw-stage-item.is-active .prospecting-cw-stage-count { color: var(--brand-hover); font-weight: 600; }
+.prospecting-cw-filters { padding: var(--sp-2) var(--sp-1); display: flex; flex-direction: column; gap: var(--sp-1); min-width: 0; }
+.prospecting-cw-filter-head { display: flex; align-items: center; justify-content: space-between; padding: 0 4px; font-size: var(--fs-12); font-weight: 600; color: var(--muted); }
 .prospecting-cw-quick-toggles { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
-.prospecting-cw-toggle-btn {
-  height: var(--ctrl-h); padding: 0 8px; border: 1px solid var(--sep); border-radius: var(--r-sm);
-  background: var(--surface); color: var(--ink-2); font-size: var(--fs-12); font-weight: 500;
-  display: inline-flex; align-items: center; justify-content: center; gap: 4px; cursor: pointer;
-}
+.prospecting-cw-toggle-btn { height: var(--ctrl-h); padding: 0 8px; border: 1px solid var(--sep); border-radius: var(--r-sm); background: var(--surface); color: var(--ink-2); font-size: var(--fs-12); font-weight: 500; display: inline-flex; align-items: center; justify-content: center; gap: 4px; cursor: pointer; }
 .prospecting-cw-toggle-btn:hover { background: var(--surface-hover); color: var(--ink); border-color: var(--sep-strong); }
-.prospecting-cw-toggle-btn.is-active {
-  border-color: var(--brand); background: var(--brand-soft); color: var(--brand);
-}
+.prospecting-cw-toggle-btn.is-active { border-color: var(--brand); background: var(--brand-soft); color: var(--brand-hover); font-weight: 600; }
 .prospecting-cw-select-field { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
 .prospecting-cw-select-field span { font-size: var(--fs-12); color: var(--muted); padding: 0 2px; }
 .prospecting-cw-select-field select { height: var(--ctrl-h); width: 100%; font-size: var(--fs-12); padding: 0 8px; }
-
-.prospecting-dossier-queue {
-  border-right: 1px solid var(--sep); background: var(--surface);
-  display: flex; flex-direction: column; min-width: 0; max-height: min(80vh, 960px);
-}
-.prospecting-cw-list-search {
-  height: var(--head-h); padding: 0 12px; border-bottom: 1px solid var(--sep);
-  display: flex; align-items: center; gap: var(--sp-1); flex-shrink: 0;
-}
-.prospecting-cw-search-box {
-  flex: 1 1 auto; min-width: 0; height: var(--ctrl-h); padding: 0 10px;
-  border: 1px solid var(--sep-strong); border-radius: var(--r-sm); background: var(--surface);
-  display: flex; align-items: center; gap: 6px; color: var(--muted);
-}
+.prospecting-dossier-queue { border-right: 1px solid var(--sep); background: var(--surface); display: flex; flex-direction: column; min-width: 0; max-height: min(80vh, 960px); }
+.prospecting-cw-list-search { height: var(--head-h); padding: 0 12px; border-bottom: 1px solid var(--sep); display: flex; align-items: center; gap: var(--sp-1); flex-shrink: 0; }
+.prospecting-cw-search-box { flex: 1 1 auto; min-width: 0; height: var(--ctrl-h); padding: 0 10px; border: 1px solid var(--sep-strong); border-radius: var(--r-sm); background: var(--surface); display: flex; align-items: center; gap: 6px; color: var(--muted); }
 .prospecting-cw-search-box:focus-within { border-color: var(--brand); box-shadow: 0 0 0 3px var(--brand-ring); }
-.prospecting-cw-search-box input {
-  flex: 1 1 auto; min-width: 0; border: 0; background: transparent; color: var(--ink);
-  font-size: var(--fs-12); outline: none; padding: 0; height: 100%; box-shadow: none;
-}
-.prospecting-cw-search-box input:focus { border: 0; box-shadow: none; outline: none; }
-.prospecting-cw-list-bar {
-  height: 36px; padding: 0 12px; border-bottom: 1px solid var(--sep); background: var(--bg);
-  display: flex; align-items: center; justify-content: space-between; gap: var(--sp-1); flex-shrink: 0;
-}
-.prospecting-cw-check-all {
-  display: inline-flex; align-items: center; gap: var(--sp-1); font-size: var(--fs-12); color: var(--muted); cursor: pointer;
-}
-.prospecting-cw-check-all input, .prospecting-cw-row-check {
-  width: 15px; height: 15px; margin: 0; accent-color: var(--brand); cursor: pointer; flex-shrink: 0;
-}
+.prospecting-cw-search-box input { flex: 1 1 auto; min-width: 0; border: 0; background: transparent; color: var(--ink); font-size: var(--fs-12); outline: none; padding: 0; height: 100%; box-shadow: none; }
+.prospecting-cw-list-bar { min-height: 36px; padding: 4px 12px; border-bottom: 1px solid var(--sep); background: var(--bg); display: flex; align-items: center; justify-content: space-between; gap: var(--sp-1); flex-wrap: wrap; flex-shrink: 0; }
+.prospecting-cw-check-all { display: inline-flex; align-items: center; gap: var(--sp-1); font-size: var(--fs-12); color: var(--muted); cursor: pointer; }
+.prospecting-cw-check-all input, .prospecting-cw-row-check { width: 15px; height: 15px; margin: 0; accent-color: var(--brand); cursor: pointer; flex-shrink: 0; }
 .prospecting-cw-list-scroll { overflow-y: auto; flex: 1 1 auto; overscroll-behavior: contain; }
 .prospecting-cw-lead-list { list-style: none; margin: 0; padding: 0; }
-.prospecting-cw-lead-row {
-  display: flex; align-items: center; gap: var(--sp-1); padding: 0 12px;
-  border-bottom: 1px solid var(--sep); background: var(--surface);
-  transition: background-color var(--t-press) linear;
-}
+.prospecting-cw-lead-row { display: flex; align-items: center; gap: var(--sp-1); padding: 0 12px; border-bottom: 1px solid var(--sep); background: var(--surface); }
 .prospecting-cw-lead-row:hover { background: var(--surface-hover); }
 .prospecting-cw-lead-row.is-active { background: var(--nav-active-bg); }
 .prospecting-cw-lead-row.is-picked { background: var(--brand-soft); }
-.prospecting-cw-row-btn {
-  flex: 1 1 auto; min-width: 0; border: 0; background: transparent; padding: 12px 0;
-  text-align: left; display: grid; grid-template-columns: auto minmax(0, 1fr) auto;
-  align-items: center; gap: 10px; cursor: pointer;
-}
+.prospecting-cw-row-btn { flex: 1 1 auto; min-width: 0; border: 0; background: transparent; padding: 12px 0; text-align: left; display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 10px; cursor: pointer; }
 .prospecting-cw-row-left { display: flex; align-items: center; gap: var(--sp-1); flex-shrink: 0; }
-.prospecting-cw-avatar {
-  width: 28px; height: 28px; border-radius: var(--r-md); flex: 0 0 28px;
-  border: 1px solid var(--sep); background: var(--surface-2); color: var(--ink-2);
-  font-size: var(--fs-12); font-weight: 600; display: inline-flex; align-items: center; justify-content: center;
-}
+.prospecting-cw-avatar { width: 28px; height: 28px; border-radius: var(--r-md); flex: 0 0 28px; border: 1px solid var(--sep); background: var(--surface-2); color: var(--ink-2); font-size: var(--fs-12); font-weight: 600; display: inline-flex; align-items: center; justify-content: center; }
 .prospecting-cw-lead-row.is-active .prospecting-cw-avatar { border-color: var(--sep-strong); color: var(--ink); }
 .prospecting-cw-row-body { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
-.prospecting-cw-row-name {
-  font-size: var(--fs-14); font-weight: 600; color: var(--ink);
-  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-}
+.prospecting-cw-row-name { font-size: var(--fs-14); font-weight: 600; color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .prospecting-cw-match-dot { width: 6px; height: 6px; border-radius: 50%; flex-shrink: 0; background: var(--muted); }
 .prospecting-cw-match-dot.is-ok { background: var(--ok); }
 .prospecting-cw-match-dot.is-warn { background: var(--warn); }
 .prospecting-cw-match-dot.is-danger { background: var(--danger); }
-.prospecting-cw-row-sub {
-  font-size: var(--fs-12); color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-}
-.prospecting-cw-row-right {
-  display: flex; flex-direction: column; align-items: flex-end; gap: 4px; flex-shrink: 0;
-}
+.prospecting-cw-row-sub { font-size: var(--fs-12); color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.prospecting-cw-row-right { display: flex; flex-direction: column; align-items: flex-end; gap: 4px; flex-shrink: 0; }
 .prospecting-cw-row-channels { display: inline-flex; align-items: center; gap: 6px; }
-.prospecting-cw-chan {
-  display: inline-flex; align-items: center; color: var(--sep-strong); flex-shrink: 0;
-}
+.prospecting-cw-chan { display: inline-flex; align-items: center; color: var(--sep-strong); flex-shrink: 0; }
 .prospecting-cw-chan.is-present { color: var(--ink-2); }
 .prospecting-cw-chan.is-dim { color: var(--sep-strong); }
 .prospecting-failed-drafts { margin: var(--sp-1) 12px; color: var(--warn); font-size: var(--fs-12); max-height: 160px; overflow: auto; }
-
-.prospecting-dossier-detail {
-  min-width: 0; background: var(--surface); overflow-wrap: anywhere;
-  max-height: min(80vh, 960px); overflow-y: auto; outline-offset: -2px;
-  display: flex; flex-direction: column;
-}
-.prospecting-cw-detail-empty {
-  flex: 1 1 auto; display: flex; align-items: center; justify-content: center; padding: var(--sp-4) var(--sp-3);
-}
-.prospecting-cw-detail-head {
-  position: sticky; top: 0; z-index: 2; min-height: var(--head-h); padding: var(--sp-1) var(--sp-3);
-  border-bottom: 1px solid var(--sep); background: var(--surface);
-  display: flex; align-items: center; justify-content: space-between; gap: var(--sp-2); flex-wrap: wrap;
-}
+.prospecting-dossier-detail { min-width: 0; background: var(--surface); overflow-wrap: anywhere; max-height: min(80vh, 960px); overflow-y: auto; outline-offset: -2px; display: flex; flex-direction: column; }
+.prospecting-cw-detail-empty { flex: 1 1 auto; display: flex; align-items: center; justify-content: center; padding: var(--sp-4) var(--sp-3); }
+.prospecting-cw-detail-head { position: sticky; top: 0; z-index: 2; min-height: var(--head-h); padding: var(--sp-1) var(--sp-3); border-bottom: 1px solid var(--sep); background: var(--surface); display: flex; align-items: center; justify-content: space-between; gap: var(--sp-2); flex-wrap: wrap; }
 .prospecting-cw-detail-title { display: flex; flex-direction: column; gap: 4px; min-width: 0; flex: 1 1 200px; }
 .prospecting-cw-head-ops { display: inline-flex; align-items: center; gap: var(--sp-1); flex-shrink: 0; flex-wrap: wrap; }
-.prospecting-cw-contact-section {
-  border-bottom: 1px solid var(--sep); display: flex; flex-direction: column;
-}
-.prospecting-cw-contact-grid {
-  display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));
-}
-.prospecting-cw-contact-item {
-  padding: var(--sp-2) var(--sp-3); border-bottom: 1px solid var(--sep); border-right: 1px solid var(--sep);
-  display: flex; flex-direction: column; gap: 4px; min-width: 0;
-}
+.prospecting-cw-contact-section { border-bottom: 1px solid var(--sep); display: flex; flex-direction: column; }
+.prospecting-cw-contact-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.prospecting-cw-contact-item { padding: var(--sp-2) var(--sp-3); border-bottom: 1px solid var(--sep); border-right: 1px solid var(--sep); display: flex; flex-direction: column; gap: 4px; min-width: 0; }
 .prospecting-cw-contact-item:nth-child(2n) { border-right: 0; }
 .prospecting-cw-contact-item.is-wide { grid-column: span 2; border-right: 0; }
-.prospecting-cw-contact-k {
-  display: inline-flex; align-items: center; gap: 6px;
-  font-size: var(--fs-12); font-weight: 500; color: var(--muted);
-}
-.prospecting-cw-contact-v {
-  display: flex; align-items: center; flex-wrap: wrap; gap: var(--sp-1);
-  font-size: var(--fs-14); color: var(--ink); min-width: 0; overflow-wrap: anywhere;
-}
+.prospecting-cw-contact-k { display: inline-flex; align-items: center; gap: 6px; font-size: var(--fs-12); font-weight: 500; color: var(--muted); }
+.prospecting-cw-contact-v { display: flex; align-items: center; flex-wrap: wrap; gap: var(--sp-1); font-size: var(--fs-14); color: var(--ink); min-width: 0; overflow-wrap: anywhere; }
 .prospecting-cw-tel-link { color: var(--ink); text-decoration: none; }
 .prospecting-cw-tel-link:hover { color: var(--brand); text-decoration: underline; }
-.prospecting-cw-copy-btn {
-  border: 0; background: transparent; color: var(--muted); padding: 2px; border-radius: var(--r-sm);
-  display: inline-flex; align-items: center; cursor: pointer;
-}
+.prospecting-cw-copy-btn { border: 0; background: transparent; color: var(--muted); padding: 2px; border-radius: var(--r-sm); display: inline-flex; align-items: center; cursor: pointer; }
 .prospecting-cw-copy-btn:hover { background: var(--fill); color: var(--ink); }
-.prospecting-cw-summary-block, .prospecting-cw-notes-block {
-  padding: var(--sp-2) var(--sp-3); border-top: 1px solid var(--sep);
-  display: flex; flex-direction: column; gap: var(--sp-1);
+.prospecting-cw-summary-block, .prospecting-cw-notes-block { padding: var(--sp-2) var(--sp-3); border-top: 1px solid var(--sep); display: flex; flex-direction: column; gap: var(--sp-1); }
+.prospecting-cw-notes-block textarea { width: 100%; padding: var(--sp-1) 10px; font-size: var(--fs-14); resize: vertical; }
+.prospecting-cw-hit-contacts { display: flex; flex-wrap: wrap; gap: var(--sp-1); margin-top: 4px; }
+.prospecting-cw-hit-contact { display: inline-flex; align-items: center; gap: 4px; font-size: var(--fs-12); color: var(--ink-2); }
+.prospecting-eligibility-note { margin: 0; font-size: var(--fs-12); color: var(--warn); line-height: 1.45; }
+.prospecting-dim-matrix { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); border-bottom: 1px solid var(--sep); background: var(--surface); }
+.prospecting-dim-cell { border: 0; border-right: 1px solid var(--sep); background: transparent; padding: var(--sp-2) var(--sp-3); text-align: left; display: flex; flex-direction: column; gap: 6px; cursor: pointer; min-width: 0; }
+.prospecting-dim-cell:last-child { border-right: 0; }
+.prospecting-dim-cell:hover { background: var(--surface-hover); }
+.prospecting-dim-cell.is-focus { background: var(--brand-soft); }
+.prospecting-dim-top { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 6px; width: 100%; }
+.prospecting-dim-k { font-size: var(--fs-12); font-weight: 500; color: var(--muted); }
+.prospecting-dim-basis { font-size: var(--fs-12); color: var(--ink-2); line-height: 1.4; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.prospecting-dossier-inline-form { padding: 14px 18px; border-bottom: 1px solid var(--sep); background: var(--bg); }
+.prospecting-dossier-inline-form form { display: flex; flex-direction: column; gap: 10px; }
+.prospecting-dossier-inline-form h4 { margin: 0; font-size: 13px; font-weight: 600; color: var(--ink); }
+.prospecting-dossier-inline-form textarea { width: 100%; padding: 7px 10px; font-size: 12.5px; resize: vertical; }
+.prospecting-ev-form-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
+.prospecting-inline-form-foot { display: flex; align-items: center; justify-content: flex-end; gap: 8px; }
+.prospecting-ev-head-left { display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.prospecting-ev-filters { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; }
+.prospecting-ev-filter-btn { height: 26px; padding: 0 8px; border: 1px solid var(--sep); border-radius: var(--r-sm); background: var(--surface); color: var(--ink-2); font-size: 11.5px; font-weight: 500; cursor: pointer; white-space: nowrap; }
+.prospecting-ev-filter-btn:hover { background: var(--fill); color: var(--ink); }
+.prospecting-ev-filter-btn.is-active { border-color: var(--brand); background: var(--brand-soft); color: var(--brand-hover); font-weight: 600; }
+.prospecting-ev-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
+.prospecting-ev-row { padding: 12px 0; border-top: 1px solid var(--sep); display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.prospecting-ev-row:first-child { border-top: 0; padding-top: 4px; }
+.prospecting-ev-row.is-revoked { opacity: 0.68; }
+.prospecting-ev-row.is-revoked .prospecting-ev-excerpt { text-decoration: line-through; color: var(--muted); }
+.prospecting-ev-main { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 6px; }
+.prospecting-ev-tags { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+.prospecting-ev-excerpt { margin: 0; font-size: 13px; color: var(--ink); line-height: 1.5; overflow-wrap: anywhere; }
+.prospecting-ev-meta { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; font-size: 11.5px; color: var(--muted); }
+.prospecting-ev-meta .prospecting-ext-link { white-space: normal; overflow-wrap: anywhere; }
+.prospecting-ev-ops { flex: 0 0 auto; display: inline-flex; align-items: center; gap: 6px; }
+.prospecting-revoke-inline { margin-top: 4px; padding-top: 8px; border-top: 1px solid var(--sep); display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.prospecting-revoke-inline input { flex: 1 1 220px; min-width: 0; height: 30px; padding: 0 9px; font-size: 12px; }
+
+/* 转入 CRM Modal */
+.modal.prospecting-crm-modal { width: 620px; max-height: min(740px, 80vh); padding: 20px 22px; display: flex; flex-direction: column; overflow: hidden; }
+.modal.prospecting-crm-modal .modal-heading { margin-bottom: 14px; flex: 0 0 auto; }
+.prospecting-crm-modal-body { display: flex; flex-direction: column; gap: 10px; min-width: 0; min-height: 0; overflow-y: auto; flex: 1 1 auto; }
+.prospecting-crm-mode-bar { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; padding-bottom: 10px; border-bottom: 1px solid var(--sep); }
+.prospecting-crm-mode-lead { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-width: 0; }
+.prospecting-crm-alert { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; padding: 9px 12px; border-radius: var(--r-sm); font-size: 12.5px; }
+.prospecting-crm-alert.is-danger { background: var(--danger-soft); color: var(--danger); }
+.prospecting-crm-alert.is-warn { background: var(--warn-soft); color: var(--warn); }
+.prospecting-crm-diff-list { display: flex; flex-direction: column; }
+.prospecting-crm-section { padding: 12px 0; border-top: 1px solid var(--sep); display: flex; flex-direction: column; gap: 8px; }
+.prospecting-crm-section:first-child { border-top: 0; padding-top: 2px; }
+.prospecting-crm-section-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 12.5px; }
+.prospecting-crm-candidates { display: flex; flex-direction: column; gap: 6px; }
+.prospecting-crm-candidate { display: flex; align-items: center; gap: 10px; padding: 8px 10px; border: 1px solid var(--sep); border-radius: var(--r-sm); cursor: pointer; background: var(--surface); }
+.prospecting-crm-candidate:hover { background: var(--fill); }
+.prospecting-crm-candidate.is-selected { border-color: var(--brand); background: var(--brand-soft); }
+.prospecting-crm-candidate-info { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.prospecting-crm-candidate-info strong { font-size: 13px; color: var(--ink); }
+.prospecting-crm-candidate-info span { font-size: 11.5px; color: var(--muted); overflow-wrap: anywhere; }
+.prospecting-crm-rows { display: flex; flex-direction: column; gap: 8px; }
+.prospecting-crm-row { padding-top: 8px; border-top: 1px solid var(--sep); display: flex; flex-direction: column; gap: 8px; }
+.prospecting-crm-row:first-child { border-top: 0; padding-top: 0; }
+.prospecting-crm-row-top { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.prospecting-crm-field-name { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 12.5px; }
+.prospecting-crm-val { font-size: 12.5px; color: var(--ink); white-space: pre-wrap; overflow-wrap: anywhere; }
+.prospecting-crm-compare { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 12.5px; }
+.prospecting-crm-before { color: var(--muted); }
+.prospecting-crm-after { color: var(--ink); font-weight: 500; white-space: pre-wrap; overflow-wrap: anywhere; }
+.prospecting-crm-conflict-box { display: flex; flex-direction: column; gap: 8px; padding: 8px 10px; border-radius: var(--r-sm); background: var(--bg); }
+.prospecting-crm-compare-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.prospecting-crm-compare-col { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.prospecting-crm-compare-k { font-size: 11px; font-weight: 600; color: var(--muted); }
+.prospecting-crm-compare-v { font-size: 12.5px; color: var(--ink); white-space: pre-wrap; overflow-wrap: anywhere; }
+.prospecting-crm-choices { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; }
+.prospecting-crm-choice { display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; color: var(--ink); cursor: pointer; }
+.prospecting-crm-modal-foot { margin-top: 16px; padding-top: 14px; justify-content: space-between; align-items: center; flex-wrap: wrap; }
+.prospecting-crm-foot-hint { min-width: 0; }
+.prospecting-crm-foot-btns { display: inline-flex; align-items: center; gap: 8px; margin-left: auto; }
+
+/* U07 首封开发信 */
+.prospecting-outreach-shell { display: flex; flex-direction: column; width: 100%; min-width: 0; }
+.prospecting-outreach-layout { display: grid; grid-template-columns: 236px minmax(0, 1fr); min-height: 500px; min-width: 0; }
+.prospecting-outreach-queue { border-right: 1px solid var(--sep); background: var(--bg); display: flex; flex-direction: column; min-width: 0; }
+.prospecting-queue-head-ops { display: inline-flex; align-items: center; gap: 6px; }
+.prospecting-outreach-workspace { display: flex; align-items: stretch; min-width: 0; width: 100%; }
+.prospecting-outreach-main { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; background: var(--surface); }
+.prospecting-outreach-bar { padding: 10px 16px; border-bottom: 1px solid var(--sep); background: var(--bg); display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.prospecting-outreach-bar-left { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-width: 0; }
+.prospecting-outreach-bar-left h2 { margin: 0; font-size: 14.5px; font-weight: 650; text-wrap: balance; }
+.prospecting-outreach-bar-right { display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.prospecting-mailbox-pill { display: inline-flex; align-items: center; gap: 6px; padding: 3px 8px; border: 1px solid var(--sep-strong); border-radius: var(--r-sm); background: var(--surface); font-size: 11.5px; color: var(--ink-2); max-width: 100%; }
+.prospecting-mailbox-pill.is-warn { border-color: var(--warn); color: var(--warn); background: var(--warn-soft); }
+.prospecting-batch-send-bar { padding: 8px 12px; border-bottom: 1px solid var(--sep); background: var(--surface-2); display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.prospecting-batch-check { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--ink-2); cursor: pointer; }
+.prospecting-queue-item-row { display: flex; align-items: stretch; border-bottom: 1px solid var(--sep); min-width: 0; }
+.prospecting-queue-item-row .prospecting-report-item { flex: 1 1 auto; border-bottom: 0; }
+.prospecting-queue-checkbox { margin: 12px 0 12px 10px; flex-shrink: 0; align-self: flex-start; cursor: pointer; }
+.prospecting-batch-summary-body { display: flex; flex-direction: column; gap: 6px; min-width: 0; flex: 1 1 auto; }
+.prospecting-batch-fail-list { margin: 0; padding-left: 16px; display: flex; flex-direction: column; gap: 2px; font-size: 12px; color: var(--ink-2); }
+.prospecting-receipt-strip { padding: 10px 16px; border-bottom: 1px solid var(--sep); background: var(--ok-soft); color: var(--ok); display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.prospecting-receipt-main { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.prospecting-receipt-ids { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; font-size: 11.5px; color: var(--ink-2); overflow-wrap: anywhere; }
+.prospecting-outreach-fields { padding: 12px 16px; border-bottom: 1px solid var(--sep); display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+.prospecting-editor-grid { display: grid; grid-template-columns: minmax(0, 1fr); flex: 1 1 auto; min-width: 0; }
+.prospecting-editor-grid.is-split { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.prospecting-editor-pane { padding: 12px 16px; display: flex; flex-direction: column; gap: 10px; min-width: 0; border-right: 1px solid var(--sep); }
+.prospecting-editor-pane:last-child { border-right: 0; }
+.prospecting-editor-pane.is-model { background: var(--bg); }
+.prospecting-pane-label { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 12px; font-weight: 600; color: var(--muted); }
+.prospecting-pane-label-ops { display: inline-flex; align-items: center; gap: 8px; }
+.prospecting-model-subject { font-size: 12.5px; color: var(--ink); padding-bottom: 8px; border-bottom: 1px solid var(--sep); overflow-wrap: anywhere; }
+.prospecting-model-body { font-size: 13px; line-height: 1.6; color: var(--ink-2); white-space: pre-wrap; overflow-wrap: anywhere; }
+.prospecting-body-field textarea { width: 100%; min-height: 200px; padding: 9px 10px; font-size: 13px; line-height: 1.6; resize: vertical; }
+.prospecting-inline-diff { padding: 10px 12px; border: 1px solid var(--sep); border-radius: var(--r-sm); background: var(--bg); display: flex; flex-direction: column; gap: 6px; font-size: 12.5px; line-height: 1.55; }
+.prospecting-inline-diff-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; font-size: 11.5px; font-weight: 600; color: var(--muted); }
+.prospecting-inline-diff-subject { color: var(--ink); overflow-wrap: anywhere; }
+.prospecting-inline-diff-body { color: var(--ink-2); white-space: pre-wrap; overflow-wrap: anywhere; }
+.prospecting-diff-del { background: var(--danger-soft); color: var(--danger); text-decoration: line-through; padding: 0 2px; border-radius: 2px; }
+.prospecting-diff-add { background: var(--ok-soft); color: var(--ok); text-decoration: none; padding: 0 2px; border-radius: 2px; }
+.prospecting-gate-col { width: 276px; flex: 0 0 276px; border-left: 1px solid var(--sep); background: var(--bg); display: flex; flex-direction: column; min-width: 0; }
+.prospecting-gate-ratio { font-size: 12px; font-weight: 650; }
+.prospecting-gate-ratio.is-ok { color: var(--ok); }
+.prospecting-gate-ratio.is-danger { color: var(--danger); }
+.prospecting-gate-scroll { overflow-y: auto; overscroll-behavior: contain; flex: 1 1 auto; display: flex; flex-direction: column; }
+.prospecting-gate-topstrip { border-bottom: 1px solid var(--sep); background: var(--bg); display: flex; flex-direction: column; }
+.prospecting-gate-topstrip-head { padding: 8px 16px; display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.prospecting-gate-topstrip-summary { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 12px; color: var(--ink); }
+.prospecting-gate-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
+.prospecting-gate-list.is-compact { border-top: 1px solid var(--sep); background: var(--surface); }
+.prospecting-gate-item { padding: 9px 12px; border-bottom: 1px solid var(--sep); display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
+.prospecting-gate-item-body { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.prospecting-gate-item-body strong { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; font-weight: 600; color: var(--ink); }
+.prospecting-gate-item-body strong.is-blocked { color: var(--danger); }
+.prospecting-gate-item-body span { font-size: 11.5px; color: var(--ink-2); line-height: 1.4; overflow-wrap: anywhere; }
+.prospecting-gate-note { margin: 0; padding: 10px 12px; border-bottom: 1px solid var(--sep); background: var(--warn-soft); color: var(--warn); font-size: 11.5px; line-height: 1.45; }
+.prospecting-gate-policy { margin: 0; padding: 10px 12px; font-size: 11.5px; color: var(--muted); line-height: 1.5; }
+.prospecting-outreach-foot { padding: 10px 16px; border-top: 1px solid var(--sep); background: var(--surface); display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.prospecting-outreach-foot-secondary { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; min-width: 0; }
+.prospecting-outreach-foot-primary { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-left: auto; }
+.prospecting-copy-status { font-size: 12px; color: var(--ok); font-weight: 500; }
+
+/* U08 线索跟进与触达分析 */
+.prospecting-followups-shell { display: flex; flex-direction: column; width: 100%; min-width: 0; }
+.prospecting-analytics-grid { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); border-bottom: 1px solid var(--sep); background: var(--surface); }
+.prospecting-analytics-cell { padding: 16px; border-right: 1px solid var(--sep); display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.prospecting-analytics-cell:last-child { border-right: 0; }
+.prospecting-analytics-label { font-size: 12px; color: var(--muted); }
+.prospecting-analytics-value { font-size: 22px; font-weight: 650; line-height: 1.2; color: var(--ink); letter-spacing: -0.02em; }
+.prospecting-analytics-value.is-ok { color: var(--ok); }
+.prospecting-analytics-value.is-danger { color: var(--danger); }
+.prospecting-analytics-sub { font-size: 11.5px; color: var(--muted); }
+.prospecting-funnel-wrap { padding: 12px 16px; border-bottom: 1px solid var(--sep); background: var(--surface); display: flex; flex-direction: column; gap: 8px; }
+.prospecting-funnel-track { height: 8px; border-radius: 4px; background: var(--surface-2); overflow: hidden; display: flex; }
+.prospecting-funnel-seg { height: 100%; min-width: 4px; }
+.prospecting-funnel-seg.is-replied { background: var(--ok); }
+.prospecting-funnel-seg.is-pending { background: var(--brand); }
+.prospecting-funnel-seg.is-bounced { background: var(--danger); }
+.prospecting-funnel-legend { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; font-size: 12px; color: var(--ink-2); }
+.prospecting-legend-item { display: inline-flex; align-items: center; gap: 6px; }
+.prospecting-legend-item::before { content: ""; width: 8px; height: 8px; border-radius: 2px; flex-shrink: 0; }
+.prospecting-legend-item.is-replied::before { background: var(--ok); }
+.prospecting-legend-item.is-pending::before { background: var(--brand); }
+.prospecting-legend-item.is-bounced::before { background: var(--danger); }
+.prospecting-analytics-lists { display: flex; flex-direction: column; min-width: 0; }
+.prospecting-analytics-list-bar { padding: 8px 16px; border-bottom: 1px solid var(--sep); background: var(--bg); }
+.prospecting-followups-bar { padding: 10px 16px; border-bottom: 1px solid var(--sep); background: var(--bg); display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.prospecting-followups-bar-actions { display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.prospecting-followups-section { display: flex; flex-direction: column; min-width: 0; border-bottom: 1px solid var(--sep); }
+.prospecting-followups-section:last-child { border-bottom: 0; }
+.prospecting-section-strip { padding: 9px 16px; border-bottom: 1px solid var(--sep); background: var(--bg); display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.prospecting-section-strip-title { display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.prospecting-section-strip-title h2 { margin: 0; font-size: 13px; font-weight: 650; text-wrap: balance; }
+.prospecting-followup-company-row { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.prospecting-due-cell { white-space: nowrap; font-weight: 500; }
+.prospecting-log-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
+.prospecting-log-row { padding: 10px 16px; border-top: 1px solid var(--sep); display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.prospecting-log-row:first-child { border-top: 0; }
+.prospecting-log-main { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.prospecting-log-top { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 12.5px; }
+.prospecting-log-note { margin: 0; font-size: 12px; color: var(--ink-2); line-height: 1.45; overflow-wrap: anywhere; }
+.prospecting-log-time { font-size: 12px; color: var(--muted); white-space: nowrap; flex-shrink: 0; }
+.modal.prospecting-event-modal { width: 520px; max-height: min(680px, 84vh); padding: 20px 22px; display: flex; flex-direction: column; overflow: hidden; }
+.prospecting-event-form { display: flex; flex-direction: column; gap: 12px; overflow-y: auto; overscroll-behavior: contain; }
+.prospecting-event-form textarea { width: 100%; padding: 7px 10px; font-size: 12.5px; resize: vertical; }
+.prospecting-dnc-confirm-box { padding: 10px 12px; border-radius: var(--r-sm); background: var(--danger-soft); color: var(--danger); display: flex; flex-direction: column; gap: 8px; font-size: 12.5px; line-height: 1.5; }
+.prospecting-dnc-checkbox { display: flex; align-items: flex-start; gap: 8px; font-size: 12px; font-weight: 600; color: var(--ink); cursor: pointer; }
+.prospecting-dnc-checkbox input { margin-top: 2px; flex-shrink: 0; }
+.prospecting-event-modal-foot { margin-top: 4px; padding-top: 12px; justify-content: flex-end; gap: 8px; }
+
+/* ===== 动效与降级 ===== */
+@keyframes prSweep { from { stroke-dashoffset: 100; } to { stroke-dashoffset: 0; } }
+@keyframes prMeter { from { stroke-dasharray: 0 100; } }
+@media (prefers-reduced-motion: no-preference) {
+  .pr-meter { animation: prMeter 0.7s var(--e-in) backwards; }
+  .pr-curve { animation: prSweep 0.7s ease-out backwards; }
 }
-.prospecting-cw-notes-block textarea {
-  width: 100%; padding: var(--sp-1) 10px; font-size: var(--fs-14); resize: vertical;
-}
-.prospecting-cw-hit-contacts {
-  display: flex; flex-wrap: wrap; gap: var(--sp-1); margin-top: 4px;
-}
-.prospecting-cw-hit-contact {
-  display: inline-flex; align-items: center; gap: 4px;
-  font-size: var(--fs-12); color: var(--ink-2);
+@media (prefers-reduced-motion: reduce) {
+  .prospecting-page *, .prospecting-page *::before, .prospecting-page *::after { animation: none !important; transition: none !important; }
 }
 
+/* ===== 容器查询响应式（320px–1920px 与 ≤1440px + 312px 全局 Bot 并发退让） ===== */
 @container (max-width: 1080px) {
+  .pr-business { grid-template-columns: minmax(0, 1.55fr) minmax(210px, 1fr); }
+  .pr-business > section:last-child { grid-column: 1 / -1; border-left: 0; border-top: 1px solid var(--sep); }
+  .pr-todos { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 20px; }
+  .pr-kpi { padding-inline: 12px; }
+  .pr-kpi-arrow { display: none; }
+  .pr-jobgrid { --pr-grid: minmax(140px, 1.6fr) 1fr 56px 64px 56px 78px; }
+  .pr-more-col { display: none; }
+  .pr-twocol { grid-template-columns: 1.2fr 1fr; }
+  .pr-nine-gates { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .prospecting-cw-3pane { grid-template-columns: 248px minmax(0, 1fr); }
-  .prospecting-cw-sidebar {
-    grid-column: span 2; border-right: 0; border-bottom: 1px solid var(--sep);
-    flex-direction: row; flex-wrap: wrap; align-items: center;
-  }
-  .prospecting-cw-sidebar-top { border-bottom: 0; padding: var(--sp-1); }
+  .prospecting-cw-sidebar { grid-column: span 2; border-right: 0; border-bottom: 1px solid var(--sep); flex-direction: row; flex-wrap: wrap; align-items: center; }
+  .prospecting-cw-sidebar-top { border-bottom: 0; }
   .prospecting-cw-discover-btn { width: auto; }
-  .prospecting-cw-stage-nav {
-    border-bottom: 0; flex-direction: row; flex-wrap: nowrap; overflow-x: auto; padding: var(--sp-1); gap: 4px; flex: 1 1 auto;
-  }
+  .prospecting-cw-stage-nav { border-bottom: 0; flex-direction: row; flex-wrap: nowrap; overflow-x: auto; gap: 4px; flex: 1 1 auto; }
   .prospecting-cw-stage-item { width: auto; flex-shrink: 0; }
-  .prospecting-cw-filters {
-    width: 100%; flex-direction: row; flex-wrap: wrap; align-items: flex-end;
-    border-top: 1px solid var(--sep); padding: var(--sp-1) var(--sp-2);
-  }
+  .prospecting-cw-filters { width: 100%; flex-direction: row; flex-wrap: wrap; align-items: flex-end; border-top: 1px solid var(--sep); padding: var(--sp-1) var(--sp-2); }
   .prospecting-cw-select-field { flex: 1 1 120px; }
+}
+@container (max-width: 850px) {
+  .pr-strip { grid-template-columns: repeat(3, minmax(0, 1fr)); padding: 0; }
+  .pr-kpi { padding: 10px 12px; }
+  .pr-kpi:nth-child(4) { border-left: 0; }
+  .pr-kpi:nth-child(n + 4) { border-top: 1px solid var(--sep); }
+  .pr-kpi small { display: none; }
+  .pr-twocol { grid-template-columns: minmax(0, 1fr); }
+  .pr-jobgrid { --pr-grid: minmax(140px, 1.5fr) 1fr 56px 56px 76px; }
+  .pr-low { display: none; }
+  .pr-step { padding: 10px 6px; }
+  .pr-step strong { font-size: 13px; }
+  .pr-step-rule { left: 36px; top: 21px; }
+  .prospecting-subtabs { gap: 14px; }
 }
 @container (max-width: 780px) {
   .prospecting-cw-3pane { grid-template-columns: minmax(0, 1fr); }
@@ -494,431 +799,42 @@
   .prospecting-cw-contact-item { border-right: 0; }
   .prospecting-cw-contact-item.is-wide { grid-column: auto; }
 }
-.prospecting-eligibility-note {
-  margin: 0; font-size: var(--fs-12); color: var(--warn); line-height: 1.45;
+@container (max-width: 648px) {
+  .pr-app { --pr-pad: 12px; }
+  .pr-bar { padding: 10px 0 8px; }
+  .pr-title-row, .pr-head-filters { width: 100%; justify-content: space-between; }
+  .pr-identity h1 { font-size: var(--fs-16); }
+  .pr-navrow { padding: 0; }
+  .prospecting-subtabs { gap: 12px; width: 100%; }
+  .prospecting-subtab { font-size: var(--fs-12); min-height: 36px; }
+  .pr-business { grid-template-columns: minmax(0, 1fr); }
+  .pr-business > section + section { border-left: 0; border-top: 1px solid var(--sep); }
+  .pr-todos { grid-template-columns: minmax(0, 1fr); }
+  .pr-kpi { padding: 10px 8px; grid-template-columns: 1fr; }
+  .pr-jobgrid, .pr-jobgrid-compact { --pr-grid: minmax(0, 1fr) 86px 62px; }
+  .pr-mobile-hide { display: none; }
+  .pr-step { padding: 8px 2px; gap: 4px; justify-items: center; text-align: center; }
+  .pr-step-rule { display: none; }
+  .pr-step strong { font-size: var(--fs-12); }
+  .pr-step-val b { font-size: var(--fs-14); }
+  .pr-nine-gates, .pr-formgrid { grid-template-columns: minmax(0, 1fr); }
+  .pr-pair { grid-template-columns: minmax(0, 1fr); gap: 4px; }
+  .pr-river { height: 108px; }
+  .pr-big { font-size: 24px; }
+  .pr-metricline, .pr-metricline-static { grid-template-columns: 82px minmax(24px, 1fr) 28px 42px; gap: 6px; }
 }
-
-.prospecting-dim-matrix {
-  display: grid; grid-template-columns: repeat(4, minmax(0, 1fr));
-  border-bottom: 1px solid var(--sep); background: var(--surface);
-}
-.prospecting-dim-cell {
-  border: 0; border-right: 1px solid var(--sep); background: transparent;
-  padding: var(--sp-2) var(--sp-3); text-align: left; display: flex; flex-direction: column; gap: 6px;
-  cursor: pointer; min-width: 0;
-  transition: background-color var(--t-press) linear;
-}
-.prospecting-dim-cell:last-child { border-right: 0; }
-.prospecting-dim-cell:hover { background: var(--surface-hover); }
-.prospecting-dim-cell.is-focus { background: var(--nav-active-bg); }
-.prospecting-dim-top { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 6px; width: 100%; }
-.prospecting-dim-k { font-size: var(--fs-12); font-weight: 500; color: var(--muted); }
-.prospecting-dim-basis {
-  font-size: var(--fs-12); color: var(--ink-2); line-height: 1.4;
-  overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
-}
-
-.prospecting-dossier-inline-form {
-  padding: 14px 18px; border-bottom: 1px solid var(--sep); background: var(--bg);
-}
-.prospecting-dossier-inline-form form { display: flex; flex-direction: column; gap: 10px; }
-.prospecting-dossier-inline-form h4 { margin: 0; font-size: 13px; font-weight: 600; color: var(--ink); }
-.prospecting-dossier-inline-form textarea { width: 100%; padding: 7px 10px; font-size: 12.5px; resize: vertical; }
-.prospecting-ev-form-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
-.prospecting-inline-form-foot { display: flex; align-items: center; justify-content: flex-end; gap: 8px; }
-
-.prospecting-ev-head-left { display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.prospecting-ev-filters { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; }
-.prospecting-ev-filter-btn {
-  height: 26px; padding: 0 8px; border: 1px solid var(--sep); border-radius: var(--r-sm);
-  background: var(--surface); color: var(--ink-2); font-size: 11.5px; font-weight: 500;
-  cursor: pointer; white-space: nowrap;
-}
-.prospecting-ev-filter-btn:hover { background: var(--fill); color: var(--ink); }
-.prospecting-ev-filter-btn.is-active {
-  border-color: var(--nav-active-border); background: var(--nav-active-surface);
-  color: var(--nav-active-ink); font-weight: 600;
-}
-
-.prospecting-ev-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
-.prospecting-ev-row {
-  padding: 12px 0; border-top: 1px solid var(--sep);
-  display: flex; align-items: flex-start; justify-content: space-between; gap: 12px;
-}
-.prospecting-ev-row:first-child { border-top: 0; padding-top: 4px; }
-.prospecting-ev-row.is-revoked { opacity: .68; }
-.prospecting-ev-row.is-revoked .prospecting-ev-excerpt {
-  text-decoration: line-through; color: var(--muted);
-}
-.prospecting-ev-main { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 6px; }
-.prospecting-ev-tags { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
-.prospecting-ev-excerpt {
-  margin: 0; font-size: 13px; color: var(--ink); line-height: 1.5; overflow-wrap: anywhere;
-}
-.prospecting-ev-meta {
-  display: flex; align-items: center; flex-wrap: wrap; gap: 10px;
-  font-size: 11.5px; color: var(--muted);
-}
-.prospecting-ev-meta .prospecting-ext-link { white-space: normal; overflow-wrap: anywhere; }
-.prospecting-ev-ops { flex: 0 0 auto; display: inline-flex; align-items: center; gap: 6px; }
-.prospecting-revoke-inline {
-  margin-top: 4px; padding-top: 8px; border-top: 1px solid var(--sep);
-  display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
-}
-.prospecting-revoke-inline input {
-  flex: 1 1 220px; min-width: 0; height: 30px; padding: 0 9px; font-size: 12px;
-}
-
-/* 转入 CRM 单层四类 Diff Modal */
-.modal.prospecting-crm-modal {
-  width: 620px; max-height: min(740px, 80vh); padding: 20px 22px;
-  display: flex; flex-direction: column; overflow: hidden;
-}
-.modal.prospecting-crm-modal .modal-heading { margin-bottom: 14px; flex: 0 0 auto; }
-.prospecting-crm-modal-body {
-  display: flex; flex-direction: column; gap: 10px; min-width: 0;
-  min-height: 0; overflow-y: auto; flex: 1 1 auto;
-}
-.prospecting-crm-mode-bar {
-  display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
-  padding-bottom: 10px; border-bottom: 1px solid var(--sep);
-}
-.prospecting-crm-mode-lead { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-width: 0; }
-.prospecting-crm-alert {
-  display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
-  padding: 9px 12px; border-radius: var(--r-sm); font-size: 12.5px;
-}
-.prospecting-crm-alert.is-danger { background: var(--danger-soft); color: var(--danger); }
-.prospecting-crm-alert.is-warn { background: var(--warn-soft); color: var(--warn); }
-
-.prospecting-crm-diff-list { display: flex; flex-direction: column; }
-.prospecting-crm-section {
-  padding: 12px 0; border-top: 1px solid var(--sep);
-  display: flex; flex-direction: column; gap: 8px;
-}
-.prospecting-crm-section:first-child { border-top: 0; padding-top: 2px; }
-.prospecting-crm-section-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 12.5px; }
-
-.prospecting-crm-candidates { display: flex; flex-direction: column; gap: 6px; }
-.prospecting-crm-candidate {
-  display: flex; align-items: center; gap: 10px; padding: 8px 10px;
-  border: 1px solid var(--sep); border-radius: var(--r-sm); cursor: pointer; background: var(--surface);
-}
-.prospecting-crm-candidate:hover { background: var(--fill); }
-.prospecting-crm-candidate.is-selected {
-  border-color: var(--nav-active-border); background: var(--nav-active-surface);
-}
-.prospecting-crm-candidate-info { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
-.prospecting-crm-candidate-info strong { font-size: 13px; color: var(--ink); }
-.prospecting-crm-candidate-info span { font-size: 11.5px; color: var(--muted); overflow-wrap: anywhere; }
-
-.prospecting-crm-rows { display: flex; flex-direction: column; gap: 8px; }
-.prospecting-crm-row {
-  padding-top: 8px; border-top: 1px solid var(--sep);
-  display: flex; flex-direction: column; gap: 8px;
-}
-.prospecting-crm-row:first-child { border-top: 0; padding-top: 0; }
-.prospecting-crm-row-top {
-  display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
-}
-.prospecting-crm-field-name { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 12.5px; }
-.prospecting-crm-val { font-size: 12.5px; color: var(--ink); white-space: pre-wrap; overflow-wrap: anywhere; }
-.prospecting-crm-compare {
-  display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 12.5px;
-}
-.prospecting-crm-before { color: var(--muted); }
-.prospecting-crm-after { color: var(--ink); font-weight: 500; white-space: pre-wrap; overflow-wrap: anywhere; }
-
-.prospecting-crm-conflict-box {
-  display: flex; flex-direction: column; gap: 8px; padding: 8px 10px;
-  border-radius: var(--r-sm); background: var(--bg);
-}
-.prospecting-crm-compare-grid {
-  display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px;
-}
-.prospecting-crm-compare-col { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
-.prospecting-crm-compare-k { font-size: 11px; font-weight: 600; color: var(--muted); }
-.prospecting-crm-compare-v {
-  font-size: 12.5px; color: var(--ink); white-space: pre-wrap; overflow-wrap: anywhere;
-}
-.prospecting-crm-choices { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; }
-.prospecting-crm-choice {
-  display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; color: var(--ink); cursor: pointer;
-}
-.prospecting-crm-modal-foot {
-  margin-top: 16px; padding-top: 14px; justify-content: space-between; align-items: center; flex-wrap: wrap;
-}
-.prospecting-crm-foot-hint { min-width: 0; }
-.prospecting-crm-foot-btns { display: inline-flex; align-items: center; gap: 8px; margin-left: auto; }
-
-/* ===== U07 首封开发信双稿对照与 8 项确定性门禁 ===== */
-.prospecting-outreach-shell { display: flex; flex-direction: column; width: 100%; min-width: 0; }
-.prospecting-outreach-layout {
-  display: grid; grid-template-columns: 236px minmax(0, 1fr); min-height: 500px; min-width: 0;
-}
-.prospecting-outreach-queue {
-  border-right: 1px solid var(--sep); background: var(--bg);
-  display: flex; flex-direction: column; min-width: 0;
-}
-.prospecting-outreach-workspace {
-  display: flex; align-items: stretch; min-width: 0; width: 100%;
-}
-.prospecting-outreach-main {
-  flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; background: var(--surface);
-}
-.prospecting-outreach-bar {
-  padding: 10px 16px; border-bottom: 1px solid var(--sep); background: var(--bg);
-  display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
-}
-.prospecting-outreach-bar-left { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-width: 0; }
-.prospecting-outreach-bar-left h2 { margin: 0; font-size: 14.5px; font-weight: 650; text-wrap: balance; }
-.prospecting-outreach-bar-right { display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.prospecting-mailbox-pill {
-  display: inline-flex; align-items: center; gap: 6px; padding: 3px 8px;
-  border: 1px solid var(--sep-strong); border-radius: var(--r-sm); background: var(--surface);
-  font-size: 11.5px; color: var(--ink-2); max-width: 100%;
-}
-.prospecting-mailbox-pill.is-warn { border-color: var(--warn); color: var(--warn); background: var(--warn-soft); }
-
-.prospecting-batch-send-bar {
-  padding: 8px 12px; border-bottom: 1px solid var(--sep); background: var(--surface-2);
-  display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
-}
-.prospecting-batch-check {
-  display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--ink-2); cursor: pointer;
-}
-.prospecting-queue-item-row {
-  display: flex; align-items: stretch; border-bottom: 1px solid var(--sep); min-width: 0;
-}
-.prospecting-queue-item-row .prospecting-report-item { flex: 1 1 auto; border-bottom: 0; }
-.prospecting-queue-checkbox {
-  margin: 12px 0 12px 10px; flex-shrink: 0; align-self: flex-start; cursor: pointer;
-}
-.prospecting-batch-summary-body { display: flex; flex-direction: column; gap: 6px; min-width: 0; flex: 1 1 auto; }
-.prospecting-batch-fail-list {
-  margin: 0; padding-left: 16px; display: flex; flex-direction: column; gap: 2px;
-  font-size: 12px; color: var(--ink-2);
-}
-.prospecting-receipt-strip {
-  padding: 10px 16px; border-bottom: 1px solid var(--sep); background: var(--ok-soft); color: var(--ok);
-  display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
-}
-.prospecting-receipt-main { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
-.prospecting-receipt-ids {
-  display: flex; align-items: center; gap: 12px; flex-wrap: wrap;
-  font-size: 11.5px; color: var(--ink-2); overflow-wrap: anywhere;
-}
-
-.prospecting-outreach-fields {
-  padding: 12px 16px; border-bottom: 1px solid var(--sep);
-  display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px;
-}
-
-.prospecting-editor-grid { display: grid; grid-template-columns: minmax(0, 1fr); flex: 1 1 auto; min-width: 0; }
-.prospecting-editor-grid.is-split { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-.prospecting-editor-pane {
-  padding: 12px 16px; display: flex; flex-direction: column; gap: 10px; min-width: 0;
-  border-right: 1px solid var(--sep);
-}
-.prospecting-editor-pane:last-child { border-right: 0; }
-.prospecting-editor-pane.is-model { background: var(--bg); }
-.prospecting-pane-label {
-  display: flex; align-items: center; justify-content: space-between; gap: 8px;
-  font-size: 12px; font-weight: 600; color: var(--muted);
-}
-.prospecting-pane-label-ops { display: inline-flex; align-items: center; gap: 8px; }
-.prospecting-model-subject {
-  font-size: 12.5px; color: var(--ink); padding-bottom: 8px; border-bottom: 1px solid var(--sep);
-  overflow-wrap: anywhere;
-}
-.prospecting-model-body {
-  font-size: 13px; line-height: 1.6; color: var(--ink-2); white-space: pre-wrap; overflow-wrap: anywhere;
-}
-.prospecting-body-field textarea {
-  width: 100%; min-height: 200px; padding: 9px 10px; font-size: 13px; line-height: 1.6; resize: vertical;
-}
-
-.prospecting-inline-diff {
-  padding: 10px 12px; border: 1px solid var(--sep); border-radius: var(--r-sm); background: var(--bg);
-  display: flex; flex-direction: column; gap: 6px; font-size: 12.5px; line-height: 1.55;
-}
-.prospecting-inline-diff-head {
-  display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
-  font-size: 11.5px; font-weight: 600; color: var(--muted);
-}
-.prospecting-inline-diff-subject { color: var(--ink); overflow-wrap: anywhere; }
-.prospecting-inline-diff-body { color: var(--ink-2); white-space: pre-wrap; overflow-wrap: anywhere; }
-.prospecting-diff-del {
-  background: var(--danger-soft); color: var(--danger); text-decoration: line-through;
-  padding: 0 2px; border-radius: 2px;
-}
-.prospecting-diff-add {
-  background: var(--ok-soft); color: var(--ok); text-decoration: none;
-  padding: 0 2px; border-radius: 2px;
-}
-
-.prospecting-gate-col {
-  width: 276px; flex: 0 0 276px; border-left: 1px solid var(--sep); background: var(--bg);
-  display: flex; flex-direction: column; min-width: 0;
-}
-.prospecting-gate-ratio { font-size: 12px; font-weight: 650; }
-.prospecting-gate-ratio.is-ok { color: var(--ok); }
-.prospecting-gate-ratio.is-danger { color: var(--danger); }
-.prospecting-gate-scroll { overflow-y: auto; overscroll-behavior: contain; flex: 1 1 auto; display: flex; flex-direction: column; }
-
-.prospecting-gate-topstrip {
-  border-bottom: 1px solid var(--sep); background: var(--bg);
-  display: flex; flex-direction: column;
-}
-.prospecting-gate-topstrip-head {
-  padding: 8px 16px; display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
-}
-.prospecting-gate-topstrip-summary {
-  display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 12px; color: var(--ink);
-}
-
-.prospecting-gate-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
-.prospecting-gate-list.is-compact { border-top: 1px solid var(--sep); background: var(--surface); }
-.prospecting-gate-item {
-  padding: 9px 12px; border-bottom: 1px solid var(--sep);
-  display: flex; align-items: flex-start; justify-content: space-between; gap: 8px;
-}
-.prospecting-gate-item-body { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
-.prospecting-gate-item-body strong {
-  display: inline-flex; align-items: center; gap: 5px; font-size: 12px; font-weight: 600; color: var(--ink);
-}
-.prospecting-gate-item-body strong.is-blocked { color: var(--danger); }
-.prospecting-gate-item-body span { font-size: 11.5px; color: var(--ink-2); line-height: 1.4; overflow-wrap: anywhere; }
-.prospecting-gate-note {
-  margin: 0; padding: 10px 12px; border-bottom: 1px solid var(--sep);
-  background: var(--warn-soft); color: var(--warn); font-size: 11.5px; line-height: 1.45;
-}
-.prospecting-gate-policy {
-  margin: 0; padding: 10px 12px; font-size: 11.5px; color: var(--muted); line-height: 1.5;
-}
-
-.prospecting-outreach-foot {
-  padding: 10px 16px; border-top: 1px solid var(--sep); background: var(--surface);
-  display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
-}
-.prospecting-outreach-foot-secondary {
-  display: flex; align-items: center; gap: 6px; flex-wrap: wrap; min-width: 0;
-}
-.prospecting-outreach-foot-primary {
-  display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-left: auto;
-}
-.prospecting-copy-status { font-size: 12px; color: var(--ok); font-weight: 500; }
-
-/* ===== U08 回信与 +3/+7 跟进及永久禁联 ===== */
-.prospecting-followups-shell { display: flex; flex-direction: column; width: 100%; min-width: 0; }
-.prospecting-analytics-grid {
-  display: grid; grid-template-columns: repeat(5, minmax(0, 1fr));
-  border-bottom: 1px solid var(--sep); background: var(--surface);
-}
-.prospecting-analytics-cell {
-  padding: 16px; border-right: 1px solid var(--sep);
-  display: flex; flex-direction: column; gap: 4px; min-width: 0;
-}
-.prospecting-analytics-cell:last-child { border-right: 0; }
-.prospecting-analytics-label { font-size: 12px; color: var(--muted); }
-.prospecting-analytics-value { font-size: 22px; font-weight: 650; line-height: 1.2; color: var(--ink); letter-spacing: -0.02em; }
-.prospecting-analytics-value.is-ok { color: var(--ok); }
-.prospecting-analytics-value.is-danger { color: var(--danger); }
-.prospecting-analytics-sub { font-size: 11.5px; color: var(--muted); }
-
-.prospecting-funnel-wrap {
-  padding: 12px 16px; border-bottom: 1px solid var(--sep); background: var(--surface);
-  display: flex; flex-direction: column; gap: 8px;
-}
-.prospecting-funnel-track {
-  height: 8px; border-radius: 4px; background: var(--surface-2); overflow: hidden; display: flex;
-}
-.prospecting-funnel-seg { height: 100%; min-width: 4px; }
-.prospecting-funnel-seg.is-replied { background: var(--ok); }
-.prospecting-funnel-seg.is-pending { background: var(--brand); }
-.prospecting-funnel-seg.is-bounced { background: var(--danger); }
-.prospecting-funnel-legend {
-  display: flex; align-items: center; gap: 16px; flex-wrap: wrap; font-size: 12px; color: var(--ink-2);
-}
-.prospecting-legend-item { display: inline-flex; align-items: center; gap: 6px; }
-.prospecting-legend-item::before { content: ""; width: 8px; height: 8px; border-radius: 2px; flex-shrink: 0; }
-.prospecting-legend-item.is-replied::before { background: var(--ok); }
-.prospecting-legend-item.is-pending::before { background: var(--brand); }
-.prospecting-legend-item.is-bounced::before { background: var(--danger); }
-
-.prospecting-analytics-lists { display: flex; flex-direction: column; min-width: 0; }
-.prospecting-analytics-list-bar {
-  padding: 8px 16px; border-bottom: 1px solid var(--sep); background: var(--bg);
-}
-.prospecting-followups-bar {
-  padding: 10px 16px; border-bottom: 1px solid var(--sep); background: var(--bg);
-  display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
-}
-.prospecting-followups-bar-actions { display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.prospecting-followups-section { display: flex; flex-direction: column; min-width: 0; border-bottom: 1px solid var(--sep); }
-.prospecting-followups-section:last-child { border-bottom: 0; }
-.prospecting-section-strip {
-  padding: 9px 16px; border-bottom: 1px solid var(--sep); background: var(--bg);
-  display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
-}
-.prospecting-section-strip-title { display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.prospecting-section-strip-title h2 { margin: 0; font-size: 13px; font-weight: 650; text-wrap: balance; }
-.prospecting-followup-company-row { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
-.prospecting-due-cell { white-space: nowrap; font-weight: 500; }
-
-.prospecting-log-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
-.prospecting-log-row {
-  padding: 10px 16px; border-top: 1px solid var(--sep);
-  display: flex; align-items: flex-start; justify-content: space-between; gap: 12px;
-}
-.prospecting-log-row:first-child { border-top: 0; }
-.prospecting-log-main { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
-.prospecting-log-top { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 12.5px; }
-.prospecting-log-note { margin: 0; font-size: 12px; color: var(--ink-2); line-height: 1.45; overflow-wrap: anywhere; }
-.prospecting-log-time { font-size: 12px; color: var(--muted); white-space: nowrap; flex-shrink: 0; }
-
-.modal.prospecting-event-modal {
-  width: 520px; max-height: min(680px, 84vh); padding: 20px 22px;
-  display: flex; flex-direction: column; overflow: hidden;
-}
-.prospecting-event-form {
-  display: flex; flex-direction: column; gap: 12px; overflow-y: auto; overscroll-behavior: contain;
-}
-.prospecting-event-form textarea { width: 100%; padding: 7px 10px; font-size: 12.5px; resize: vertical; }
-.prospecting-dnc-confirm-box {
-  padding: 10px 12px; border-radius: var(--r-sm); background: var(--danger-soft); color: var(--danger);
-  display: flex; flex-direction: column; gap: 8px; font-size: 12.5px; line-height: 1.5;
-}
-.prospecting-dnc-checkbox {
-  display: flex; align-items: flex-start; gap: 8px; font-size: 12px; font-weight: 600;
-  color: var(--ink); cursor: pointer;
-}
-.prospecting-dnc-checkbox input { margin-top: 2px; flex-shrink: 0; }
-.prospecting-event-modal-foot { margin-top: 4px; padding-top: 12px; justify-content: flex-end; gap: 8px; }
-
-/* ===== 响应式与并发退让（1440px / 1280px / 1000px / 390px 零横向溢出） ===== */
 @media (max-width: 1440px) {
   .workbench-shell.has-global-bot-open .prospecting-maps-drawer { display: none; }
   .workbench-shell.has-global-bot-open .prospecting-cw-3pane { grid-template-columns: 240px minmax(0, 1fr); }
-  .workbench-shell.has-global-bot-open .prospecting-cw-sidebar {
-    grid-column: span 2; border-right: 0; border-bottom: 1px solid var(--sep);
-    flex-direction: row; flex-wrap: wrap; align-items: center;
-  }
-  .workbench-shell.has-global-bot-open .prospecting-cw-sidebar-top { border-bottom: 0; padding: var(--sp-1); }
+  .workbench-shell.has-global-bot-open .prospecting-cw-sidebar { grid-column: span 2; border-right: 0; border-bottom: 1px solid var(--sep); flex-direction: row; flex-wrap: wrap; align-items: center; }
+  .workbench-shell.has-global-bot-open .prospecting-cw-sidebar-top { border-bottom: 0; }
   .workbench-shell.has-global-bot-open .prospecting-cw-discover-btn { width: auto; }
-  .workbench-shell.has-global-bot-open .prospecting-cw-stage-nav {
-    border-bottom: 0; flex-direction: row; flex-wrap: nowrap; overflow-x: auto; padding: var(--sp-1); gap: 4px; flex: 1 1 auto;
-  }
+  .workbench-shell.has-global-bot-open .prospecting-cw-stage-nav { border-bottom: 0; flex-direction: row; flex-wrap: nowrap; overflow-x: auto; gap: 4px; flex: 1 1 auto; }
   .workbench-shell.has-global-bot-open .prospecting-cw-stage-item { width: auto; flex-shrink: 0; }
-  .workbench-shell.has-global-bot-open .prospecting-cw-filters {
-    width: 100%; flex-direction: row; flex-wrap: wrap; align-items: flex-end;
-    border-top: 1px solid var(--sep); padding: var(--sp-1) var(--sp-2);
-  }
+  .workbench-shell.has-global-bot-open .prospecting-cw-filters { width: 100%; flex-direction: row; flex-wrap: wrap; align-items: flex-end; border-top: 1px solid var(--sep); padding: var(--sp-1) var(--sp-2); }
   .workbench-shell.has-global-bot-open .prospecting-cw-select-field { flex: 1 1 120px; }
   .workbench-shell.has-global-bot-open .prospecting-outreach-layout { grid-template-columns: minmax(0, 1fr); }
-  .workbench-shell.has-global-bot-open .prospecting-outreach-queue {
-    border-right: 0; border-bottom: 1px solid var(--sep);
-  }
+  .workbench-shell.has-global-bot-open .prospecting-outreach-queue { border-right: 0; border-bottom: 1px solid var(--sep); }
   .workbench-shell.has-global-bot-open .prospecting-outreach-queue .prospecting-list-scroll { max-height: 164px; }
   .workbench-shell.has-global-bot-open .prospecting-dim-matrix { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .workbench-shell.has-global-bot-open .prospecting-dim-cell { border-bottom: 1px solid var(--sep); }
@@ -927,33 +843,21 @@
   .workbench-shell.has-global-bot-open .prospecting-analytics-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .workbench-shell.has-global-bot-open .prospecting-analytics-cell { border-bottom: 1px solid var(--sep); }
 }
-
 @media (max-width: 1180px) {
   .prospecting-analytics-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .prospecting-analytics-cell { border-bottom: 1px solid var(--sep); }
   .prospecting-form-grid, .prospecting-ev-form-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .prospecting-research-split, .prospecting-outreach-layout {
-    grid-template-columns: 212px minmax(0, 1fr);
-  }
+  .prospecting-research-split, .prospecting-outreach-layout { grid-template-columns: 212px minmax(0, 1fr); }
   .prospecting-outreach-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
-
 @media (max-width: 1024px) {
-  .prospecting-research-split, .prospecting-outreach-layout {
-    grid-template-columns: minmax(0, 1fr);
-  }
-  .prospecting-report-list, .prospecting-outreach-queue {
-    border-right: 0; border-bottom: 1px solid var(--sep);
-  }
+  .prospecting-research-split, .prospecting-outreach-layout { grid-template-columns: minmax(0, 1fr); }
+  .prospecting-report-list, .prospecting-outreach-queue { border-right: 0; border-bottom: 1px solid var(--sep); }
   .prospecting-list-scroll { max-height: 200px; }
   .prospecting-leads-workspace.has-maps-drawer { flex-direction: column; }
   .prospecting-maps-drawer { width: 100%; flex: 0 0 auto; border-left: 0; border-top: 1px solid var(--sep); }
 }
-
 @media (max-width: 760px) {
-  .prospecting-heading { padding: 0 var(--sp-2); flex-wrap: wrap; height: auto; }
-  .prospecting-head-left { height: auto; gap: var(--sp-2); flex-wrap: wrap; padding-top: var(--sp-1); }
-  .prospecting-subtabs { height: 36px; width: 100%; }
   .prospecting-analytics-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .prospecting-analytics-cell { padding: 12px; }
   .prospecting-form-grid, .prospecting-drawer-row-2, .prospecting-ev-form-grid,
@@ -966,9 +870,7 @@
   .prospecting-reconcile-bar, .prospecting-detail-head, .prospecting-detail-block,
   .prospecting-dossier-inline-form, .prospecting-outreach-bar, .prospecting-outreach-fields,
   .prospecting-editor-pane, .prospecting-outreach-foot, .prospecting-followups-bar,
-  .prospecting-section-strip, .prospecting-log-row {
-    padding-left: 12px; padding-right: 12px;
-  }
+  .prospecting-section-strip, .prospecting-log-row { padding-left: 12px; padding-right: 12px; }
   .prospecting-ev-row, .prospecting-log-row { flex-direction: column; }
   .prospecting-batch-select-wrap { flex-direction: column; align-items: stretch; }
   .prospecting-batch-select-wrap select { max-width: 100%; flex: 0 0 auto; }

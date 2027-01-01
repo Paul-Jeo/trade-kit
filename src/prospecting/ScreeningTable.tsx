@@ -100,6 +100,28 @@ export function ScreeningTable({
     }
   }
 
+  async function toggleBatchIgnore(ignored: boolean) {
+    if (busy || !checked.length) return;
+    setBusy(true);
+    setError('');
+    try {
+      const results = await Promise.allSettled(
+        checked.map(l => prospectingClient.updateLead(l.id, {ignored})),
+      );
+      if (!alive.current) return;
+      const failedCount = results.filter(r => r.status === 'rejected').length;
+      setSelected(new Set());
+      onReload();
+      if (failedCount > 0) {
+        setError(`批量操作完成，但有 ${failedCount} 家未更新，请重试`);
+      }
+    } catch (err) {
+      if (alive.current) setError(readableError(err instanceof Error ? err.message : '', '批量更新失败，请重试'));
+    } finally {
+      if (alive.current) setBusy(false);
+    }
+  }
+
   return (
     <section className="prospecting-dossier-queue" aria-label="客户筛选">
       <div className="prospecting-cw-list-search">
@@ -133,15 +155,33 @@ export function ScreeningTable({
             {checked.length > 0 ? `已选 ${checked.length} / ${visible.length}` : `${visible.length} 条线索`}
           </span>
         </label>
-        <Btn
-          quiet={!checked.length}
-          className="prospecting-sm-btn"
-          disabled={!checked.length || busy || loading}
-          onClick={() => void generate()}
-        >
-          {busy ? '生成中…' : checked.length > 0 ? `生成开发信 (${checked.length})` : '生成开发信'}
-        </Btn>
+        <div className="pr-row">
+          {checked.length > 0 && (
+            <Btn
+              quiet
+              className="prospecting-sm-btn"
+              disabled={busy || loading}
+              onClick={() => void toggleBatchIgnore(filters.stage !== 'ignored')}
+            >
+              {filters.stage === 'ignored' ? '批量恢复' : '批量忽略'}
+            </Btn>
+          )}
+          <Btn
+            quiet={!checked.length}
+            className="prospecting-sm-btn"
+            disabled={!checked.length || busy || loading}
+            onClick={() => void generate()}
+          >
+            {busy ? '生成中…' : checked.length > 0 ? `生成开发信 (${checked.length})` : '生成开发信'}
+          </Btn>
+        </div>
       </div>
+
+      {checked.length > 0 && (
+        <div className="pr-wave2-inline" role="note">
+          <span>跨成员分配 / 任务归档：待后续后端能力（Wave 2）</span>
+        </div>
+      )}
 
       {eligible.length > 100 && (
         <div className="prospecting-banner is-info">一次最多选择 100 家，全选勾选前 100 家。</div>
