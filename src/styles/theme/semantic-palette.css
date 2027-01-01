@@ -175,12 +175,6 @@
 .crm-dot.is-teal { background: var(--tone-teal-bar); }
 .crm-dot.is-slate { background: var(--tone-slate-bar); }
 
-.ov-kpi-label {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-}
-
 /* 共享克制图标槽（单证记录页等模块共用，去彩底） */
 .kpi-icon-badge {
   width: 28px;
@@ -226,123 +220,6 @@
 .kpi-money-sep {
   color: var(--muted);
   font-weight: 500;
-}
-
-/* 漏斗 / 分布进度条：克制语义色（零彩虹噪音） */
-.ov-funnel-bar.is-tone-sky,
-.ov-funnel-bar.is-tone-indigo,
-.ov-funnel-bar.is-tone-teal { background: var(--brand); }
-.ov-funnel-bar.is-tone-emerald { background: var(--ok); }
-.ov-funnel-bar.is-tone-amber,
-.ov-funnel-bar.is-tone-orange { background: var(--warn); }
-.ov-funnel-bar.is-tone-rose { background: var(--danger); }
-.ov-funnel-bar.is-tone-violet,
-.ov-funnel-bar.is-tone-slate { background: var(--muted); }
-
-/* 生意概览下钻行与体量环形图 */
-.ov-drill-row {
-  border: 0;
-  background: transparent;
-  padding: var(--sp-1) var(--sp-1);
-  margin: 0 calc(var(--sp-1) * -1);
-  border-radius: var(--r-sm);
-  text-align: left;
-  cursor: pointer;
-  width: calc(100% + var(--sp-2));
-  display: block;
-}
-.ov-drill-row:hover { background: var(--surface-hover); }
-
-.ov-donut-wrap {
-  padding: var(--sp-1) 0;
-  display: flex;
-  align-items: center;
-  gap: var(--sp-3);
-  flex-wrap: wrap;
-}
-.ov-donut-svg-box {
-  position: relative;
-  width: 144px;
-  height: 144px;
-  flex-shrink: 0;
-}
-.ov-donut-slice {
-  cursor: pointer;
-  transition: opacity var(--t-press) linear;
-}
-.ov-donut-slice:hover { opacity: 0.82; }
-.ov-donut-center {
-  position: absolute;
-  inset: 0;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  pointer-events: none;
-}
-.ov-donut-center strong {
-  font-size: var(--fs-20);
-  font-weight: 600;
-  line-height: 1.15;
-  color: var(--ink);
-  font-variant-numeric: tabular-nums;
-}
-.ov-donut-center span {
-  font-size: var(--fs-12);
-  color: var(--muted);
-  margin-top: 2px;
-}
-.ov-donut-legend {
-  flex: 1;
-  min-width: 160px;
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-.ov-donut-legend-row {
-  border: 0;
-  background: transparent;
-  padding: 6px var(--sp-1);
-  border-radius: var(--r-sm);
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--sp-1);
-  cursor: pointer;
-  text-align: left;
-}
-.ov-donut-legend-row:hover { background: var(--surface-hover); }
-.ov-donut-val {
-  display: inline-flex;
-  align-items: baseline;
-  gap: var(--sp-1);
-  font-variant-numeric: tabular-nums;
-  text-align: right;
-}
-.ov-donut-val strong {
-  font-size: var(--fs-14);
-  font-weight: 600;
-  color: var(--ink);
-}
-.ov-donut-val small {
-  font-size: var(--fs-12);
-  color: var(--muted);
-}
-
-.ov-owner-link {
-  border: 0;
-  background: transparent;
-  padding: 0;
-  color: var(--ink);
-  font-weight: 600;
-  font-size: var(--fs-14);
-  cursor: pointer;
-  text-align: left;
-}
-.ov-owner-link:hover {
-  color: var(--brand);
-  text-decoration: underline;
-  text-underline-offset: 3px;
 }
 
 /* CRM 下钻激活筛选条（细线描边 + 6px 语义圆点） */

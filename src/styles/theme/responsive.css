@@ -121,7 +121,6 @@
   .workbench-shell .prefill-review-page .panel,
   .account-screen .account-card { border-radius: 0; box-shadow: none; }
   .persistence-panel { margin: 12px 14px 0; }
-  .ov-section-head, .ov-action-row, .ov-buyer-row, .ov-funnel-list { padding-inline: 14px; }
   .workbench-form { padding: 16px 14px 32px; }
   .fee-row { grid-template-columns: minmax(0, 1fr) 108px 30px; }
 }
@@ -153,9 +152,6 @@
   }
   .paper-skeleton i {
     animation: none !important;
-  }
-  .ov-funnel-bar {
-    transition: opacity var(--t-base) linear;
   }
   .crm-archive-dropzone {
     transform: translateX(-50%) !important;
