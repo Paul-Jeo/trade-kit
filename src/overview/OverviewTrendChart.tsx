@@ -3,8 +3,8 @@ import {money, type OrderStage} from '../domain';
 import {stageNames} from '../orders/OrderStage';
 import type {OverviewBi} from './overview-metrics';
 import {
-  buildMonotonePath, computeChartScale, computeMoMDelta, dayPositiveAmount,
-  formatCompactAxis, splitMoneyParts, type OverviewUnit,
+  buildTrendChartGeometry, computeMoMDelta, formatCompactAxis, splitMoneyParts,
+  type OverviewUnit,
 } from './overview-view';
 import {OverviewArrowDownRightIcon, OverviewArrowUpRightIcon, OverviewInfoIcon} from './OverviewIcons';
 
@@ -75,20 +75,22 @@ export function OverviewTrendChart({
     [bi.monthTotals.amount, bi.currency],
   );
 
-  const {step, max} = useMemo(() => computeChartScale(bi.daily, unit), [bi.daily, unit]);
-  const ticks = Math.max(1, bi.daily.length);
+  const hasPreviousSeries = unit === 'count'
+    ? bi.previousTotals.count > 0
+    : bi.previousTotals.validAmountCount > 0;
+
   const w = size.width;
   const h = size.height;
-  const leftPad = unit === 'count' ? 26 : 42;
-  const topPad = 16;
-  const baseY = h - 26;
-  const rightX = w - 12;
-  const dx = Math.max(40, rightX - leftPad);
-  const dy = Math.max(40, baseY - topPad);
+  const ticks = Math.max(1, bi.daily.length);
 
-  const xAt = (i: number) => leftPad + dx * ((i + 0.5) / ticks);
-  const yAt = (v: number) => baseY - (Math.max(0, v) / max) * dy;
-  const barWidth = Math.max(2.5, (dx / ticks) * 0.64);
+  const geom = useMemo(
+    () => buildTrendChartGeometry(bi.daily, unit, {width: w, height: h, hasPreviousSeries}),
+    [bi.daily, unit, w, h, hasPreviousSeries],
+  );
+
+  const {scale, leftPad, topPad, baseY, rightX, dx, dy, zeroY, barWidth, bars, previousPaths, previousIsolatedDots} = geom;
+  const span = Math.max(1e-9, scale.max - scale.min);
+  const yAt = (v: number) => baseY - ((v - scale.min) / span) * dy;
 
   const tickDays = useMemo(() => {
     const last = ticks - 1;
@@ -97,22 +99,6 @@ export function OverviewTrendChart({
     }
     return [...new Set([0, Math.floor(ticks / 4), Math.floor(ticks / 2), Math.floor((3 * ticks) / 4), last].filter(i => i >= 0 && i <= last))];
   }, [ticks, w]);
-
-  const hasPreviousSeries = unit === 'count'
-    ? bi.previousTotals.count > 0
-    : bi.previousTotals.validAmountCount > 0;
-
-  const previousPath = useMemo(() => {
-    if (!hasPreviousSeries) return '';
-    const pts: {x: number; y: number}[] = [];
-    for (let i = 0; i < bi.daily.length; i++) {
-      const prev = bi.daily[i].previous;
-      if (!prev) continue;
-      const val = unit === 'count' ? prev.count : dayPositiveAmount(prev.amount);
-      pts.push({x: xAt(i), y: yAt(val)});
-    }
-    return buildMonotonePath(pts);
-  }, [bi.daily, hasPreviousSeries, unit, leftPad, dx, baseY, dy, max, ticks]);
 
   const prevMonthNum = Number(bi.previousMonth.split('-')[1] || 0);
   const currentMonthNum = Number(bi.month.split('-')[1] || 0);
@@ -124,6 +110,7 @@ export function OverviewTrendChart({
 
   const activeIdx = hoverIdx !== null && hoverIdx >= 0 && hoverIdx < bi.daily.length ? hoverIdx : null;
   const activeDay = activeIdx !== null ? bi.daily[activeIdx] : null;
+  const activeBar = activeIdx !== null ? bars[activeIdx] : null;
 
   const indexFromClientX = (clientX: number) => {
     const el = containerRef.current;
@@ -174,24 +161,17 @@ export function OverviewTrendChart({
     return money(bucket.amount, bi.currency);
   };
 
-  const activeY = useMemo(() => {
-    if (!activeDay) return baseY;
-    const val = unit === 'count'
-      ? activeDay.count
-      : activeDay.stages.reduce((acc, s) => acc + dayPositiveAmount(s.amount), 0);
-    return yAt(val);
-  }, [activeDay, unit, baseY, dy, max]);
-
   const tipStyle = useMemo(() => {
-    if (activeIdx === null) return undefined;
-    const cx = xAt(activeIdx);
+    if (!activeBar) return undefined;
+    const cx = activeBar.cx;
+    const anchorY = activeBar.netY ?? zeroY;
     const estimatedW = 166;
     const estimatedH = 132;
     const rawLeft = cx > w * 0.56 ? cx - estimatedW - 12 : cx + 12;
     const left = Math.max(4, Math.min(w - estimatedW - 4, rawLeft));
-    const top = Math.max(4, Math.min(h - estimatedH - 4, activeY - estimatedH / 2));
+    const top = Math.max(4, Math.min(h - estimatedH - 4, anchorY - estimatedH / 2));
     return {left: `${Math.round(left)}px`, top: `${Math.round(top)}px`};
-  }, [activeIdx, activeY, w, h, leftPad, dx, ticks]);
+  }, [activeBar, zeroY, w, h]);
 
   const secondaryReadout = unit === 'count'
     ? (bi.monthTotals.amount !== null ? `${bi.currency} ${money(bi.monthTotals.amount, bi.currency)}` : `${bi.currency} —`)
@@ -297,33 +277,35 @@ export function OverviewTrendChart({
         onKeyDown={handleKeyDown}
       >
         <svg viewBox={`0 0 ${w} ${h}`} aria-hidden="true">
-          {[0, 1, 2, 3, 4].map(i => {
-            const yy = yAt(i * step);
+          {scale.ticks.map(val => {
+            const yy = yAt(val);
+            const isZero = val === 0;
             return (
-              <g key={i}>
+              <g key={val}>
                 <path
                   d={`M${leftPad} ${yy.toFixed(1)}H${rightX}`}
                   stroke="var(--sep-strong)"
-                  opacity={i === 0 ? 0.9 : 0.47}
-                  strokeDasharray={i === 0 ? undefined : '3 5'}
+                  opacity={isZero ? 0.9 : 0.47}
+                  strokeDasharray={isZero ? undefined : '3 5'}
+                  data-zero-line={isZero ? 'true' : undefined}
                 />
                 <text x={leftPad - 8} y={yy + 4} textAnchor="end">
-                  {formatCompactAxis(i * step)}
+                  {formatCompactAxis(val)}
                 </text>
               </g>
             );
           })}
 
           {tickDays.map(j => (
-            <text key={j} x={xAt(j)} y={h - 4} textAnchor="middle">
+            <text key={j} x={bars[j]?.cx ?? leftPad} y={h - 4} textAnchor="middle">
               {String(j + 1).padStart(2, '0')}
             </text>
           ))}
 
-          {selectedIdx >= 0 && (
+          {selectedIdx >= 0 && bars[selectedIdx] && (
             <rect
               className="ov-day-selected-band"
-              x={xAt(selectedIdx) - Math.max(barWidth * 0.72, 6)}
+              x={bars[selectedIdx].cx - Math.max(barWidth * 0.72, 6)}
               y={topPad}
               width={Math.max(barWidth * 1.44, 12)}
               height={dy}
@@ -331,66 +313,74 @@ export function OverviewTrendChart({
             />
           )}
 
-          {bi.daily.map((d, i) => {
-            const cx = xAt(i);
-            let sum = 0;
-            const isDimmed = selectedDay !== null && selectedDay !== d.date;
+          {bars.map((bar, i) => {
+            const isDimmed = selectedDay !== null && selectedDay !== bar.date;
             return (
               <g
-                key={d.date}
-                className={`ov-col${selectedDay === d.date ? ' is-selected' : ''}${isDimmed ? ' is-dimmed' : ''}`}
-                data-day={d.date}
+                key={bar.date}
+                className={`ov-col${selectedDay === bar.date ? ' is-selected' : ''}${isDimmed ? ' is-dimmed' : ''}`}
+                data-day={bar.date}
                 style={{animationDelay: `${i * 3}ms`}}
               >
-                {d.stages.map(st => {
-                  const val = unit === 'count' ? st.count : dayPositiveAmount(st.amount);
-                  if (val <= 0) return null;
-                  sum += val;
-                  const blockH = Math.max(1.5, (val * dy) / max - 0.8);
-                  return (
-                    <rect
-                      key={st.stage}
-                      x={cx - barWidth / 2}
-                      y={yAt(sum)}
-                      width={barWidth}
-                      height={blockH}
-                      rx={1.4}
-                      fill={STAGE_COLOR[st.stage]}
-                    />
-                  );
-                })}
+                {bar.blocks.map(block => (
+                  <rect
+                    key={block.stage}
+                    x={bar.cx - barWidth / 2}
+                    y={block.y}
+                    width={barWidth}
+                    height={block.height}
+                    rx={1.4}
+                    fill={STAGE_COLOR[block.stage]}
+                    data-sign={block.value < 0 ? 'negative' : 'positive'}
+                  />
+                ))}
               </g>
             );
           })}
 
-          {previousPath && (
+          {previousPaths.map((d, idx) => (
             <path
+              key={idx}
               className="ov-prev-line"
-              d={previousPath}
+              d={d}
               stroke="var(--tone-slate-bar)"
               strokeWidth={1.55}
               strokeDasharray="4 4"
               opacity={0.85}
               fill="none"
             />
-          )}
+          ))}
 
-          {activeIdx !== null && (
+          {previousIsolatedDots.map(pt => (
+            <circle
+              key={pt.date}
+              className="ov-prev-dot"
+              cx={pt.x}
+              cy={pt.y}
+              r={2.2}
+              fill="var(--tone-slate-bar)"
+              opacity={0.85}
+            />
+          ))}
+
+          {activeBar && (
             <g className="ov-crosshair">
               <path
-                d={`M${xAt(activeIdx).toFixed(2)} ${topPad}V${baseY}`}
+                d={`M${activeBar.cx.toFixed(2)} ${topPad}V${baseY}`}
                 stroke="var(--brand)"
                 strokeDasharray="3 3"
                 opacity={0.8}
               />
-              <circle
-                cx={xAt(activeIdx)}
-                cy={activeY}
-                r={4.5}
-                fill="var(--brand)"
-                stroke="var(--surface)"
-                strokeWidth={2}
-              />
+              {activeBar.netY !== null && (
+                <circle
+                  cx={activeBar.cx}
+                  cy={activeBar.netY}
+                  r={4.5}
+                  fill="var(--brand)"
+                  stroke="var(--surface)"
+                  strokeWidth={2}
+                />
+              )}
             </g>
           )}
         </svg>

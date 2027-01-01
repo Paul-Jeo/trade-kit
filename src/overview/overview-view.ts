@@ -1,7 +1,7 @@
 /**
  * Pure view-model helpers for Overview BI (Scheme B).
- * Keeps formatting, axis scaling, filtering, and calendar option generation
- * testable in Node without DOM dependencies.
+ * Keeps formatting, signed axis scaling, segmented curve & stacked bar geometry,
+ * filtering, and calendar option generation testable in Node without DOM dependencies.
  */
 import type Decimal from 'decimal.js';
 import {isCrmDate} from '../crm-domain.ts';
@@ -30,6 +30,52 @@ export type OverviewMoMDelta = {
 };
 
 export type OverviewBiCustomer = NonNullable<OverviewBi['crm']>['customers'][number];
+
+export type ChartScale = {
+  min: number;
+  max: number;
+  step: number;
+  ticks: number[];
+};
+
+export type ChartBarBlock = {
+  stage: OrderStage;
+  y: number;
+  height: number;
+  value: number;
+};
+
+export type ChartDayGeometry = {
+  day: number;
+  date: string;
+  cx: number;
+  netY: number | null;
+  blocks: ChartBarBlock[];
+};
+
+export type ChartPreviousPoint = {
+  day: number;
+  date: string;
+  x: number;
+  y: number;
+  value: number;
+};
+
+export type TrendChartGeometry = {
+  scale: ChartScale;
+  leftPad: number;
+  topPad: number;
+  baseY: number;
+  rightX: number;
+  dx: number;
+  dy: number;
+  zeroY: number;
+  barWidth: number;
+  bars: ChartDayGeometry[];
+  previousSegments: ChartPreviousPoint[][];
+  previousPaths: string[];
+  previousIsolatedDots: ChartPreviousPoint[];
+};
 
 function shiftMonth(month: string, delta: number): string {
   const d = new Date(`${month}-01T00:00:00Z`);
@@ -109,48 +155,125 @@ export function computeMoMDelta(
   return {rate, direction: rate >= 0 ? 'up' : 'down'};
 }
 
-export function dayPositiveAmount(amount: Decimal | null): number {
-  if (amount === null) return 0;
+export function finiteAmount(amount: Decimal | null): number | null {
+  if (amount === null) return null;
   const val = amount.toNumber();
-  return Number.isFinite(val) && val > 0 ? val : 0;
+  return Number.isFinite(val) ? val : null;
 }
+
+/**
+ * Resolve a previous-month day's plotted value:
+ * - No calendar day in prior month (`null`) -> gap (`null`)
+ * - Amount mode with orders present but all amounts missing (`count > 0 && amount === null`) -> gap (`null`, NEVER 0)
+ * - Real zero amount (`amount === 0`) or empty day (`count === 0`) -> `0`
+ * - Positive or negative net amount -> signed numeric value
+ */
+export function previousDayPlotValue(
+  previous: OverviewBi['daily'][number]['previous'],
+  unit: OverviewUnit,
+): number | null {
+  if (!previous) return null;
+  if (unit === 'count') return previous.count;
+  if (previous.count === 0) return 0;
+  return finiteAmount(previous.amount);
+}
+
+const NICE_MULTIPLIERS = [1, 1.5, 2, 2.5, 3, 4, 5, 6, 8, 10] as const;
 
 export function computeChartScale(
   daily: OverviewBi['daily'],
   unit: OverviewUnit,
-): {step: number; max: number} {
-  let peak = 0;
+): ChartScale {
+  let maxVal = 0;
+  let minVal = 0;
   for (const d of daily) {
+    const prevVal = previousDayPlotValue(d.previous, unit);
+    if (prevVal !== null) {
+      if (prevVal > maxVal) maxVal = prevVal;
+      if (prevVal < minVal) minVal = prevVal;
+    }
     if (unit === 'count') {
-      peak = Math.max(peak, d.count, d.previous?.count ?? 0);
-    } else {
-      const stageSum = d.stages.reduce((acc, s) => acc + dayPositiveAmount(s.amount), 0);
-      peak = Math.max(peak, stageSum, dayPositiveAmount(d.amount), dayPositiveAmount(d.previous?.amount ?? null));
+      if (d.count > maxVal) maxVal = d.count;
+      continue;
+    }
+    let posSum = 0;
+    let negSum = 0;
+    for (const s of d.stages) {
+      const v = finiteAmount(s.amount);
+      if (v === null) continue;
+      if (v > 0) posSum += v;
+      else if (v < 0) negSum += v;
+    }
+    const net = finiteAmount(d.amount);
+    maxVal = Math.max(maxVal, posSum, net ?? 0);
+    minVal = Math.min(minVal, negSum, net ?? 0);
+  }
+
+  if (minVal >= 0) {
+    if (maxVal <= 0) {
+      return {min: 0, max: 4, step: 1, ticks: [0, 1, 2, 3, 4]};
+    }
+    if (unit === 'count') {
+      const step = Math.max(1, Math.ceil(maxVal / 4));
+      return {min: 0, max: step * 4, step, ticks: [0, step, step * 2, step * 3, step * 4]};
+    }
+    const scale = 10 ** Math.floor(Math.log10(maxVal / 4));
+    const nice = NICE_MULTIPLIERS.find(n => n * scale * 4 >= maxVal) ?? 10;
+    const step = nice * scale;
+    return {min: 0, max: step * 4, step, ticks: [0, step, step * 2, step * 3, step * 4]};
+  }
+
+  const posExtent = Math.max(0, maxVal);
+  const negExtent = Math.abs(minVal);
+  const span = posExtent + negExtent;
+  let exponent = Math.floor(Math.log10(span / 4));
+  let step = 10 ** exponent;
+  let posSteps = Math.ceil(posExtent / step);
+  let negSteps = Math.max(1, Math.ceil(negExtent / step));
+
+  let found = false;
+  for (let pass = 0; pass < 3 && !found; pass++) {
+    const base = 10 ** (exponent + pass);
+    for (const m of NICE_MULTIPLIERS) {
+      const candidate = m * base;
+      const pSteps = Math.ceil(posExtent / candidate);
+      const nSteps = Math.max(1, Math.ceil(negExtent / candidate));
+      if (pSteps + nSteps <= 5) {
+        step = candidate;
+        posSteps = pSteps;
+        negSteps = nSteps;
+        found = true;
+        break;
+      }
     }
   }
-  if (peak <= 0) return {step: 1, max: 4};
-  if (unit === 'count') {
-    const step = Math.max(1, Math.ceil(peak / 4));
-    return {step, max: step * 4};
-  }
-  const raw = peak / 4;
-  const scale = 10 ** Math.floor(Math.log10(raw));
-  const nice = [1, 1.5, 2, 2.5, 3, 4, 5, 6, 8, 10].find(n => n * scale * 4 >= peak) ?? 10;
-  const step = nice * scale;
-  return {step, max: step * 4};
+
+  const ticks = Array.from({length: posSteps + negSteps + 1}, (_, i) => {
+    const raw = (i - negSteps) * step;
+    const rounded = Number(raw.toPrecision(12));
+    return rounded === 0 ? 0 : rounded;
+  });
+  return {
+    min: ticks[0],
+    max: ticks[ticks.length - 1],
+    step,
+    ticks,
+  };
 }
 
 export function formatCompactAxis(value: number): string {
   if (value === 0) return '0';
-  if (value >= 1_000_000) {
-    const m = value / 1_000_000;
-    return `${Number.isInteger(m) ? m : m.toFixed(1)}M`;
+  const sign = value < 0 ? '-' : '';
+  const abs = Math.abs(value);
+  if (abs >= 1_000_000) {
+    const m = abs / 1_000_000;
+    return `${sign}${Number.isInteger(m) ? m : m.toFixed(1)}M`;
   }
-  if (value >= 1_000) {
-    const k = value / 1_000;
-    return `${Number.isInteger(k) ? k : k.toFixed(1)}k`;
+  if (abs >= 1_000) {
+    const k = abs / 1_000;
+    return `${sign}${Number.isInteger(k) ? k : k.toFixed(1)}k`;
   }
-  return Number.isInteger(value) ? String(value) : value.toFixed(1);
+  return `${sign}${Number.isInteger(abs) ? String(abs) : Number(abs.toFixed(1))}`;
 }
 
 export function buildMonotonePath(points: readonly {x: number; y: number}[]): string {
@@ -175,6 +298,111 @@ export function buildMonotonePath(points: readonly {x: number; y: number}[]): st
     d += ` C${c1x.toFixed(2)} ${c1y.toFixed(2)} ${c2x.toFixed(2)} ${c2y.toFixed(2)} ${b.x.toFixed(2)} ${b.y.toFixed(2)}`;
   }
   return d;
+}
+
+export function buildTrendChartGeometry(
+  daily: OverviewBi['daily'],
+  unit: OverviewUnit,
+  opts: {width: number; height: number; hasPreviousSeries: boolean},
+): TrendChartGeometry {
+  const scale = computeChartScale(daily, unit);
+  const ticks = Math.max(1, daily.length);
+  const leftPad = unit === 'count' ? 26 : (scale.min < 0 ? 48 : 42);
+  const topPad = 16;
+  const baseY = opts.height - 26;
+  const rightX = opts.width - 12;
+  const dx = Math.max(40, rightX - leftPad);
+  const dy = Math.max(40, baseY - topPad);
+  const span = Math.max(1e-9, scale.max - scale.min);
+
+  const xAt = (i: number) => leftPad + dx * ((i + 0.5) / ticks);
+  const yAt = (v: number) => baseY - ((v - scale.min) / span) * dy;
+  const zeroY = yAt(0);
+  const barWidth = Math.max(2.5, (dx / ticks) * 0.64);
+
+  const bars: ChartDayGeometry[] = daily.map((d, i) => {
+    const cx = xAt(i);
+    let posAcc = 0;
+    let negAcc = 0;
+    const blocks: ChartBarBlock[] = [];
+    for (const st of d.stages) {
+      const val = unit === 'count' ? st.count : finiteAmount(st.amount);
+      if (val === null || val === 0) continue;
+      if (val > 0) {
+        const prevTop = yAt(posAcc);
+        const nextTop = yAt(posAcc + val);
+        const height = Math.max(1.5, prevTop - nextTop - 0.8);
+        const y = prevTop - height;
+        posAcc += val;
+        blocks.push({stage: st.stage, y, height, value: val});
+      } else {
+        const prevBottom = yAt(negAcc);
+        const nextBottom = yAt(negAcc + val);
+        const height = Math.max(1.5, nextBottom - prevBottom - 0.8);
+        const y = prevBottom + 0.8;
+        negAcc += val;
+        blocks.push({stage: st.stage, y, height, value: val});
+      }
+    }
+
+    let netY: number | null;
+    if (unit === 'count') {
+      netY = yAt(d.count);
+    } else if (d.count === 0) {
+      netY = zeroY;
+    } else {
+      const net = finiteAmount(d.amount);
+      netY = net === null ? null : yAt(net);
+    }
+
+    return {day: d.day, date: d.date, cx, netY, blocks};
+  });
+
+  const previousSegments: ChartPreviousPoint[][] = [];
+  if (opts.hasPreviousSeries) {
+    let run: ChartPreviousPoint[] = [];
+    for (let i = 0; i < daily.length; i++) {
+      const val = previousDayPlotValue(daily[i].previous, unit);
+      if (val === null) {
+        if (run.length) {
+          previousSegments.push(run);
+          run = [];
+        }
+        continue;
+      }
+      run.push({
+        day: daily[i].day,
+        date: daily[i].date,
+        x: xAt(i),
+        y: yAt(val),
+        value: val,
+      });
+    }
+    if (run.length) previousSegments.push(run);
+  }
+
+  const previousPaths = previousSegments
+    .filter(seg => seg.length >= 2)
+    .map(seg => buildMonotonePath(seg));
+  const previousIsolatedDots = previousSegments
+    .filter(seg => seg.length === 1)
+    .map(seg => seg[0]);
+
+  return {
+    scale,
+    leftPad,
+    topPad,
+    baseY,
+    rightX,
+    dx,
+    dy,
+    zeroY,
+    barWidth,
+    bars,
+    previousSegments,
+    previousPaths,
+    previousIsolatedDots,
+  };
 }
 
 export function priorityCustomersOf(crm: OverviewBi['crm']): OverviewBiCustomer[] {

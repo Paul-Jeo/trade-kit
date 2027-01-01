@@ -13,7 +13,7 @@ import {
 import {ShellRightPanelToggle} from '../shared/ShellRightPanelToggle';
 import {useStore} from '../shared/store-context';
 import {Btn, Empty, IconBtn, Modal} from '../shared/ui';
-import {companyOrders, computeOverviewBi, type OverviewScope, type OverviewSession} from './overview-metrics';
+import {computeOverviewBi, type OverviewScope, type OverviewSession} from './overview-metrics';
 import {startOverviewSync} from './overview-sync';
 import {
   customerPrimaryStageLabel, filterOverviewOrders, formatShortMonthDay,
@@ -107,14 +107,6 @@ export function OverviewPage() {
     }),
     [data, company.id, snapshot, overviewSession, requestedScope, selectedMonth, selectedCurrency],
   );
-
-  const latestOrderMonth = useMemo(() => {
-    const months = companyOrders(data.quotes, company.id)
-      .filter(q => /^\d{4}-\d{2}-\d{2}$/.test(q.date || ''))
-      .map(q => q.date.slice(0, 7))
-      .sort((a, b) => b.localeCompare(a));
-    return months[0] ?? null;
-  }, [data.quotes, company.id]);
 
   const workTab: OverviewWorkTab = workTabOverride ?? (bi.scope === 'mine' ? 'customers' : 'orders');
 
@@ -656,9 +648,9 @@ export function OverviewPage() {
               <div className="ov-empty-wrap">
                 <Empty title="当前范围暂无订单" variant="tray">
                   <div className="ov-row ov-wrap ov-empty-actions">
-                    {latestOrderMonth && latestOrderMonth !== bi.month && (
-                      <Btn onClick={() => handleMonthChange(latestOrderMonth)}>
-                        查看 {latestOrderMonth}
+                    {bi.latestActiveMonth && bi.latestActiveMonth !== bi.month && (
+                      <Btn onClick={() => handleMonthChange(bi.latestActiveMonth!)}>
+                        查看 {bi.latestActiveMonth}
                       </Btn>
                     )}
                     <Link className="btn primary" to="/orders/new">

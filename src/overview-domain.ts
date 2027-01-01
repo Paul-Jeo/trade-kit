@@ -140,7 +140,7 @@ function computeOrderStageProblems(q: Quote, stage: OverviewStage): Map<Overview
 
 function attentionOrder(q: Quote, stage: OrderStage, amount: Decimal | null): AttentionOrder {
   const currency = q.currency || 'USD';
-  const needsProducts = stage !== 'quote' && !boughtProducts(q.schemes[0].products).length;
+  const needsProducts = stage !== 'quote' && !boughtProducts(q.schemes?.[0]?.products ?? []).length;
   let issueCount = needsProducts ? 1 : 0;
   let targetSection: OverviewSection = needsProducts ? 'products' : overviewStageDocs[stage][0];
   for (const [section, count] of computeOrderStageProblems(q, stage)) {
@@ -376,6 +376,12 @@ export function computeOverviewBi(
     (b.amount && a.amount ? b.amount.comparedTo(a.amount) : 0) || b.count - a.count || a.currency.localeCompare(b.currency));
   const currency = options.currency && currencies.includes(options.currency) ? options.currency : ranking[0].currency;
   const selected = (q: Quote) => (q.currency || 'USD') === currency;
+  let latestActiveMonth: string | null = null;
+  for (const q of scoped) {
+    if (!selected(q)) continue;
+    const candidate = q.date.slice(0, 7);
+    if (latestActiveMonth === null || candidate > latestActiveMonth) latestActiveMonth = candidate;
+  }
   const orders: OverviewBiOrder[] = current.filter(selected).map(q => {
     const customerId = q.doc?.customerPick?.customerId;
     const { stage, amount } = measure(q);
@@ -403,7 +409,7 @@ export function computeOverviewBi(
   } : null;
   return {
     scope, scopeSupport, scopeNotice, unassigned,
-    month, previousMonth, currencies: ranking.map(r => r.currency), currency,
+    month, previousMonth, latestActiveMonth, currencies: ranking.map(r => r.currency), currency,
     amountBasis: '按订单日期和当前阶段统计单证额（含报价，非实收）',
     orders, missingOrders, completeCount, completeRate: orders.length ? completeCount / orders.length : null,
     monthTotals: amountSummary(orders), previousTotals: amountSummary(previous), stages: stageBreakdown(orders), daily,

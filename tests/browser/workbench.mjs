@@ -8584,9 +8584,10 @@ test('Overview BI Scheme B: 6 KPIs, stacked trend + prior dashed line, gauge, sc
     if (customer) o.doc.customerPick = {customerId: customer.id, syncedAt: `${date}T00:00:00Z`};
     o.schemes[0].products[0].name = opts.missingProduct ? '' : 'JA Solar 715W';
     o.schemes[0].products[0].unit = 'PCS';
-    o.schemes[0].products[0].quantity = '10';
+    o.schemes[0].products[0].quantity = opts.quantity ?? '10';
     o.schemes[0].products[0].price = price;
     o.schemes[0].products[0].quoteOnly = Boolean(opts.quoteOnly);
+    if (opts.discount) o.schemes[0].discount = opts.discount;
     return o;
   }
 
@@ -8598,10 +8599,12 @@ test('Overview BI Scheme B: 6 KPIs, stacked trend + prior dashed line, gauge, sc
   const oLinDealMissing = makeOrder('lin-02', `${curMonth}-10`, cLin, 'deal', '200', 'USD', {quoteOnly: true});
   const oChenShip = makeOrder('chen-01', `${curMonth}-05`, cChen, 'shipping', '300');
   const oUnassigned = makeOrder('un-01', `${curMonth}-12`, cUnassigned, 'quote', '50');
+  const oNegDeal = makeOrder('neg-01', `${curMonth}-12`, cUnassigned, 'deal', '10', 'USD', {quantity: '1', discount: '20'});
   const oPrevLin = makeOrder('prev-01', `${prevMonth}-05`, cLin, 'quote', '80');
+  const oPrevMissing = makeOrder('prev-miss', `${prevMonth}-08`, cChen, 'quote', '');
   const oPrevChen = makeOrder('prev-02', `${prevMonth}-10`, cChen, 'deal', '120');
   const oEur = makeOrder('eur-01', `${curMonth}-08`, cLin, 'quote', '20', 'EUR');
-  data.quotes = [oLinQuote, oLinDealMissing, oChenShip, oUnassigned, oPrevLin, oPrevChen, oEur];
+  data.quotes = [oLinQuote, oLinDealMissing, oChenShip, oUnassigned, oNegDeal, oPrevLin, oPrevMissing, oPrevChen, oEur];
 
   const snapshot = makeBrowserCrmSnapshot(rawCustomers);
   let sessionPayload = {openAccess: false, user: {id: 'u-lin', role: 'admin', name: '林晓'}};
@@ -8642,9 +8645,9 @@ test('Overview BI Scheme B: 6 KPIs, stacked trend + prior dashed line, gauge, sc
   await page.goto('https://trade-kit.test/');
   await page.getByRole('heading', {name: '生意概览'}).waitFor();
 
-  // 1. Verify 6 KPI cards, truthful copy, basis markers, stacked bars + previous dashed line, gauge, priority, CRM grid, order table
+  // 1. Verify 6 KPI cards, truthful copy, basis markers, signed stacked bars + segmented previous dashed line, gauge, priority, CRM grid, order table
   assert.equal(await page.locator('.ov-strip .ov-kpi').count(), 6);
-  assert.equal(await page.locator('[data-kpi="month-orders"] b').textContent(), '4');
+  assert.equal(await page.locator('[data-kpi="month-orders"] b').textContent(), '5');
   assert.equal(await page.locator('[data-kpi="active-customers"] b').textContent(), '3');
   assert.equal(await page.locator('[data-kpi="must-reply"] b').textContent(), '1');
   assert.equal(await page.locator('[data-kpi="due-followup"] b').textContent(), '2');
@@ -8653,35 +8656,44 @@ test('Overview BI Scheme B: 6 KPIs, stacked trend + prior dashed line, gauge, sc
   await page.getByText(/按当前阶段，非历史转化/).waitFor();
   assert.equal(await page.getByText(/其中逾期|跟进逾期/).count(), 0);
 
-  // Stacked bars + previous dashed line rendered
-  assert.ok(await page.locator('.ov-chart .ov-col rect').count() >= 3);
-  assert.equal(await page.locator('.ov-chart .ov-prev-line').count(), 1);
-  // Big total in USD = 1000 + 3000 + 500 = 4,500.00 (excludes EUR 4000 and null deal-missing)
-  await page.locator('.ov-sum').filter({hasText: '4,500.00'}).waitFor();
+  // Signed stacked bars (both positive and negative blocks on day 12) + segmented previous dashed line (broken at prevMonth-08)
+  assert.ok(await page.locator('.ov-chart .ov-col rect[data-sign="positive"]').count() >= 3);
+  assert.equal(await page.locator('.ov-chart .ov-col rect[data-sign="negative"]').count(), 1);
+  assert.equal(await page.locator('.ov-chart path[data-zero-line="true"]').count(), 1);
+  assert.equal(await page.locator('.ov-chart .ov-prev-line').count(), 2);
+  // Big total in USD = 1000 + 3000 + 500 - 10 = 4,490.00 (excludes EUR 200 and null deal-missing)
+  await page.locator('.ov-sum').filter({hasText: '4,490.00'}).waitFor();
   // Currency switch to EUR isolates EUR orders only
   await page.getByLabel('单证币种').selectOption('EUR');
   await page.locator('.ov-sum').filter({hasText: '200.00'}).waitFor();
   assert.equal(await page.locator('[data-kpi="month-orders"] b').textContent(), '1');
   await page.getByLabel('单证币种').selectOption('USD');
-  await page.locator('.ov-sum').filter({hasText: '4,500.00'}).waitFor();
+  await page.locator('.ov-sum').filter({hasText: '4,490.00'}).waitFor();
 
   // Unit switch 金额 / 单数 + basis modal
   await page.getByRole('group', {name: '统计单位'}).getByRole('button', {name: '单数'}).click();
-  await page.locator('.ov-sum').filter({hasText: /^4$/}).waitFor();
+  await page.locator('.ov-sum').filter({hasText: /^5$/}).waitFor();
   await page.getByRole('group', {name: '统计单位'}).getByRole('button', {name: '金额'}).click();
   await page.getByRole('button', {name: '查看统计口径'}).click();
   await page.getByRole('dialog', {name: '统计口径'}).waitFor();
   await page.keyboard.press('Escape');
 
-  // 2. Click specific day on chart (day 5 has 2 orders: oLinQuote & oChenShip) -> filters order table + clear button works
+  // 2. Click specific day on chart (day 5 has 2 orders: oLinQuote & oChenShip) + keyboard ArrowRight + Enter selects next day (day 6)
   const day5 = `${curMonth}-05`;
-  const chartBox = await page.locator('.ov-chart').boundingBox();
+  const day6 = `${curMonth}-06`;
+  const chart = page.locator('.ov-chart');
+  const chartBox = await chart.boundingBox();
   const day5Rect = await page.locator(`.ov-chart .ov-col[data-day="${day5}"]`).boundingBox();
   await page.mouse.click(day5Rect.x + day5Rect.width / 2, chartBox.y + chartBox.height / 2);
   await page.locator('.ov-filter-chip', {hasText: `日期：${day5}`}).waitFor();
   assert.equal(await page.locator('.ov-bottom a.ov-ord').count(), 2);
-  await page.getByRole('button', {name: '清除筛选'}).click();
-  assert.equal(await page.locator('.ov-bottom a.ov-ord').count(), 4);
+  await chart.focus();
+  await page.keyboard.press('ArrowRight');
+  await page.keyboard.press('Enter');
+  await page.locator('.ov-filter-chip', {hasText: `日期：${day6}`}).waitFor();
+  assert.equal(await page.locator('.ov-bottom a.ov-ord').count(), 0);
+  await page.getByRole('button', {name: '清除筛选'}).first().click();
+  assert.equal(await page.locator('.ov-bottom a.ov-ord').count(), 5);
 
   // 3. Click missing KPI -> filters order table to missing orders; clicking missing order navigates directly to its targetSection (products)
   await page.locator('[data-kpi="missing-orders"]').click();
@@ -8705,20 +8717,21 @@ test('Overview BI Scheme B: 6 KPIs, stacked trend + prior dashed line, gauge, sc
   await page.locator('.ov-work a.ov-task').first().click();
   await page.waitForURL(/\/customers\?customer=cust-lin/);
 
-  // 5. Empty month -> gauge shows '—' and order empty state appears
+  // 5. Empty month -> gauge shows '—', empty state shows scoped latestActiveMonth jump button that restores curMonth
   await page.goto('https://trade-kit.test/');
   await page.getByLabel('订单月份').selectOption(emptyMonth);
   await page.locator('.ov-gauge .ov-empty-rate', {hasText: '—'}).waitFor();
   await page.getByRole('heading', {name: '当前范围暂无订单'}).waitFor();
-  await page.getByLabel('订单月份').selectOption(curMonth);
+  await page.getByRole('button', {name: `查看 ${curMonth}`}).click();
+  await page.locator('[data-kpi="month-orders"] b', {hasText: /^5$/}).waitFor();
 
   // 6. CRM failure shows alert with Retry without blocking order BI data; clicking Retry recovers CRM
   failCrm = true;
   await page.reload();
   await page.locator('.ov-alert[role="alert"]').waitFor();
-  assert.equal(await page.locator('[data-kpi="month-orders"] b').textContent(), '4');
+  assert.equal(await page.locator('[data-kpi="month-orders"] b').textContent(), '5');
   assert.equal(await page.locator('[data-kpi="active-customers"] b').textContent(), '—');
-  await page.locator('.ov-sum').filter({hasText: '4,500.00'}).waitFor();
+  await page.locator('.ov-sum').filter({hasText: '4,490.00'}).waitFor();
   failCrm = false;
   await page.locator('.ov-alert').getByRole('button', {name: '重试'}).click();
   await page.locator('[data-kpi="active-customers"] b', {hasText: '3'}).waitFor();
@@ -8757,12 +8770,15 @@ test('Overview BI Scheme B: 6 KPIs, stacked trend + prior dashed line, gauge, sc
     }
   }
 
-  // 1440px + 312px Global Bot Sidebar concurrently open -> 0 horizontal overflow
+  // 1440px + 312px Global Bot Sidebar concurrently open -> ~312px rendered width & 0 horizontal overflow
   await page.emulateMedia({colorScheme: 'light'});
   await page.setViewportSize({width: 1440, height: 900});
   await page.locator('[data-shell-right-toggle="header"]').click();
-  await page.locator('.global-bot-sidebar').waitFor();
+  const botSidebar = page.locator('.global-bot-sidebar');
+  await botSidebar.waitFor();
   await page.waitForTimeout(120);
+  const botBox = await botSidebar.boundingBox();
+  assert.ok(botBox && Math.abs(botBox.width - 312) <= 2, `expected ~312px bot sidebar, got ${botBox?.width}`);
   const botOverflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
   assert.equal(botOverflow, 0, `1440px + 312px bot sidebar overflow=${botOverflow}`);
 });

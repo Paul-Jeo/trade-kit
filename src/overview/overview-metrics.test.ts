@@ -10,8 +10,9 @@ import {computeOverviewMetrics, formatCurrencyBuckets, orderStageAmount} from '.
 import {filterCustomerSummaries, summarizeCustomers} from '../crm/customer-views.ts';
 import {computeOverviewBi, type OverviewSession} from '../overview-domain.ts';
 import {
-  buildMonotonePath, computeChartScale, computeMoMDelta, filterOverviewOrders,
-  formatCompactAxis, overviewMonthOptions, priorityCustomersOf, splitMoneyParts,
+  buildMonotonePath, buildTrendChartGeometry, computeChartScale, computeMoMDelta,
+  filterOverviewOrders, formatCompactAxis, overviewMonthOptions, previousDayPlotValue,
+  priorityCustomersOf, splitMoneyParts,
 } from './overview-view.ts';
 import {DEFAULT_CRM_TAG_CATALOG, type CrmOpportunity} from '../crm-domain.ts';
 import type {CrmDashboardSnapshotInput} from '../crm-dashboard.ts';
@@ -447,4 +448,108 @@ test('overview view helpers format months, scales, MoM deltas, filters, and prio
   const priority = priorityCustomersOf(bi.crm);
   assert.equal(priority.length, 3);
   assert.equal(priority[0].mustReply, true);
+});
+
+test('trend chart geometry separates missing amounts, real zero, negative net, and positive net without dropping missing to zero', () => {
+  const {data, companyId, order, snapshot} = biFixture();
+  // Current month (2026-12):
+  // Day 05: quote +100 AND deal -10 on the same day -> positive above zero, negative below zero
+  const pos = order('2026-12-05', '100');
+  pos.doc!.stage = 'quote';
+  const neg = order('2026-12-05', '10');
+  neg.doc!.stage = 'deal';
+  neg.schemes[0].products[0].quoteOnly = false;
+  neg.schemes[0].discount = '20'; // 10 - 20 = -10
+  // Day 06: real zero amount
+  const realZero = order('2026-12-06', '10');
+  realZero.schemes[0].discount = '10'; // 0
+  // Day 07: missing amount (count > 0, amount === null)
+  order('2026-12-07', 'invalid');
+
+  // Previous month (2026-11):
+  // Day 04: +40, Day 05: missing amount (must BREAK line!), Day 06: real zero (0), Day 07: -10
+  order('2026-11-04', '40');
+  order('2026-11-05', 'invalid');
+  const prevZero = order('2026-11-06', '10');
+  prevZero.schemes[0].discount = '10';
+  const prevNeg = order('2026-11-07', '10');
+  prevNeg.schemes[0].discount = '20';
+
+  const bi = computeOverviewBi(data, companyId, snapshot, admin, {month: '2026-12'});
+  // Previous day plot value contract
+  assert.equal(previousDayPlotValue(bi.daily[3].previous, 'amount'), 40);
+  assert.equal(previousDayPlotValue(bi.daily[4].previous, 'amount'), null); // missing amount -> gap, never 0
+  assert.equal(previousDayPlotValue(bi.daily[5].previous, 'amount'), 0);    // real zero -> 0
+  assert.equal(previousDayPlotValue(bi.daily[6].previous, 'amount'), -10);  // negative -> -10
+
+  const geom = buildTrendChartGeometry(bi.daily, 'amount', {width: 600, height: 220, hasPreviousSeries: true});
+  // Signed Y-axis includes negative ticks and exact 0 tick
+  assert.ok(geom.scale.min < 0);
+  assert.ok(geom.scale.max >= 100);
+  assert.ok(geom.scale.ticks.includes(0));
+  assert.equal(formatCompactAxis(-10), '-10');
+  assert.equal(formatCompactAxis(-1500), '-1.5k');
+
+  // Day 05: both +100 (above zeroY) and -10 (below zeroY) blocks rendered independently
+  const day5 = geom.bars[4];
+  const quoteBlock = day5.blocks.find(b => b.stage === 'quote');
+  const dealBlock = day5.blocks.find(b => b.stage === 'deal');
+  assert.ok(quoteBlock && quoteBlock.value === 100);
+  assert.ok(dealBlock && dealBlock.value === -10);
+  assert.ok(quoteBlock.y + quoteBlock.height <= geom.zeroY + 0.01);
+  assert.ok(dealBlock.y >= geom.zeroY);
+
+  // Day 06: real zero plots at zeroY without fake bars
+  assert.equal(geom.bars[5].blocks.length, 0);
+  assert.ok(geom.bars[5].netY !== null && Math.abs(geom.bars[5].netY - geom.zeroY) < 0.01);
+
+  // Day 07: missing amount produces no bar and null netY (not 0)
+  assert.equal(geom.bars[6].blocks.length, 0);
+  assert.equal(geom.bars[6].netY, null);
+
+  // Previous month dashed line breaks at day 05 -> 2 distinct segments; day 05 is absent from all segments
+  assert.equal(geom.previousSegments.length, 2);
+  assert.equal(geom.previousPaths.length, 2);
+  assert.equal(geom.previousSegments.flat().some(p => p.day === 5), false);
+  const day6Prev = geom.previousSegments.flat().find(p => p.day === 6);
+  const day7Prev = geom.previousSegments.flat().find(p => p.day === 7);
+  assert.ok(day6Prev && Math.abs(day6Prev.y - geom.zeroY) < 0.01);
+  assert.ok(day7Prev && day7Prev.y > geom.zeroY);
+
+  // Count mode stays continuous (missing-amount order still counts as 1 order)
+  const countGeom = buildTrendChartGeometry(bi.daily, 'count', {width: 600, height: 220, hasPreviousSeries: true});
+  assert.equal(countGeom.scale.min, 0);
+  assert.equal(countGeom.previousSegments.length, 1);
+  assert.equal(countGeom.previousSegments[0].length, 30);
+});
+
+test('BI latestActiveMonth strictly respects personal scope ownership and selected currency', () => {
+  // Case 1: Member only has USD in 2026-10, colleague has USD in 2026-11, viewing 2026-12 -> 2026-10
+  {
+    const {data, companyId, mine, other, order, snapshot} = biFixture();
+    order('2026-10-15', '100', 'USD', mine);
+    order('2026-11-20', '500', 'USD', other);
+    const bi = computeOverviewBi(data, companyId, snapshot, member, {month: '2026-12', currency: 'USD'});
+    assert.equal(bi.orders.length, 0);
+    assert.equal(bi.latestActiveMonth, '2026-10');
+  }
+
+  // Case 2: Admin selects USD, has USD in 2026-10, only EUR in 2026-11, viewing 2026-12 -> 2026-10
+  {
+    const {data, companyId, mine, order, snapshot} = biFixture();
+    order('2026-10-12', '100', 'USD', mine);
+    order('2026-11-18', '900', 'EUR', mine);
+    const bi = computeOverviewBi(data, companyId, snapshot, admin, {month: '2026-12', currency: 'USD'});
+    assert.equal(bi.orders.length, 0);
+    assert.equal(bi.latestActiveMonth, '2026-10');
+    const eurBi = computeOverviewBi(data, companyId, snapshot, admin, {month: '2026-12', currency: 'EUR'});
+    assert.equal(eurBi.latestActiveMonth, '2026-11');
+  }
+
+  // Case 3: No orders in scope/currency -> null
+  {
+    const {data, companyId, snapshot} = biFixture();
+    const bi = computeOverviewBi(data, companyId, snapshot, admin, {month: '2026-12', currency: 'USD'});
+    assert.equal(bi.latestActiveMonth, null);
+  }
 });
