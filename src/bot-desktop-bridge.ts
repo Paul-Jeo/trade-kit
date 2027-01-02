@@ -273,15 +273,7 @@ export interface BotHomeInfo {
   };
 }
 
-export type BotWorkspaceMutationScope =
-  | 'workspace'
-  | 'crm'
-  | 'kb'
-  | 'chat'
-  | 'bots'
-  | 'settings'
-  | 'exports'
-  | 'shares';
+export type BotWorkspaceMutationScope = import('./bot-tools.ts').VelaCoreMutationScope;
 
 export interface BotWorkspaceMutatedEvent {
   opId: string;

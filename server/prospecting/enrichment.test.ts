@@ -203,6 +203,38 @@ test('PATCH /leads/:id and POST /leads/:id/enrich persist contact details, notes
     assert.equal(leads[0].whatsapp, '+84905111222');
     assert.equal(leads[0].ignored, true);
     assert.equal(leads[0].notes, '已报价 500 套');
+    const patch = async (body: object, status = 200) => {
+      const res = await fetch(base + '/api/prospecting/leads/' + leadId, {
+        method: 'PATCH', headers: { ...headers, cookie }, body: JSON.stringify(body),
+      });
+      assert.equal(res.status, status, JSON.stringify(body));
+      return res.json();
+    };
+    const addr = {id:'a',kind:'operating',address:'Road 1',mapsVerdict:'mismatch',mapsUrl:'https://maps.google.com/?q=One'};
+    const addresses = [addr,{...addr,id:'b',kind:'registered',mapsVerdict:'unverified',mapsUrl:''}];
+    const primary = {id:'p',name:'Kim',title:'Buyer',email:'kim@new.test',phone:'123',whatsapp:'456',isPrimary:true};
+    const contacts = [{id:'other',name:'Li'},primary];
+    const updated = await patch({addresses,contacts,verificationHold:true});
+    assert.deepEqual(updated.addresses,addresses);
+    assert.deepEqual(updated.contacts,contacts);
+    assert.equal(updated.verificationHold,true);
+    assert.match(updated.outreachEligibility.reason,/地址/);
+    assert.deepEqual([updated.contactPerson,updated.contactTitle,updated.email,updated.phone,updated.whatsapp],
+      ['Kim','Buyer','kim@new.test','123','456']);
+    const saved = (await db.query('SELECT identity_keys,outreach_ineligible_reason FROM prospect_leads WHERE id=$1',[leadId])).rows[0];
+    assert.ok(saved.identity_keys.includes('email:kim@new.test'));
+    assert.equal(saved.outreach_ineligible_reason,updated.outreachEligibility.reason);
+    const revised = await patch({contactTitle:'Director',email:'direct@new.test',verificationHold:false});
+    assert.deepEqual(revised.contacts[1],{...primary,title:'Director',email:'direct@new.test'});
+    for (const invalid of [{verificationHold:'true'},{contactTitle:'\u0001'},{contactTitle:'\ud800'},{contactTitle:'a'.repeat(161)},
+      {addresses:null},{addresses:Array(11).fill(addr)},{addresses:[{...addr,mapsUrl:'https://bad.test'}]},
+      {addresses:[{...addr,address:'a'.repeat(401)}]},{addresses:[{...addr,mapsNote:'a'.repeat(1001)}]},
+      {contacts:[{...primary,email:'invalid'}]},{contacts:Array(11).fill(primary)},{contacts:[primary,{...primary,id:'z'}]}])
+      await patch(invalid,400);
+    const reread = (await (await fetch(base+'/api/prospecting/leads',{headers:{...headers,cookie}})).json())[0];
+    assert.deepEqual(reread.contacts,revised.contacts);
+    assert.equal(reread.verificationHold,false);
+
 
     // Verify searchDegraded + degraded fallbackReason persist cleanly to prospect_batches and return over HTTP.
     const { writeBatch, getBatch } = await import('./store.ts');

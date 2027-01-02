@@ -1,17 +1,18 @@
 import { randomUUID } from 'node:crypto';
 import type { PoolClient } from 'pg';
-import { cleanPublicText, contactEmails, evidenceInput, identityKeys, isValidOutreachEmail, outreachEligibility, publicWebUrl, recomputeLeadDossier } from '../../src/prospect-rules.ts';
+import { contactEmails, evidenceInput, identityKeys, leadUpdateInput, outreachEligibility, publicWebUrl, recomputeLeadDossier } from '../../src/prospect-rules.ts';
 import type { DossierRunInput, EvidenceInput, LeadDossier, LeadSummary, LeadUpdateInput, ProspectEvidence } from '../../src/prospect-types.ts';
 import { ApiError } from '../api-error.ts';
 import { store, workspaceId } from '../store.ts';
 import { enrichLeadWebsite, publicSearch } from './public-web.ts';
 import { validate, type Providers } from './service.ts';
-import { directory, lockMember, scope, type Directory } from './store.ts';
+import { directory, lockMember, prospectTransaction, scope, type Directory } from './store.ts';
 
 export type LeadRow = Omit<LeadSummary,'linkedCrm' | 'outreachEligibility' | 'dnc'> & {keys: string[]};
 export const leadColumns = `id,company_name AS "companyName",coalesce(domain,'') AS domain,coalesce(email,'') AS email,
   coalesce(country,'') AS country,coalesce(phone,'') AS phone,coalesce(whatsapp,'') AS whatsapp,
   coalesce(contact_person,'') AS "contactPerson",coalesce(social_links_json,'{}'::jsonb) AS "socialLinks",
+  contact_title AS "contactTitle",addresses_json AS addresses,contacts_json AS contacts,verification_hold AS "verificationHold",
   coalesce(source_url,'') AS "sourceUrl",enrichment_status AS "enrichmentStatus",
   coalesce(summary,'') AS summary,ignored,coalesce(notes,'') AS notes,identity_keys AS keys,
   source_batch_id AS "sourceBatchId",crm_customer_id AS "crmCustomerId",status,dimensions_json AS dimensions,
@@ -33,12 +34,12 @@ export function summary(row: LeadRow, index: Directory): LeadSummary {
   const {keys:_,...lead} = row;
   const dnc = isBlocked(row,index);
   return {...lead,dnc,linkedCrm:index.byId.get(lead.linkedCrmCustomerId ?? '') ?? null,
-    outreachEligibility:outreachEligibility(lead.dimensions,dnc)};
+    outreachEligibility:outreachEligibility(lead.dimensions,dnc,lead)};
 }
 
-export function listLeads(member: string) {
-  return store.transaction(async c => {
-    await c.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY');
+export function listLeads(member: string, client?: PoolClient) {
+  return prospectTransaction(client,async c => {
+    if (!client) await c.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY');
     const {rows} = await c.query<LeadRow>(`SELECT ${leadColumns},
       ARRAY(SELECT DISTINCT e.source_type FROM prospect_evidences e WHERE ${scope}
         AND e.lead_id=l.id AND e.hit_id IS NOT NULL AND e.status='active' ORDER BY e.source_type) AS "sourceTypes",
@@ -51,7 +52,7 @@ export function listLeads(member: string) {
   });
 }
 
-type Mutation = {add: EvidenceInput[]} | {action:'revoke' | 'restore'; evidenceId:string; reason?:string};
+type Mutation = {add: EvidenceInput[]; patch?: LeadUpdateInput} | {action:'revoke' | 'restore'; evidenceId:string; reason?:string};
 
 async function mutate(c: PoolClient, member: string, id: string, op: Mutation) {
   const params = [workspaceId,member,id];
@@ -90,22 +91,33 @@ export async function readEvidence(c: PoolClient, member: string, ids: string[])
   return rows;
 }
 
-export function dossier(member: string, id: string, op?: Mutation): Promise<LeadDossier> {
-  return store.transaction(async c => {
+export function dossier(member: string, id: string, op?: Mutation, client?: PoolClient): Promise<LeadDossier> {
+  return prospectTransaction(client,async c => {
     if (op) await lockMember(c,member);
     else await c.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY');
     const lead = await readLead(c,member,id,!!op);
+    const patch = op && 'add' in op && op.patch;
+    if (patch) {
+      Object.assign(lead,validate(() => leadUpdateInput(patch,lead.contacts)));
+      // Keep historical identity keys so editing a contact cannot bypass an earlier DNC.
+      lead.keys = [...new Set([...lead.keys,...identityKeys(lead)])];
+      await c.query(`UPDATE prospect_leads SET email=$4,phone=$5,whatsapp=$6,contact_person=$7,country=$8,
+        notes=$9,ignored=$10,identity_keys=$11,contact_title=$12,addresses_json=$13,contacts_json=$14,verification_hold=$15
+        WHERE ${scope} AND id=$3`,
+        [workspaceId,member,id,lead.email,lead.phone,lead.whatsapp,lead.contactPerson,lead.country,lead.notes,lead.ignored,
+          lead.keys,lead.contactTitle,JSON.stringify(lead.addresses),JSON.stringify(lead.contacts),lead.verificationHold]);
+    }
     if (op) await mutate(c,member,id,op);
     const evidences = await readEvidence(c,member,[id]);
     const result = summary(lead,await directory(c));
-    const assessment = recomputeLeadDossier(evidences,result.dnc);
+    const assessment = recomputeLeadDossier(evidences,result.dnc,lead);
     if (op) {
       result.dossierUpdatedAt = new Date().toISOString();
       const {dimensions,outreachEligibility:{eligible,reason}} = assessment;
       await c.query(`UPDATE prospect_leads SET dimensions_json=$4,outreach_eligible=$5,outreach_ineligible_reason=$6,
         dossier_updated_at=$7 WHERE ${scope} AND id=$3`,[workspaceId,member,id,dimensions,eligible,reason,result.dossierUpdatedAt]);
       if (!eligible) await c.query(`UPDATE prospect_outreach_drafts SET status='invalidated',invalidated_reason=$4,
-        updated_at=now(),version=version+1 WHERE ${scope} AND lead_id=$3 AND status='ready_for_manual_send'`,
+        updated_at=now(),version=version+1 WHERE ${scope} AND lead_id=$3 AND status IN ('ready_for_manual_send','ready_to_send')`,
         [workspaceId,member,id,'action' in op && op.action === 'revoke' ? '关键证据已撤销，' + reason : reason]);
     }
     return {...result,...assessment,evidences};
@@ -135,26 +147,8 @@ export async function runDossier(member: string, id: string, input: DossierRunIn
   return dossier(member,id,{add});
 }
 
-export async function updateLead(member: string, id: string, input: LeadUpdateInput): Promise<LeadDossier> {
-  await store.transaction(async c => {
-    await lockMember(c,member);
-    const lead = await readLead(c,member,id,true);
-    const nextEmail = input.email !== undefined ? input.email.trim().toLowerCase() : (lead.email ?? '');
-    if (input.email !== undefined && nextEmail && !isValidOutreachEmail(nextEmail)) {
-      throw new ApiError(400,'请输入有效的邮箱地址');
-    }
-    const nextPhone = input.phone !== undefined ? cleanPublicText(input.phone).slice(0,64) : (lead.phone ?? '');
-    const nextWhatsapp = input.whatsapp !== undefined ? cleanPublicText(input.whatsapp).slice(0,64) : (lead.whatsapp ?? '');
-    const nextContact = input.contactPerson !== undefined ? cleanPublicText(input.contactPerson).slice(0,120) : (lead.contactPerson ?? '');
-    const nextCountry = input.country !== undefined ? cleanPublicText(input.country).slice(0,160) : (lead.country ?? '');
-    const nextNotes = input.notes !== undefined ? input.notes.trim().slice(0,4000) : (lead.notes ?? '');
-    const nextIgnored = input.ignored !== undefined ? Boolean(input.ignored) : Boolean(lead.ignored);
-    const nextKeys = [...new Set([...lead.keys,...identityKeys({companyName:lead.companyName,domain:lead.domain,email:nextEmail})])];
-    await c.query(`UPDATE prospect_leads SET email=$4,phone=$5,whatsapp=$6,contact_person=$7,country=$8,
-      notes=$9,ignored=$10,identity_keys=$11 WHERE ${scope} AND id=$3`,
-      [workspaceId,member,id,nextEmail,nextPhone,nextWhatsapp,nextContact,nextCountry,nextNotes,nextIgnored,nextKeys]);
-  });
-  return dossier(member,id);
+export function updateLead(member: string, id: string, patch: LeadUpdateInput, add: EvidenceInput[] = [], client?: PoolClient) {
+  return dossier(member,id,{add,patch},client);
 }
 
 export async function enrichLead(member: string, id: string, providers: Providers = {}): Promise<LeadDossier> {

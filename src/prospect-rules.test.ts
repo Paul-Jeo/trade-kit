@@ -6,7 +6,17 @@ import { canDraftProspect, changeExclusion, classify, cleanPublicText, crmFieldD
   canReleaseUnconfirmedSend, SEND_RECEIPT_GRACE_MS, sendReleaseWaitMinutes,
   publicAddress, publicWebUrl, reconcile, researchInput, switchHs } from './prospect-rules.ts';
 import { CONTACT_EVENTS, DOSSIER_DIMENSIONS, PROSPECT_BUCKETS, type LeadSummary, type MarketResearchReport, type ProspectEvidence, type ProspectHit } from './prospect-types.ts';
+import { createWorkspaceMutationBus } from './shared/mutation-events.ts';
 import { prospectingClient } from './shared/prospecting-client.ts';
+
+test('committed prospect tools can refresh the prospecting view', () => {
+  const bus = createWorkspaceMutationBus({desktopClient:null});
+  let refreshed = 0;
+  const unsubscribe = bus.subscribe(() => refreshed++,{scopes:['prospecting']});
+  assert.ok(bus.emit({opId:'ingest',mutatedScopes:['prospecting'],at:new Date().toISOString()}));
+  unsubscribe();
+  assert.equal(refreshed,1);
+});
 
 test('workflow sources, region metrics and sendable review states', () => {
   for (const source of ['agent_web','google_maps','customs_public','manual_import']) assert.ok(isProspectSource(source));
@@ -219,6 +229,12 @@ test('M6 eight independent gates report all blockers on the editable version', (
   const pass = evaluateOutreachGates(draft,context);
   assert.equal(pass.length,8);
   assert.ok(pass.every(g => g.status === 'passed' && g.reason));
+  for (const lead of [{verificationHold:true},{addresses:[{id:'a',kind:'operating',address:'A',mapsVerdict:'mismatch'}]}] as const) {
+    const dossier = recomputeLeadDossier(proofs,false,lead);
+    const gates = evaluateOutreachGates(draft,{...context,dossier});
+    assert.equal(gates.length,8);
+    assert.deepEqual(gates.filter(g => g.status === 'blocked').map(g => g.code),['dossier_not_eligible']);
+  }
   const all = evaluateOutreachGates({...draft,editedBody:'保证最低价',editedSubject:'',recipientEmail:''},
     {...context,dnc:true,history:['bounced','refused'],currentCompanyId:'b',evidenceRevoked:true});
   assert.ok(all.every(g => g.status === 'blocked' && g.reason));

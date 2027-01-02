@@ -3,6 +3,8 @@
  * Zero runtime dependencies: imported by server, desktop main/stdio shim, and frontend.
  */
 import type { BotCoreModuleKey } from './bot-grants.ts';
+import { DOSSIER_DIMENSIONS, EVIDENCE_SOURCES, PROSPECT_ADDRESS_KINDS, PROSPECT_MAPS_VERDICTS,
+  PROSPECT_SOURCES } from './prospect-types.ts';
 
 export const VELA_CORE_SERVER_NAME = 'vela-core' as const;
 export const VELA_CORE_MAX_ARGS_BYTES = 16_384;
@@ -18,6 +20,7 @@ export const VELA_CORE_HTTP_TIMEOUT_MS = 20_000;
 
 export type VelaCoreMutationScope =
   | 'workspace'
+  | 'prospecting'
   | 'crm'
   | 'kb'
   | 'chat'
@@ -43,6 +46,7 @@ export interface VelaCoreToolReceipt {
 }
 
 export const VELA_CORE_READ_TOOLS = [
+  'vela_prospect_summary',
   'vela_overview_get',
   'vela_chat_list_accounts',
   'vela_chat_list_threads',
@@ -73,6 +77,10 @@ export const VELA_CORE_READ_TOOLS = [
 ] as const;
 
 export const VELA_CORE_WRITE_TOOLS = [
+  'vela_prospect_save_research',
+  'vela_prospect_ingest_candidates',
+  'vela_prospect_add_evidence',
+  'vela_prospect_save_draft',
   'vela_crm_upsert_customers',
   'vela_crm_update_customer',
   'vela_crm_manage_opportunity',
@@ -219,7 +227,68 @@ const CRM_UPSERT_ITEM_SCHEMA = {
   },
 };
 
+const text = (maxLength: number, minLength = 0) => ({type:'string',minLength,maxLength});
+const record = (properties: Record<string,unknown>, required: string[] = []) =>
+  ({type:'object',additionalProperties:false,properties,required});
+const list = (items: object, maxItems: number, minItems = 0) => ({type:'array',items,minItems,maxItems});
+const source = {url:text(2048,1),excerpt:text(1000,1),lineRef:text(100,1)};
+const contactChannels = {email:text(320),phone:text(64),whatsapp:text(64)};
+const leadDetails = {
+  ...contactChannels,contactPerson:text(120),contactTitle:text(160),country:text(160),
+  addresses:list(record({
+    id:ID_PROP,kind:{type:'string',enum:PROSPECT_ADDRESS_KINDS},address:text(400,1),country:text(160),
+    mapsUrl:text(2048),mapsVerdict:{type:'string',enum:PROSPECT_MAPS_VERDICTS},mapsNote:text(1000),
+    mapsReviewedAt:text(50),sourceUrl:text(2048),
+  },['id','kind','address','mapsVerdict']),10),
+  contacts:list(record({
+    id:ID_PROP,name:text(120),title:text(160),...contactChannels,isPrimary:{type:'boolean'},note:text(1000),
+  },['id','name']),10),
+};
+
 export const VELA_CORE_TOOL_DEFINITIONS: readonly VelaCoreToolDefinition[] = [
+  {
+    name:'vela_prospect_summary',module:'prospecting',access:'read',label:'查看获客概览',
+    description:'返回本人成员范围的获客统计、近期任务、潜客及邮箱绑定摘要。batchId 可限定任务和线索。',
+    inputSchema:record({batchId:UUID_PROP,limit:LIMIT_PROP}),
+  },
+  {
+    name:'vela_prospect_save_research',module:'prospecting',access:'write',label:'保存市场调研',
+    description:'保存调研简报、地区指标、候选 HS 编码和公开来源。仅填写可核实的原文与数字。',
+    inputSchema:record({
+      productName:text(160,1),region:text(100),customerProfile:text(300),keywords:list(text(80),20),
+      regionMetrics:list(record({region:text(100,1),note:text(1000),demandLevel:text(160),estimatedVolume:text(160),
+        priceRange:text(160)},['region','note']),100),
+      summary:text(2000),hsCandidates:list(record({code:{...text(10,4),pattern:'^[0-9]{4,10}$'},label:text(160,1)},
+        ['code','label']),8),selectedHsCode:text(10,4),sources:list(record(source,Object.keys(source)),12),
+    },['productName']),
+  },
+  {
+    name:'vela_prospect_ingest_candidates',module:'prospecting',access:'write',label:'导入获客候选',
+    description:'按来源分批导入有原文的候选企业。由 Vela 查重、过滤禁联并返回七类统计及线索编号。',
+    inputSchema:record({
+      query:text(200,1),sourceMode:{type:'string',enum:PROSPECT_SOURCES},reportId:UUID_PROP,
+      candidates:list(record({...source,...leadDetails,companyName:text(160,1),domain:text(256),sourceUrl:text(2048),
+        socialLinks:record({linkedin:text(2048),facebook:text(2048),instagram:text(2048),twitter:text(2048)}),
+        summary:text(600)},['companyName',...Object.keys(source)]),100,1),
+    },['query','candidates']),
+  },
+  {
+    name:'vela_prospect_add_evidence',module:'prospecting',access:'write',label:'补充背调证据',
+    description:'写入可追溯的四维证据并重新核验。地图和宏观统计不能证明企业直接进口。',
+    inputSchema:record({leadId:UUID_PROP,leadPatch:record({...leadDetails,notes:text(4000),verificationHold:{type:'boolean'}}),
+      evidences:list(record({...source,dimensionKey:{type:'string',enum:DOSSIER_DIMENSIONS},
+        sourceKind:{type:'string',enum:EVIDENCE_SOURCES},verdict:{type:'string',enum:['supports','contradicts','pending']}},
+        ['dimensionKey','sourceKind','verdict',...Object.keys(source)]),32,1),
+    },['leadId','evidences']),
+  },
+  {
+    name:'vela_prospect_save_draft',module:'prospecting',access:'write',label:'保存待审开发信',
+    description:'仅保存内部草稿，返回八项门禁供人工复核。不会定稿、发送或登记联系。',
+    inputSchema:record({leadId:UUID_PROP,senderCompanyId:ID_PROP,currentCompanyId:ID_PROP,recipientName:text(256),
+      recipientEmail:text(320),editedSubject:text(500,1),editedBody:text(16000,1),createOnly:{type:'boolean'}},
+      ['leadId','editedSubject','editedBody']),
+  },
+
   // ---- overview ----
   {
     name: 'vela_overview_get',

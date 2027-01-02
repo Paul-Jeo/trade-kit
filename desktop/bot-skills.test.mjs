@@ -18,6 +18,13 @@ test('PAUL-8 desktop discovery uses the same keys as the three acquisition write
     const skill = found.skills.find(s => s.id === ids[i]);
     assert.equal(skill.source,'builtin');
     assert.equal(skill.name,key);
+    const content = readFileSync(skill.path,'utf8');
+    assert.match(content,/vela-browser/);
+    assert.match(content,/vela_prospect_summary/);
+    assert.match(content,/direct_import_signal/);
+    assert.match(content,/8 项门禁/);
+    assert.ok(content.includes(['vela_prospect_save_research','vela_prospect_ingest_candidates','vela_prospect_save_draft'][i]));
+    if (i === 1) assert.match(content,/vela_prospect_add_evidence/);
     assert.ok(index.includes(ids[i]));
     assert.equal(readFileSync(join(skillsDir,ids[i],'SKILL.md'),'utf8'),readFileSync(skill.path,'utf8'));
   }

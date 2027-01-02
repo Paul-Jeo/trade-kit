@@ -2,7 +2,7 @@ import { existsSync } from "node:fs";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -107,6 +107,83 @@ test("V103 core tools on isolated PostgreSQL", async t => {
       const second = (await run("vela_chat_list_accounts",{limit:1,cursor:first.nextCursor})).result;
       assert.deepEqual([first.data[0].accountId,second.data[0].accountId],accounts.slice().sort());
       assert.deepEqual((await member.run("vela_chat_list_accounts")).result.data,[]);
+    });
+    await t.test("prospect tools keep records private, deduplicate, respect DNC and stop at a gated draft", async () => {
+      const tools = ["summary","save_research","ingest_candidates","add_evidence","save_draft"].map(s => "vela_prospect_"+s);
+      assert.deepEqual(grant.tools.filter((s:string) => s.startsWith("vela_prospect_")).sort(),tools.sort());
+      const {grantToken} = await open();
+      const use = async (name:string,args:object,status=200,opId=randomUUID()) => {
+        const reply = await run("vela_prospect_"+name,args,status,opId,grantToken);
+        if (status !== 200) return;
+        if (name !== "summary") {
+          assert.deepEqual(reply.mutatedScopes,["prospecting"]);
+          assert.equal(reply.receipt.status,"committed");
+        }
+        return reply.result.data;
+      };
+      const source = {url:"https://buyer.test/about",excerpt:"Acme imports pumps, contact kim@buyer.test",lineRef:"L4"};
+      const {report} = await use("save_research",{productName:"Pumps",summary:"Regional sales",sources:[source],
+        hsCandidates:[{code:"8413",label:"Pumps"},{code:"841370",label:"Centrifugal"}],selectedHsCode:"841370"});
+      assert.equal(report.selectedHsCode,"841370");
+      const contacts = [{id:"kim",name:"Kim",title:"Buyer",email:"kim@buyer.test",isPrimary:true}];
+      const addresses = [{id:"a",kind:"operating",address:"A",mapsVerdict:"unverified"}];
+      const item = {...source,companyName:"Acme",contacts,addresses,summary:"Industrial buyer"};
+      await db.query("INSERT INTO prospect_dnc_registry(workspace_id,identity_key) VALUES($1,'email:stop@other.test')",[workspaceId]);
+      const ingest = {query:"pumps",reportId:report.id,candidates:[item,item,
+        {...source,companyName:"DNC",contacts:[{...contacts[0],email:"stop@other.test"}]},
+        {...source,companyName:"Broken",url:"file:///not-public"}]};
+      await member.run("vela_prospect_ingest_candidates",ingest,404);
+      const opId = randomUUID();
+      const {batch,counts,leads} = await use("ingest_candidates",ingest,200,opId);
+      assert.equal((await use("ingest_candidates",ingest,200,opId)).batch.id,batch.id);
+      assert.deepEqual(counts,{new_company:1,duplicate:1,excluded:1,error:1,unchanged:0,known_new_evidence:0,pending_review:0});
+      assert.equal(leads.length,1);
+      const leadId = leads[0].id;
+      const repeated = await use("ingest_candidates",{query:"pumps",candidates:[item,{...source,companyName:"---"}]});
+      assert.equal(repeated.counts.unchanged,1);
+      assert.equal(repeated.counts.pending_review,1);
+      const more = await use("ingest_candidates",{query:"pumps",candidates:[{...item,lineRef:"L8"}]});
+      assert.equal(more.counts.known_new_evidence,1);
+      assert.equal(more.leads[0].id,leadId);
+      await use("ingest_candidates",{query:"pumps",candidates:[{...source,companyName:"Oversize",contacts:Array(11).fill(contacts[0])}]},400);
+      const evidence = {...source,dimensionKey:"direct_import_signal",sourceKind:"maps",verdict:"supports",
+        url:"https://maps.google.com/?q=Acme"};
+      await member.run("vela_prospect_add_evidence",{leadId,evidences:[evidence]},404);
+      const {dossier} = await use("add_evidence",{leadId,evidences:[evidence],leadPatch:{verificationHold:true}});
+      assert.equal(dossier.dimensions.direct_import_signal,"pending");
+      assert.equal(dossier.contactTitle,"Buyer");
+      assert.equal(dossier.summary,item.summary);
+      assert.deepEqual(dossier.addresses,addresses);
+      assert.deepEqual(dossier.contacts,contacts);
+      const evidences = ["company_identity","product_fit","direct_import_signal","contact_channel"].map(dimensionKey =>
+        ({...source,dimensionKey,sourceKind:"trade_record",verdict:"supports"}));
+      await use("add_evidence",{leadId,evidences});
+      const message = {leadId,senderCompanyId:companyId,currentCompanyId:companyId,recipientName:"Kim",
+        editedSubject:"Pumps",editedBody:"What specifications do you need?",createOnly:true};
+      await member.run("vela_prospect_save_draft",message,404);
+      const {draft,gates} = await use("save_draft",message);
+      assert.equal(draft.status,"internal_draft");
+      assert.equal(gates.length,8);
+      assert.deepEqual(gates.filter((g:{status:string}) => g.status==="blocked").map((g:{code:string}) => g.code),["dossier_not_eligible"]);
+      await use("save_draft",message,409);
+      await use("send",{leadId},400);
+      const config = join(root,"prospect-mail.json");
+      await writeFile(config,JSON.stringify([{memberId:adminId,workspaceId,senderEmail:"sales@seller.test",
+        mailChannel:"gmail",companyId,accessToken:"test-only-private-token"}]));
+      process.env.VELA_PROSPECT_MAIL_CONFIG = config;
+      const summary = await use("summary",{batchId:batch.id,limit:1});
+      assert.equal(summary.leads[0].id,leadId);
+      assert.equal(summary.analytics.draftCount,1);
+      assert.equal(summary.analytics.sentCount,0);
+      assert.deepEqual(summary.mailbox,{senderEmail:"sales@seller.test",companyId,mailChannel:"gmail"});
+      assert.ok(!JSON.stringify(summary).includes("test-only-private-token"));
+      assert.equal(summary.batches[0].id,batch.id);
+      const other = (await member.run("vela_prospect_summary")).result.data;
+      assert.equal(other.analytics.totalLeads,0);
+      assert.equal(other.mailbox,null);
+      delete process.env.VELA_PROSPECT_MAIL_CONFIG;
+      await run("vela_prospect_summary",{},403,randomUUID(),member.grant.grantToken);
+      await call("/bots/core/close",headers,{grantToken});
     });
     const tagId = (await run("vela_crm_list_tags")).result.data[0].id;
     const items = Array.from({length:100},(_,i) => ({name:"Buyer "+i,phone:"+86 123456"+String(i).padStart(4,"0"),
@@ -320,6 +397,8 @@ test("V103 core tools on isolated PostgreSQL", async t => {
       await save(bot.coreGrants,409);
       const old = await open();
       assert.equal(old.writeMode,"propose");
+      assert.ok(!old.tools.some((name:string) => name.startsWith("vela_prospect_")));
+      await run("vela_prospect_summary",{},403,randomUUID(),old.grantToken);
       assert.ok(old.tools.includes("vela_glossary_search"));
       for (const name of ["vela_overview_get","vela_companies_list","vela_templates_list","vela_settings_get","vela_order_create"])
         assert.ok(!old.tools.includes(name));

@@ -6,6 +6,9 @@ import type { BatchGenerateOutreachInput, BatchGenerateOutreachResult, BatchSend
   MapsEntry, MapsReviewInput, MarketResearchReport, ProspectBatch, ProspectConversion, ProspectCrmDiff, ProspectQuery,
   ProspectWorkspace, ResearchInput, RestoreAction } from '../prospect-types.ts';
 
+export type { LeadDossier, LeadSummary, LeadUpdateInput, ProspectAddress, ProspectAddressKind, ProspectContact,
+  ProspectMapsVerdict } from '../prospect-types.ts';
+
 function internalOnly() {
   if (typeof location !== 'undefined' && /^\/share(?:\/|$)/i.test(location.pathname))
     throw new Error('当前页面无法访问主动获客');

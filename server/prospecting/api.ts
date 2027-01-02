@@ -107,16 +107,7 @@ export function createProspectingApi(providers: Providers = {}) {
       }
       const leadPatch = /^leads\/([^/]+)$/.exec(path);
       if (req.method === 'PATCH' && leadPatch) {
-        if (body.ignored !== undefined && typeof body.ignored !== 'boolean') invalid();
-        return reply(200,await updateLead(user.id,uuid(leadPatch[1]),{
-          ignored: body.ignored,
-          notes: optionalText(body.notes,4000),
-          email: optionalText(body.email,320),
-          phone: optionalText(body.phone,64),
-          whatsapp: optionalText(body.whatsapp,64),
-          contactPerson: optionalText(body.contactPerson,120),
-          country: optionalText(body.country,160),
-        }));
+        return reply(200,await updateLead(user.id,uuid(leadPatch[1]),body));
       }
       if (req.method !== 'POST') return next();
       if (path === 'analytics/sync-replies') {

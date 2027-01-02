@@ -1,3 +1,6 @@
+import { isCrmInstant } from './crm-domain.ts';
+import { PROSPECT_ADDRESS_KINDS, PROSPECT_MAPS_VERDICTS, type LeadUpdateInput, type ProspectAddress,
+  type ProspectContact } from './prospect-types.ts';
 import { DOSSIER_DIMENSIONS, EVIDENCE_SOURCES, PROSPECT_BUCKETS, PROSPECT_CRM_FIELDS, PROSPECT_SOURCES,
   type LeadSummary, type ProspectLeadFilters, type ProspectLeadStage, type ProspectOutreachDraft, type ProspectSocialLinks,
   type ProspectSource, type RegionMarketMetric,
@@ -10,6 +13,104 @@ import { DOSSIER_DIMENSIONS, EVIDENCE_SOURCES, PROSPECT_BUCKETS, PROSPECT_CRM_FI
 function field(value: unknown, max: number) {
   if (typeof value !== 'string' || value.length > max || /[\0\ud800-\udfff]/u.test(value)) throw new Error('请检查输入内容');
   return value.trim();
+}
+
+function detailText(value: unknown, max: number) {
+  const text = field(value,max);
+  if (typeof value !== 'string' || /[\p{Cc}\p{Cs}]/u.test(value)) throw new Error('请检查联系资料');
+  const cleaned = cleanPublicText(text);
+  if (cleaned.length > max || /[\p{Cc}\p{Cs}]/u.test(cleaned)) throw new Error('请检查联系资料');
+  return cleaned;
+}
+
+function contactEmail(raw: unknown) {
+  const email = field(raw,320).toLowerCase();
+  if (email && !isValidOutreachEmail(email)) throw new Error('请输入有效的邮箱地址');
+  return email;
+}
+
+function details<T extends {id:string}>(items:T[], parse:(item:T) => T) {
+  if (!Array.isArray(items) || items.length > 10) throw new Error('地址和联系人各最多 10 条');
+  const result = items.map(item => {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) throw new Error('请检查地址或联系人');
+    return parse(item);
+  });
+  if (result.some(item => !item.id) || new Set(result.map(item => item.id)).size !== result.length)
+    throw new Error('请检查地址或联系人编号');
+  return result;
+}
+
+function parseAddress(item: ProspectAddress): ProspectAddress {
+  const {kind,mapsVerdict,mapsReviewedAt} = item;
+  const address = detailText(item.address,400);
+  if (!address || !PROSPECT_ADDRESS_KINDS.includes(kind) || !PROSPECT_MAPS_VERDICTS.includes(mapsVerdict))
+    throw new Error('请检查地址和地图核对结果');
+  const result: ProspectAddress = {id:field(item.id,128),kind,address,mapsVerdict};
+  if (item.country !== undefined) result.country = detailText(item.country,160);
+  if (item.mapsNote !== undefined) result.mapsNote = cleanPublicText(field(item.mapsNote,1000));
+  if (item.mapsUrl !== undefined) {
+    result.mapsUrl = field(item.mapsUrl,2048);
+    if (result.mapsUrl && !officialMapsUrl(result.mapsUrl)) throw new Error('请填写官方地图链接');
+  }
+  if (item.sourceUrl !== undefined) {
+    result.sourceUrl = field(item.sourceUrl,2048);
+    if (result.sourceUrl && !officialMapsUrl(result.sourceUrl)) publicWebUrl(result.sourceUrl);
+  }
+  if (mapsReviewedAt !== undefined) {
+    if (mapsReviewedAt !== null && !isCrmInstant(field(mapsReviewedAt,50))) throw new Error('请检查核对时间');
+    result.mapsReviewedAt = mapsReviewedAt;
+  }
+  return result;
+}
+
+function parseContact(item: ProspectContact): ProspectContact {
+  const result: ProspectContact = {id:field(item.id,128),name:detailText(item.name,120)};
+  if (item.title !== undefined) result.title = detailText(item.title,160);
+  if (item.email !== undefined) result.email = contactEmail(item.email);
+  if (item.phone !== undefined) result.phone = detailText(item.phone,64);
+  if (item.whatsapp !== undefined) result.whatsapp = detailText(item.whatsapp,64);
+  if (item.note !== undefined) result.note = cleanPublicText(field(item.note,1000));
+  if (item.isPrimary !== undefined) {
+    if (typeof item.isPrimary !== 'boolean') throw new Error('请检查主联系人');
+    result.isPrimary = item.isPrimary;
+  }
+  return result;
+}
+
+export function leadUpdateInput(raw: LeadUpdateInput, existing?: ProspectContact[]): LeadUpdateInput {
+  const patch: LeadUpdateInput = {};
+  for (const key of ['ignored','verificationHold'] as const) {
+    if (raw[key] === undefined) continue;
+    if (typeof raw[key] !== 'boolean') throw new Error('请检查核验状态');
+    patch[key] = raw[key];
+  }
+  if (raw.notes !== undefined) patch.notes = field(raw.notes,4000);
+  if (raw.country !== undefined) patch.country = detailText(raw.country,160);
+  if (raw.addresses !== undefined) patch.addresses = details(raw.addresses,parseAddress);
+  if (raw.contacts !== undefined) patch.contacts = details(raw.contacts,parseContact);
+  if (raw.contactTitle !== undefined) patch.contactTitle = detailText(raw.contactTitle,160);
+  if (raw.contactPerson !== undefined) patch.contactPerson = detailText(raw.contactPerson,120);
+  if (raw.email !== undefined) patch.email = contactEmail(raw.email);
+  if (raw.phone !== undefined) patch.phone = detailText(raw.phone,64);
+  if (raw.whatsapp !== undefined) patch.whatsapp = detailText(raw.whatsapp,64);
+  const contacts = patch.contacts ?? existing;
+  const primary = contacts?.filter(c => c.isPrimary);
+  if (primary && primary.length > 1) throw new Error('只能指定一位主联系人');
+  if (contacts && primary?.length) {
+    const person = {...primary[0]};
+    if (patch.contactPerson !== undefined) person.name = patch.contactPerson;
+    if (patch.contactTitle !== undefined) person.title = patch.contactTitle;
+    for (const key of ['email','phone','whatsapp'] as const) {
+      if (patch[key] !== undefined) person[key] = patch[key];
+      if (raw.contacts !== undefined) patch[key] = person[key] ?? '';
+    }
+    if (raw.contacts !== undefined) {
+      patch.contactPerson = person.name;
+      patch.contactTitle = person.title ?? '';
+    }
+    patch.contacts = contacts.map(c => c.isPrimary ? person : c);
+  }
+  return patch;
 }
 
 export function isProspectSource(value: unknown): value is ProspectSource {
@@ -436,19 +537,23 @@ function dimensionStatus(key: DossierDimension, all: readonly ProspectEvidence[]
   return verified ? 'verified' : 'pending';
 }
 
-export function recomputeLeadDossier(evidences: readonly ProspectEvidence[], dnc = false): DossierAssessment {
+type Verification = {verificationHold?:boolean; addresses?:readonly ProspectAddress[]};
+
+export function recomputeLeadDossier(evidences: readonly ProspectEvidence[], dnc = false, verification?: Verification): DossierAssessment {
   const dimensions: DossierAssessment['dimensions'] = {
     company_identity:dimensionStatus('company_identity',evidences),
     product_fit:dimensionStatus('product_fit',evidences),
     direct_import_signal:dimensionStatus('direct_import_signal',evidences),
     contact_channel:dimensionStatus('contact_channel',evidences),
   };
-  return {dimensions,outreachEligibility:outreachEligibility(dimensions,dnc)};
+  return {dimensions,outreachEligibility:outreachEligibility(dimensions,dnc,verification)};
 }
 
-export function outreachEligibility(dimensions: DossierAssessment['dimensions'], dnc: boolean) {
+export function outreachEligibility(dimensions: DossierAssessment['dimensions'], dnc: boolean, verification?: Verification) {
   const reasons = DOSSIER_DIMENSIONS.filter(k => dimensions[k] !== 'verified')
     .map(k => dimensionNames[k] + statusNames[dimensions[k]]);
+  if (verification?.verificationHold) reasons.push('已延后复核');
+  if (verification?.addresses?.some(a => a.mapsVerdict === 'mismatch')) reasons.push('地址核对不符');
   if (dnc) reasons.unshift('永久禁联');
   return {eligible:!reasons.length,reason:reasons.join('、') || null};
 }

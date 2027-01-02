@@ -17,6 +17,7 @@ if (process.isMainFrame) {
     platform: process.platform,
     setWindowTheme: theme => ipcRenderer.invoke('tk:setWindowTheme', theme),
     getAppInfo: () => ipcRenderer.invoke('tk:getAppInfo'),
+    openBrowserSpace: input => ipcRenderer.invoke('tk:openBrowserSpace', input),
     getDesktopPrefs: () => ipcRenderer.invoke('tk:getDesktopPrefs'),
     saveDesktopPrefs: patch => ipcRenderer.invoke('tk:saveDesktopPrefs', patch),
     syncSlotMetadata: input => ipcRenderer.invoke('tk:syncSlotMetadata', input),

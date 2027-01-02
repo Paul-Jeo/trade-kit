@@ -92,6 +92,7 @@ export function GlobalBotSidebar({
     ensureWorkspaceLoaded,
     desktopOnline,
     providers,
+    composerFocusNonce,
     getDraft,
     getAttachments,
     updateAttachments,
@@ -181,6 +182,12 @@ export function GlobalBotSidebar({
     if (!visible) return;
     feedEndRef.current?.scrollIntoView({block: 'end'});
   }, [visible, activeMessages.length, runningTurn?.streamText]);
+
+  useEffect(() => {
+    if (!visible || composerFocusNonce === 0) return;
+    const rafId = requestAnimationFrame(() => composerRef.current?.focus({preventScroll: true}));
+    return () => cancelAnimationFrame(rafId);
+  }, [visible, composerFocusNonce]);
 
   // Mobile overlay Escape key & focus restoration on close.
   useEffect(() => {

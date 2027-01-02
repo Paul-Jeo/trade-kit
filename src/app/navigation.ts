@@ -320,7 +320,8 @@ export function clampPopoverLayout({
 }
 
 export function isAutoCollapsedRailRoute(pathname: string): boolean {
-  return activePrimarySection(pathname) === 'trade-guide';
+  const section = activePrimarySection(pathname);
+  return section === 'trade-guide' || section === 'prospecting';
 }
 
 export function effectiveSidebarCollapsed({

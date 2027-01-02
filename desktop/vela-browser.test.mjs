@@ -26,6 +26,32 @@ function browserSession(partition) {
   };
 }
 
+test('prospect MCP passes only granted tools and notifies after committed writes', async t => {
+  const tools = ['summary','save_research','ingest_candidates','add_evidence','save_draft'].map(s => 'vela_prospect_'+s);
+  const events = [];
+  const host = await openCoreHost({
+    input:{botId:'bot',coreGrants:{enabled:true,modules:{prospecting:true}}},signal:new AbortController().signal,
+    account:{serverProof:() => ({})},origin:'https://vela.test',native:false,update:() => {},
+    session:{fetch:async (url,{body}) => {
+      if (url.endsWith('/open')) return Response.json({tools,writeMode:'direct',grantToken:'local'});
+      const {tool,opId} = JSON.parse(body);
+      return Response.json({result:{data:{}},receipt:tool && tool !== tools[0]
+        ? {tool,opId,status:'committed',mutatedScopes:['prospecting']} : undefined});
+    }},
+    onWorkspaceMutated:event => events.push(event),
+  });
+  t.after(() => host.close());
+  assert.deepEqual(host.definitions.map(t => t.name).sort(),[...tools].sort());
+  const leadId = '11223344-1122-4123-8123-111122223333';
+  const source = {url:'https://buyer.test',excerpt:'Buyer',lineRef:'L1'};
+  const calls = [{},{productName:'pumps'},{query:'pumps',candidates:[{companyName:'Buyer',...source}]},
+    {leadId,evidences:[{...source,dimensionKey:'company_identity',sourceKind:'public_web',verdict:'pending'}]},
+    {leadId,editedSubject:'Pumps',editedBody:'Interested?'}];
+  for (const [i,tool] of tools.entries()) await host.call(tool,tool,calls[i]);
+  assert.deepEqual(events.map(e => e.tool),tools.slice(1));
+  assert.ok(events.every(e => e.mutatedScopes.join() === 'prospecting'));
+});
+
 test('validateBrowserUrl permits external web origins and blocks loopback, metadata, and Vela origin', () => {
   assert.equal(validateBrowserUrl('https://www.alibaba.com/trade/search', ['https://vela.example.com']), 'https://www.alibaba.com/trade/search');
   assert.throws(() => validateBrowserUrl('file:///C:/Windows/win.ini'), /http/);

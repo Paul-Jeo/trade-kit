@@ -290,24 +290,33 @@ test('sidebar collapse state persists safely and shellOffsetPx computes exact wi
   assert.equal(shellOffsetPx({hasSidebar: true, sidebarCollapsed: true}), 54);
 });
 
-test('trade-guide auto-collapses primary sidebar to 54px rail without overriding user preference on exit', () => {
+test('trade-guide and prospecting auto-collapse primary sidebar to 54px rail without overriding user preference on exit', () => {
   assert.equal(isAutoCollapsedRailRoute('/trade-guide'), true);
   assert.equal(isAutoCollapsedRailRoute('/Trade-Guide/sales/chat-sop-overview'), true);
+  assert.equal(isAutoCollapsedRailRoute('/prospecting'), true);
+  assert.equal(isAutoCollapsedRailRoute('/Prospecting/verify'), true);
   assert.equal(isAutoCollapsedRailRoute('/settings'), false);
   assert.equal(isAutoCollapsedRailRoute('/knowledge'), false);
 
-  // Expanded user preference auto-collapses in trade-guide and restores on exit
+  // Expanded user preference auto-collapses in trade-guide and prospecting and restores on exit
   assert.equal(effectiveSidebarCollapsed({pathname: '/overview', userCollapsed: false}), false);
   assert.equal(effectiveSidebarCollapsed({pathname: '/trade-guide/sales/chat-sop-overview', userCollapsed: false}), true);
+  assert.equal(effectiveSidebarCollapsed({pathname: '/prospecting', userCollapsed: false}), true);
+  assert.equal(effectiveSidebarCollapsed({pathname: '/prospecting/verify', userCollapsed: false}), true);
   assert.equal(effectiveSidebarCollapsed({pathname: '/settings?section=ai-mcp', userCollapsed: false}), false);
 
-  // Manually collapsed user preference stays collapsed both inside and outside trade-guide
+  // Manually collapsed user preference stays collapsed both inside and outside auto-rail routes
   assert.equal(effectiveSidebarCollapsed({pathname: '/trade-guide', userCollapsed: true}), true);
+  assert.equal(effectiveSidebarCollapsed({pathname: '/prospecting/drafts', userCollapsed: true}), true);
   assert.equal(effectiveSidebarCollapsed({pathname: '/settings', userCollapsed: true}), true);
 
-  // Transient override inside trade-guide does not affect non-trade-guide routes
+  // Transient override inside auto-rail routes does not affect non-auto-rail routes
   assert.equal(
     effectiveSidebarCollapsed({pathname: '/trade-guide/intro', userCollapsed: false, routeOverride: false}),
+    false,
+  );
+  assert.equal(
+    effectiveSidebarCollapsed({pathname: '/prospecting/all', userCollapsed: false, routeOverride: false}),
     false,
   );
   assert.equal(
