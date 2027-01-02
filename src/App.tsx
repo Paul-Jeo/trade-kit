@@ -22,6 +22,7 @@ import {AppTopbar} from './app/AppTopbar';
 import {GlobalBotSidebar} from './app/GlobalBotSidebar';
 import {OrderSidebar, useMobileMenu} from './app/OrderSidebar';
 import {
+  activePrimarySection,
   effectiveSidebarCollapsed,
   isAutoCollapsedRailRoute,
   readSidebarCollapsed,
@@ -199,10 +200,11 @@ function WorkspaceApp() {
   const mobileBotTrigger = useRef<HTMLButtonElement>(null);
   const [userSidebarCollapsed, setUserSidebarCollapsed] = useState(readSidebarCollapsed);
   const [routeRailOverride, setRouteRailOverride] = useState<boolean | null>(null);
+  const activeNavSection = activePrimarySection(location.pathname);
   const inAutoRailRoute = isAutoCollapsedRailRoute(location.pathname);
   useEffect(() => {
     setRouteRailOverride(null);
-  }, [inAutoRailRoute]);
+  }, [activeNavSection]);
   const sidebarCollapsed = effectiveSidebarCollapsed({
     pathname: location.pathname,
     userCollapsed: userSidebarCollapsed,

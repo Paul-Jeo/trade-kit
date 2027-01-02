@@ -85,6 +85,8 @@ export interface GlobalBotContextValue {
   desktopOnline: boolean;
   providers: readonly BotProviderSummary[];
   scopedStore: ScopedBotSessionStore;
+  composerFocusNonce: number;
+  requestComposerFocus: () => void;
   getDraft: (scopeKey: string) => string;
   updateDraft: (scopeKey: string, text: string) => void;
   getAttachments: (scopeKey: string) => BotChatAttachmentInput[];
@@ -153,6 +155,10 @@ export function GlobalBotProvider({
   );
   const [loadingScopeKey, setLoadingScopeKey] = useState<string | null>(null);
   const [scopeErrorByKey, setScopeErrorByKey] = useState<Record<string, string>>({});
+  const [composerFocusNonce, setComposerFocusNonce] = useState(0);
+  const requestComposerFocus = useCallback(() => {
+    setComposerFocusNonce(prev => prev + 1);
+  }, []);
   const runningTurnsByChat = useSyncExternalStore(botTurns.subscribe, botTurns.snapshot);
 
   const sessionKeyRef = useRef(sessionKey);
@@ -729,6 +735,8 @@ export function GlobalBotProvider({
       desktopOnline,
       providers,
       scopedStore,
+      composerFocusNonce,
+      requestComposerFocus,
       getDraft,
       updateDraft,
       getAttachments,
@@ -761,6 +769,8 @@ export function GlobalBotProvider({
       desktopOnline,
       providers,
       scopedStore,
+      composerFocusNonce,
+      requestComposerFocus,
       getDraft,
       updateDraft,
       getAttachments,
